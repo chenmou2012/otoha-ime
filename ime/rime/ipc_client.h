@@ -37,6 +37,7 @@ class IpcClient {
 
 #ifdef _WIN32
   void* handle_ = nullptr;
+  void* io_event_ = nullptr;
 #else
   int fd_ = -1;
 #endif

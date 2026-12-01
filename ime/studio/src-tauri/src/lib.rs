@@ -416,11 +416,12 @@ fn spawn_windows_worker(ep: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::time::{Duration, Instant};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
 
     let bin = locate_windows_runtime_exe();
     Command::new(&bin)
         .args(["serve", "--auto", ep])
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS)
         .spawn()
         .map_err(|e| format!("无法拉起 {}：{e}", bin.display()))?;
 

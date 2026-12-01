@@ -308,7 +308,8 @@ struct GlobalRuntime {
     if (!ipc.ensure_connected()) return false;
 
     const uint64_t now = otoha::monotonic_us();
-    if (!connected_synced || (force_poll && now - last_config_poll_us >= 50000ULL)) {
+    // 配置变更会随每次 compose 响应自动下发，起句前仅需低频补查即可，避免连续输入频繁多做一次同步往返。
+    if (!connected_synced || (force_poll && now - last_config_poll_us >= 500000ULL)) {
       std::string reply;
       if (!ipc.roundtrip("{\"type\":\"get_config\"}", &reply, 20)) {
         on_disconnect();

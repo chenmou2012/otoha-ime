@@ -36,20 +36,32 @@ void zeroize_string(std::string& s) {
 }
 
 int IpcClient::default_sync_timeout_ms() {
+#ifdef _WIN32
+  constexpr int kDefaultTimeoutMs = 90;
+#else
+  constexpr int kDefaultTimeoutMs = 60;
+#endif
   const char* env = std::getenv("OTOHA_SYNC_TIMEOUT_MS");
-  if (!env || !env[0]) return 60;
+  if (!env || !env[0]) return kDefaultTimeoutMs;
   char* end = nullptr;
   long v = std::strtol(env, &end, 10);
-  if (end == env || v < 5) return 60;
+  if (end == env || v < 5) return kDefaultTimeoutMs;
   return static_cast<int>(std::min<long>(v, 250));
 }
 
 int IpcClient::sync_timeout_ms_for_syllables(size_t syllables) {
   const char* env = std::getenv("OTOHA_SYNC_TIMEOUT_MS");
   if (env && env[0]) return default_sync_timeout_ms();
-  if (syllables <= 15) return 60;
+#ifdef _WIN32
+  constexpr size_t kBaseMs = 90;
+  constexpr size_t kMaxMs = 150;
+#else
+  constexpr size_t kBaseMs = 60;
+  constexpr size_t kMaxMs = 120;
+#endif
+  if (syllables <= 15) return static_cast<int>(kBaseMs);
   const size_t extra = (syllables - 15) * 2;
-  return static_cast<int>(std::min<size_t>(120, 60 + extra));
+  return static_cast<int>(std::min<size_t>(kMaxMs, kBaseMs + extra));
 }
 
 std::string IpcClient::resolve_endpoint() {
@@ -69,7 +81,15 @@ std::string IpcClient::resolve_endpoint() {
 }
 
 IpcClient::IpcClient() = default;
-IpcClient::~IpcClient() { disconnect(0); }
+IpcClient::~IpcClient() {
+  disconnect(0);
+#ifdef _WIN32
+  if (io_event_ != nullptr) {
+    CloseHandle(static_cast<HANDLE>(io_event_));
+    io_event_ = nullptr;
+  }
+#endif
+}
 
 bool IpcClient::is_connected() const {
 #ifdef _WIN32
@@ -82,7 +102,9 @@ bool IpcClient::is_connected() const {
 void IpcClient::disconnect(uint64_t cooldown_us) {
 #ifdef _WIN32
   if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) {
-    CloseHandle(static_cast<HANDLE>(handle_));
+    HANDLE h = static_cast<HANDLE>(handle_);
+    CancelIoEx(h, nullptr);
+    CloseHandle(h);
   }
   handle_ = nullptr;
 #else
@@ -107,17 +129,27 @@ bool IpcClient::ensure_connected() {
   }
 
 #ifdef _WIN32
+  // 启用重叠异步 I/O，通过内核事件等待响应，避免依赖轮询与系统时钟片休眠。
   HANDLE h = CreateFileA(ep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                         0, nullptr);
+                         FILE_FLAG_OVERLAPPED, nullptr);
   if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
-    if (WaitNamedPipeA(ep.c_str(), 5)) {
+    if (WaitNamedPipeA(ep.c_str(), 10)) {
       h = CreateFileA(ep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                      0, nullptr);
+                      FILE_FLAG_OVERLAPPED, nullptr);
     }
   }
   if (h == INVALID_HANDLE_VALUE) {
     reconnect_at_us_ = now + 1000000ULL;
     return false;
+  }
+  if (io_event_ == nullptr) {
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ev == nullptr) {
+      CloseHandle(h);
+      reconnect_at_us_ = now + 1000000ULL;
+      return false;
+    }
+    io_event_ = static_cast<void*>(ev);
   }
   DWORD mode = PIPE_READMODE_BYTE;
   SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
@@ -161,16 +193,33 @@ bool IpcClient::ensure_connected() {
 bool IpcClient::write_all(const char* data, size_t len, int timeout_ms) {
 #ifdef _WIN32
   HANDLE h = static_cast<HANDLE>(handle_);
+  HANDLE ev = static_cast<HANDLE>(io_event_);
+  const uint64_t deadline =
+      monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
   size_t off = 0;
   while (off < len) {
+    const uint64_t now = monotonic_us();
+    if (now >= deadline) return false;
+    ResetEvent(ev);
+    OVERLAPPED ov{};
+    ov.hEvent = ev;
     DWORD written = 0;
-    if (!WriteFile(h, data + off, static_cast<DWORD>(len - off), &written, nullptr) ||
-        written == 0) {
-      return false;
+    const BOOL ok = WriteFile(h, data + off, static_cast<DWORD>(len - off), &written, &ov);
+    if (!ok) {
+      if (GetLastError() != ERROR_IO_PENDING) return false;
+      const DWORD wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+      const DWORD wr = WaitForSingleObject(ev, wait_ms);
+      if (wr != WAIT_OBJECT_0) {
+        CancelIoEx(h, &ov);
+        DWORD ignored = 0;
+        GetOverlappedResult(h, &ov, &ignored, TRUE);
+        return false;
+      }
+      if (!GetOverlappedResult(h, &ov, &written, FALSE)) return false;
     }
+    if (written == 0) return false;
     off += written;
   }
-  (void)timeout_ms;
   return true;
 #else
   const uint64_t deadline = monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
@@ -214,16 +263,26 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
 
 #ifdef _WIN32
     HANDLE h = static_cast<HANDLE>(handle_);
-    DWORD avail = 0;
-    if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) return false;
-    if (avail == 0) {
-      Sleep(1);
-      continue;
-    }
+    HANDLE ev = static_cast<HANDLE>(io_event_);
+    ResetEvent(ev);
+    OVERLAPPED ov{};
+    ov.hEvent = ev;
     char buf[4096];
-    DWORD want = std::min<DWORD>(avail, sizeof(buf));
     DWORD got = 0;
-    if (!ReadFile(h, buf, want, &got, nullptr) || got == 0) return false;
+    const BOOL ok = ReadFile(h, buf, sizeof(buf), &got, &ov);
+    if (!ok) {
+      if (GetLastError() != ERROR_IO_PENDING) return false;
+      const DWORD wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+      const DWORD wr = WaitForSingleObject(ev, wait_ms);
+      if (wr != WAIT_OBJECT_0) {
+        CancelIoEx(h, &ov);
+        DWORD ignored = 0;
+        GetOverlappedResult(h, &ov, &ignored, TRUE);
+        return false;
+      }
+      if (!GetOverlappedResult(h, &ov, &got, FALSE)) return false;
+    }
+    if (got == 0) return false;
     rx_.append(buf, got);
 #else
     int wait_ms = static_cast<int>((deadline - now + 999) / 1000);

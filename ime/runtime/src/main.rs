@@ -1708,6 +1708,14 @@ fn main() -> Result<()> {
         };
         libc::setrlimit(libc::RLIMIT_CORE, &lim);
     }
+    #[cfg(windows)]
+    unsafe {
+        // 提升输入法后端进程调度优先级，避免被系统后台节能策略降频或调度至低能效核心。
+        use windows_sys::Win32::System::Threading::{
+            ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+        };
+        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
     let args: Vec<String> = std::env::args().collect();
     ensure!(
         args.len() >= 2,
