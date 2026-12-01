@@ -68,6 +68,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: ime/studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ime/runtime
+            ime/studio/src-tauri
       - name: Cache Boost 1.84.0 for Weasel/librime
         id: cache-boost
         uses: actions/cache@v4
@@ -86,7 +91,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ needs.build-lexicon.outputs.version }}"
-          powershell -ExecutionPolicy Bypass -File ime\packaging\windows\build-installer.ps1 `
+          & ime\packaging\windows\build-installer.ps1 `
             -Version $ver `
             -LexiconPath "ime\packaging\dist\otoha-lexicon-v$ver.bin"
       - uses: actions/upload-artifact@v4
