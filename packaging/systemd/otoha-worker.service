@@ -1,0 +1,15 @@
+[Unit]
+Description=Otoha local ONNX inference runtime
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/otoha-runtime serve --auto
+Restart=on-failure
+RestartSec=3
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=true
+MemorySwapMax=0
+
+[Install]
+WantedBy=default.target

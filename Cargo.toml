@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/otoha-protocol",
+    "runtime",
+    "studio/src-tauri",
+]
+
+[profile.release]
+lto = "thin"

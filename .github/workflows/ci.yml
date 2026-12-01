@@ -15,12 +15,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ime/runtime
       - name: Run unit & integration tests
-        run: cargo test --locked --manifest-path ime/runtime/Cargo.toml
+        run: cargo test --locked -p otoha-protocol -p otoha-runtime
       - name: Run clippy
-        run: cargo clippy --locked --all-targets --manifest-path ime/runtime/Cargo.toml
+        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime
 
   studio-frontend-and-rust:
     name: Otoha Studio Frontend & Tauri Tests (Linux)
@@ -38,18 +36,16 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: ime/studio/pnpm-lock.yaml
+          cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ime/studio/src-tauri
       - name: Build Vue 3 frontend
-        working-directory: ime/studio
+        working-directory: studio
         run: |
           pnpm install --frozen-lockfile
           pnpm build
       - name: Run Tauri Rust tests
-        run: cargo test --locked --manifest-path ime/studio/src-tauri/Cargo.toml
+        run: cargo test --locked -p otoha-studio
 
   fcitx5-otoha-arch:
     name: Native fcitx5-otoha Build & Headless Fcitx5 Test (Arch)
@@ -63,12 +59,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure, build and test fcitx5-otoha
         run: |
-          cmake -S ime/fcitx5 -B ime/fcitx5/build -G Ninja \
+          cmake -S fcitx5 -B fcitx5/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DBUILD_TESTING=ON
-          cmake --build ime/fcitx5/build
-          ctest --test-dir ime/fcitx5/build --output-on-failure
+          cmake --build fcitx5/build
+          ctest --test-dir fcitx5/build --output-on-failure
 
   windows-compile-check:
     name: Windows Runtime & Studio Compile Check
@@ -82,21 +78,17 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: ime/studio/pnpm-lock.yaml
+          cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            ime/runtime
-            ime/studio/src-tauri
       - name: Build & test otoha-runtime (Windows)
         run: |
-          cargo test --locked --manifest-path ime/runtime/Cargo.toml
-          cargo build --release --locked --manifest-path ime/runtime/Cargo.toml
+          cargo test --locked -p otoha-protocol -p otoha-runtime
+          cargo build --release --locked -p otoha-runtime
       - name: Build otoha-studio (Windows)
         run: |
-          cd ime/studio
+          cd studio
           pnpm install --frozen-lockfile
           pnpm build
-          cd src-tauri
-          cargo build --release --locked --features custom-protocol
+          cd ..
+          cargo build --release --locked --features custom-protocol -p otoha-studio

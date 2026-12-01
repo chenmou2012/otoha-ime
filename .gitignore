@@ -4,23 +4,37 @@ __pycache__/
 *.py[cod]
 
 # Rust & C++ build artifacts
-ime/.deps/
-ime/fcitx5/build/
-ime/native/build/
-ime/rime/build/
-ime/packaging/dist/
-ime/packaging/windows/work/
-ime/runtime/target/
-ime/studio/node_modules/
-ime/studio/dist/
-ime/studio/src-tauri/target/
-ime/studio/src-tauri/gen/
+.deps/
+target/
+common/build/
+fcitx5/build/
+rime/build/
+runtime/target/
+studio/node_modules/
+studio/dist/
+studio/src-tauri/target/
+studio/src-tauri/gen/
+packaging/dist/
+packaging/windows/work/
 
-# Models & local runtime state
+# Local models, binaries & runtime state
+*.omp
+*.omp.sha256
+*.olex
 *.onnx
 *.onnx.data
 *.sqlite
 *.sqlite3
+
+# Privacy & secrets guard
+sensitive/
+**/sensitive/
+*.private.*
+*.gpg
+*.key
+*.pem
+.env
+.env.*
 
 # OS & editor
 .DS_Store

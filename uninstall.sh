@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+bash rime/deactivate.sh
+bash rime/retire-legacy.sh
+printf '%s\n' 'Disabled. Local model packs, schemas, configuration and numeric stats retained.' \
+  'Run deactivation with --restart when convenient to reload the stock Rime adapter.'

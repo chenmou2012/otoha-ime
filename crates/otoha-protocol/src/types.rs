@@ -1,0 +1,466 @@
+//! 跨进程共享配置、输入方案与用户短语数据结构。
+//!
+//! 许可证：GPL-3.0-or-later
+//! 作为 `otoha-runtime` 与 `otoha-studio` 的单一数据事实来源。
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn default_true() -> bool {
+    true
+}
+fn default_beam_width() -> usize {
+    5
+}
+fn default_beam_prune_gap() -> f32 {
+    5.5
+}
+fn default_max_seg_paths() -> usize {
+    3
+}
+fn default_second_margin() -> f32 {
+    1.1
+}
+fn default_max_words() -> usize {
+    4
+}
+fn default_sentence_cycle_key() -> String {
+    "tab".to_owned()
+}
+fn default_sentence_cycle_hint_margin() -> f32 {
+    1.0
+}
+fn default_sentence_cycle_hint_delay_ms() -> u32 {
+    400
+}
+fn default_input_scheme() -> String {
+    "full_pinyin".to_owned()
+}
+fn default_candidate_nav_mode() -> String {
+    "horizontal".to_owned()
+}
+fn default_candidate_page_size() -> usize {
+    7
+}
+fn default_punct_auto_commit_keys() -> Vec<String> {
+    vec![
+        ",".into(),
+        ".".into(),
+        ";".into(),
+        ":".into(),
+        "!".into(),
+        "?".into(),
+        "\\".into(),
+        "^".into(),
+    ]
+}
+
+/// 11 组常用汉语模糊音独立开关配置。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FuzzyPinyinConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub z_zh: bool,
+    #[serde(default)]
+    pub c_ch: bool,
+    #[serde(default)]
+    pub s_sh: bool,
+    #[serde(default)]
+    pub n_l: bool,
+    #[serde(default)]
+    pub r_l: bool,
+    #[serde(default)]
+    pub f_h: bool,
+    #[serde(default)]
+    pub an_ang: bool,
+    #[serde(default)]
+    pub en_eng: bool,
+    #[serde(default)]
+    pub in_ing: bool,
+    #[serde(default)]
+    pub ian_iang: bool,
+    #[serde(default)]
+    pub uan_uang: bool,
+}
+
+impl FuzzyPinyinConfig {
+    /// 判断是否实际开启了至少一组模糊音规则。
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && (self.z_zh
+                || self.c_ch
+                || self.s_sh
+                || self.n_l
+                || self.r_l
+                || self.f_h
+                || self.an_ang
+                || self.en_eng
+                || self.in_ing
+                || self.ian_iang
+                || self.uan_uang)
+    }
+}
+
+/// Rust 原生快捷输入工具开关。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolsConfig {
+    #[serde(default = "default_true")]
+    pub datetime: bool,
+    #[serde(default = "default_true")]
+    pub uuid: bool,
+    #[serde(default = "default_true")]
+    pub calculator: bool,
+    #[serde(default = "default_true")]
+    pub unicode: bool,
+    #[serde(default = "default_true")]
+    pub emoji: bool,
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        Self {
+            datetime: true,
+            uuid: true,
+            calculator: true,
+            unicode: true,
+            emoji: true,
+        }
+    }
+}
+
+/// 完整运行时配置（持久化至 `~/.config/otoha/config.json`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub active_model_id: String,
+    /// 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
+    #[serde(default = "default_input_scheme")]
+    pub input_scheme: String,
+    #[serde(default)]
+    pub fuzzy_pinyin: FuzzyPinyinConfig,
+    #[serde(default = "default_beam_width")]
+    pub beam_width: usize,
+    /// E05-M9 自适应 Beam 剪枝阈值（nats；0.0 表示关闭，推荐 5.5）
+    #[serde(default = "default_beam_prune_gap")]
+    pub beam_prune_gap: f32,
+    #[serde(default = "default_max_seg_paths")]
+    pub max_segmentation_paths: usize,
+    #[serde(default = "default_second_margin")]
+    pub second_sentence_margin: f32,
+    #[serde(default = "default_max_words")]
+    pub max_word_candidates: usize,
+    #[serde(default = "default_true")]
+    pub partial_completion_enabled: bool,
+    /// 是否启用全拼简码与简全混拼词图还音（仅影响全拼方案）
+    #[serde(default = "default_true")]
+    pub abbr_pinyin_enabled: bool,
+    #[serde(default = "default_sentence_cycle_key")]
+    pub sentence_cycle_key: String,
+    #[serde(default = "default_true")]
+    pub sentence_cycle_diff_badge: bool,
+    #[serde(default = "default_sentence_cycle_hint_margin")]
+    pub sentence_cycle_hint_margin: f32,
+    #[serde(default = "default_sentence_cycle_hint_delay_ms")]
+    pub sentence_cycle_hint_delay_ms: u32,
+    /// 是否启用繁体中文实时输出（基于内嵌 OpenCC s2t 映射表）
+    #[serde(default)]
+    pub traditional_chinese: bool,
+    /// 高频标点一键顶屏总开关
+    #[serde(default = "default_true")]
+    pub punct_auto_commit: bool,
+    /// 允许一键顶屏的 ASCII 标点集合
+    #[serde(default = "default_punct_auto_commit_keys")]
+    pub punct_auto_commit_keys: Vec<String>,
+    /// 是否保留 `,`/`.` 作为候选翻页键（关闭时由 `-`/`=` 翻页，释放 `,`/`.` 顶屏）
+    #[serde(default)]
+    pub comma_period_paging: bool,
+    /// `[`/`]` 以词定字开关
+    #[serde(default = "default_true")]
+    pub select_char_brackets: bool,
+    /// 候选导航模式：`horizontal`（左右选词）| `vertical`（上下选词，左右移光标）
+    #[serde(default = "default_candidate_nav_mode")]
+    pub candidate_nav_mode: String,
+    /// 候选栏每页显示的候选词个数（范围 `3..=9`，默认 `7`）
+    #[serde(default = "default_candidate_page_size")]
+    pub candidate_page_size: usize,
+    #[serde(default)]
+    pub tools_enabled: ToolsConfig,
+    #[serde(default = "default_true")]
+    pub stats_enabled: bool,
+    #[serde(default)]
+    pub excluded_apps: Vec<String>,
+    /// 派生只读标志：当前输入方案是否将分号 `;` 用作编码字母（由运行时自动刷新，供前端参考）
+    #[serde(default)]
+    pub scheme_uses_semicolon: bool,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            active_model_id: String::new(),
+            input_scheme: default_input_scheme(),
+            fuzzy_pinyin: FuzzyPinyinConfig::default(),
+            beam_width: default_beam_width(),
+            beam_prune_gap: default_beam_prune_gap(),
+            max_segmentation_paths: default_max_seg_paths(),
+            second_sentence_margin: default_second_margin(),
+            max_word_candidates: default_max_words(),
+            partial_completion_enabled: true,
+            abbr_pinyin_enabled: true,
+            sentence_cycle_key: default_sentence_cycle_key(),
+            sentence_cycle_diff_badge: true,
+            sentence_cycle_hint_margin: default_sentence_cycle_hint_margin(),
+            sentence_cycle_hint_delay_ms: default_sentence_cycle_hint_delay_ms(),
+            traditional_chinese: false,
+            punct_auto_commit: true,
+            punct_auto_commit_keys: default_punct_auto_commit_keys(),
+            comma_period_paging: false,
+            select_char_brackets: true,
+            candidate_nav_mode: default_candidate_nav_mode(),
+            candidate_page_size: default_candidate_page_size(),
+            tools_enabled: ToolsConfig::default(),
+            stats_enabled: true,
+            excluded_apps: Vec::new(),
+            scheme_uses_semicolon: false,
+        }
+    }
+}
+
+/// 归一化输入方案 ID。
+pub fn normalize_input_scheme(raw: &str) -> String {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "full_pinyin" | "rime_ice" | "otoha_rime_ice" | "pinyin" => "full_pinyin".into(),
+        "flypy" | "double_pinyin_flypy" | "otoha_double_pinyin_flypy" => "flypy".into(),
+        "zrm" | "double_pinyin" | "ziranma" => "zrm".into(),
+        "mspy" | "double_pinyin_mspy" => "mspy".into(),
+        "sogou" | "double_pinyin_sogou" => "sogou".into(),
+        "abc" | "double_pinyin_abc" => "abc".into(),
+        "ziguang" | "double_pinyin_ziguang" => "ziguang".into(),
+        "jiajia" | "double_pinyin_jiajia" => "jiajia".into(),
+        "custom" => "custom".into(),
+        _ => default_input_scheme(),
+    }
+}
+
+impl RuntimeConfig {
+    /// 对所有参数进行合法范围钳制与归一化。
+    pub fn sanitize(&mut self) {
+        self.input_scheme = normalize_input_scheme(&self.input_scheme);
+        self.beam_width = self.beam_width.clamp(1, 16);
+        if !self.beam_prune_gap.is_finite() {
+            self.beam_prune_gap = default_beam_prune_gap();
+        }
+        self.beam_prune_gap = self.beam_prune_gap.clamp(0.0, 12.0);
+        self.max_segmentation_paths = self.max_segmentation_paths.clamp(1, 4);
+        if !self.second_sentence_margin.is_finite() {
+            self.second_sentence_margin = default_second_margin();
+        }
+        self.second_sentence_margin = self.second_sentence_margin.clamp(0.0, 3.0);
+        self.max_word_candidates = self.max_word_candidates.clamp(0, 8);
+        let cycle_key = self.sentence_cycle_key.trim().to_ascii_lowercase();
+        self.sentence_cycle_key = match cycle_key.as_str() {
+            "tab" | "grave" | "off" => cycle_key,
+            _ => default_sentence_cycle_key(),
+        };
+        if !self.sentence_cycle_hint_margin.is_finite() {
+            self.sentence_cycle_hint_margin = default_sentence_cycle_hint_margin();
+        }
+        self.sentence_cycle_hint_margin = self.sentence_cycle_hint_margin.clamp(0.0, 3.0);
+        self.sentence_cycle_hint_delay_ms = self.sentence_cycle_hint_delay_ms.clamp(0, 2000);
+        let nav = self.candidate_nav_mode.trim().to_ascii_lowercase();
+        self.candidate_nav_mode = match nav.as_str() {
+            "horizontal" | "vertical" => nav,
+            _ => default_candidate_nav_mode(),
+        };
+        self.candidate_page_size = self.candidate_page_size.clamp(3, 9);
+        let allowed_puncts = [",", ".", ";", ":", "!", "?", "\\", "^"];
+        let mut kept_puncts = Vec::new();
+        for k in &self.punct_auto_commit_keys {
+            let t = k.trim();
+            if allowed_puncts.contains(&t) && !kept_puncts.iter().any(|x: &String| x == t) {
+                kept_puncts.push(t.to_owned());
+            }
+        }
+        self.punct_auto_commit_keys = kept_puncts;
+        let dedup: BTreeSet<String> = self
+            .excluded_apps
+            .drain(..)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .collect();
+        self.excluded_apps = dedup.into_iter().collect();
+    }
+
+    pub fn is_excluded(&self, app: &str) -> bool {
+        !app.is_empty() && self.excluded_apps.iter().any(|a| a == app)
+    }
+}
+
+/// 增量配置补丁（仅更新非 `None` 字段）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigPatch {
+    pub enabled: Option<bool>,
+    pub input_scheme: Option<String>,
+    pub fuzzy_pinyin: Option<FuzzyPinyinConfig>,
+    pub beam_width: Option<usize>,
+    pub beam_prune_gap: Option<f32>,
+    pub max_segmentation_paths: Option<usize>,
+    pub second_sentence_margin: Option<f32>,
+    pub max_word_candidates: Option<usize>,
+    pub partial_completion_enabled: Option<bool>,
+    pub abbr_pinyin_enabled: Option<bool>,
+    pub sentence_cycle_key: Option<String>,
+    pub sentence_cycle_diff_badge: Option<bool>,
+    pub sentence_cycle_hint_margin: Option<f32>,
+    pub sentence_cycle_hint_delay_ms: Option<u32>,
+    pub traditional_chinese: Option<bool>,
+    pub punct_auto_commit: Option<bool>,
+    pub punct_auto_commit_keys: Option<Vec<String>>,
+    pub comma_period_paging: Option<bool>,
+    pub select_char_brackets: Option<bool>,
+    pub candidate_nav_mode: Option<String>,
+    pub candidate_page_size: Option<usize>,
+    pub tools_enabled: Option<ToolsConfig>,
+    pub stats_enabled: Option<bool>,
+    pub excluded_apps: Option<Vec<String>>,
+}
+
+
+/// 单条用户自定义短语配置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserPhrase {
+    pub id: String,
+    /// 触发编码（小写 ASCII 字母/数字，最长 32 字符）。
+    pub code: String,
+    /// 上屏候选文本。
+    pub text: String,
+    /// 置顶排序权重（数值越大越靠前，默认 100）。
+    #[serde(default = "default_weight")]
+    pub weight: i32,
+    /// 生效方案过滤：空字符串或 `"all"` 表示所有方案生效，否则仅匹配指定方案 ID。
+    #[serde(default)]
+    pub scheme_filter: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_weight() -> i32 {
+    100
+}
+
+/// 零声母编码规则分类。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ZeroInitialMode {
+    /// 小鹤 / 自然码风格：单字母双写（aa/ee/oo），双字母原样兼首字母+韵母键，三字母首字母+韵母键
+    FlypyZrm,
+    /// 微软 / 搜狗 / 拼音加加风格：`o + 韵母键`（同时允许 a/e 开头音节双写或首字母+韵母键）
+    OOrSelfPrefix,
+    /// 智能 ABC / 紫光风格：统一固定以 `o + 韵母键` 引导
+    FixedO,
+}
+
+/// 声明式双拼键位定义（内置方案与用户自定义方案共用同一结构）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoublePinyinDef {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub zero_initial_mode: ZeroInitialMode,
+    /// 特殊三声母映射键（小写 ASCII，如 sh->u, ch->i, zh->v）
+    pub sh_key: char,
+    pub ch_key: char,
+    pub zh_key: char,
+    /// 韵母 -> 按键列表（支持单个韵母对应主/副键，例如微软双拼 ve 同时支持 t 和 v）
+    pub finals: BTreeMap<String, Vec<char>>,
+}
+
+/// 导出给 Otoha Studio 键位速查图的单键展示信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyCapMeta {
+    pub key: String,
+    pub initial: String,
+    pub finals: Vec<String>,
+}
+
+/// 导出给 Studio 与托盘的方案元信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchemeMeta {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // "full_pinyin" | "double_pinyin"
+    pub description: String,
+    pub uses_semicolon: bool,
+    pub zero_initial_hint: String,
+    pub keymap: Vec<KeyCapMeta>,
+}
+
+
+impl DoublePinyinDef {
+    /// 判断该双拼方案是否将分号 `;` 用作韵母编码键。
+    pub fn uses_semicolon(&self) -> bool {
+        self.finals.values().any(|ks| ks.contains(&';'))
+    }
+
+    /// 导出给前端键位图使用的 26/27 键展示数组。
+    pub fn to_scheme_meta(&self) -> SchemeMeta {
+        let mut keys: Vec<char> = ('a'..='z').collect();
+        if self.uses_semicolon() {
+            keys.push(';');
+        }
+        let mut keymap = Vec::with_capacity(keys.len());
+        for k in keys {
+            let initial = if k == self.zh_key {
+                "zh".to_owned()
+            } else if k == self.ch_key {
+                "ch".to_owned()
+            } else if k == self.sh_key {
+                "sh".to_owned()
+            } else if !matches!(k, 'a' | 'e' | 'i' | 'o' | 'u' | 'v' | ';') {
+                k.to_string()
+            } else {
+                String::new()
+            };
+            let mut finals = Vec::new();
+            for (fin, mapped) in &self.finals {
+                if mapped.contains(&k) && fin != "ue" {
+                    // 界面展示用 üe 替代 ve，更直观
+                    let disp = match fin.as_str() {
+                        "v" => "ü",
+                        "ve" => "üe",
+                        other => other,
+                    };
+                    if !finals.iter().any(|x| x == disp) {
+                        finals.push(disp.to_owned());
+                    }
+                }
+            }
+            finals.sort();
+            keymap.push(KeyCapMeta {
+                key: k.to_string(),
+                initial,
+                finals,
+            });
+        }
+        let zero_hint = match self.zero_initial_mode {
+            ZeroInitialMode::FlypyZrm => "零声母：单字母双写（aa/oo/ee），双字母原样，三字母首字母+韵母键",
+            ZeroInitialMode::OOrSelfPrefix => "零声母：o 引导 + 韵母键（a/e 开头亦兼容首字母引导）",
+            ZeroInitialMode::FixedO => "零声母：统一固定 o 引导 + 韵母键",
+        };
+        SchemeMeta {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            kind: "double_pinyin".into(),
+            description: self.description.clone(),
+            uses_semicolon: self.uses_semicolon(),
+            zero_initial_hint: zero_hint.into(),
+            keymap,
+        }
+    }
+}
+

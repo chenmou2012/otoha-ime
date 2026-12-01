@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sakura-madoromi/otoha-ime/blob/main/schema/otoha-model-manifest.schema.json",
+  "title": "Otoha Model Package (OMP v1.0) Manifest",
+  "description": "OtohaRuntime OMP v1.0 自包含模型包 manifest.json 校验规范。",
+  "type": "object",
+  "required": [
+    "spec_version",
+    "min_runtime_version",
+    "min_ort_api",
+    "required_capabilities",
+    "metadata",
+    "checkpoint_sha256",
+    "components",
+    "lexicon",
+    "config",
+    "tokens",
+    "syllables",
+    "legal",
+    "engram"
+  ],
+  "properties": {
+    "spec_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "min_runtime_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "max_runtime_version": {
+      "type": ["string", "null"],
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+    },
+    "min_ort_api": {
+      "type": "integer",
+      "minimum": 24
+    },
+    "required_capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "onnx_v2",
+          "lm_head_f32",
+          "decoder_engram_hanzi",
+          "decoder_engram_dual_modal",
+          "encoder_engram",
+          "olex_v1",
+          "lexicon_rules_v1"
+        ]
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["model_id", "display_name", "license"],
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "display_name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "license": { "type": "string", "minLength": 1 },
+        "architecture": { "type": "string" },
+        "created_at": { "type": "string" },
+        "homepage": { "type": "string" }
+      }
+    },
+    "checkpoint_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "components": {
+      "type": "object",
+      "required": ["neural_license", "encoder", "decoder", "lm_head"],
+      "properties": {
+        "neural_license": { "type": "string", "minLength": 1 },
+        "encoder": { "$ref": "#/$defs/onnxComponent" },
+        "decoder": { "$ref": "#/$defs/onnxComponent" },
+        "lm_head": {
+          "type": "object",
+          "required": ["path", "sha256", "size_bytes", "format", "layout", "rows", "cols", "has_bias"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "size_bytes": { "type": "integer", "minimum": 1 },
+            "format": { "type": "string", "enum": ["raw_f32_le"] },
+            "layout": { "type": "string", "const": "weights_row_major_then_bias" },
+            "rows": { "type": "integer", "minimum": 16, "maximum": 65536 },
+            "cols": { "type": "integer", "minimum": 16, "maximum": 4096 },
+            "has_bias": { "type": "boolean", "const": true }
+          }
+        }
+      }
+    },
+    "lexicon": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "size_bytes",
+        "olex_version",
+        "required_sections",
+        "syllable_normalization",
+        "license"
+      ],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 64 },
+        "olex_version": { "type": "integer", "const": 1 },
+        "required_sections": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 1, "maximum": 64 }
+        },
+        "syllable_normalization": { "type": "string", "const": "otoha_pinyin_v1" },
+        "license": { "type": "string", "minLength": 1 },
+        "source": { "type": "string" },
+        "rules_path": { "type": ["string", "null"] },
+        "rules_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "policy": {
+          "type": "object",
+          "properties": {
+            "single_syllable_classic_first": { "type": "boolean" },
+            "enable_abbr_lattice": { "type": "boolean" },
+            "enable_partial_tail": { "type": "boolean" },
+            "max_classic_prefix_words": { "type": "integer", "minimum": 0, "maximum": 16 }
+          }
+        }
+      }
+    },
+    "recommended_decoding": {
+      "type": "object",
+      "properties": {
+        "beam_width": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "beam_prune_gap": { "type": "number", "minimum": 0 },
+        "second_sentence_margin": { "type": "number", "minimum": 0 },
+        "multipath_primary_score_threshold": { "type": "number" },
+        "extra_syllable_penalty": { "type": "number", "minimum": 0 }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "syllables",
+        "tokens",
+        "hidden",
+        "heads",
+        "decoder_layers",
+        "max_length",
+        "engram_max_ngram",
+        "engram_heads",
+        "pinyin_constrained_loss"
+      ],
+      "properties": {
+        "syllables": { "type": "integer", "minimum": 4, "maximum": 32700 },
+        "tokens": { "type": "integer", "minimum": 16, "maximum": 65536 },
+        "hidden": { "type": "integer", "minimum": 16, "maximum": 4096 },
+        "heads": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "decoder_layers": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "max_length": { "type": "integer", "minimum": 8, "maximum": 256 },
+        "engram_mode": { "type": "string", "enum": ["", "hanzi", "dual_modal"] },
+        "engram_max_ngram": { "type": "integer", "minimum": 2, "maximum": 8 },
+        "engram_heads": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "pinyin_constrained_loss": { "type": "boolean", "const": true }
+      }
+    },
+    "tokens": {
+      "type": "array",
+      "minItems": 16,
+      "items": { "type": "string" }
+    },
+    "syllables": {
+      "type": "array",
+      "minItems": 4,
+      "items": { "type": "string" }
+    },
+    "legal": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "integer", "minimum": 4 }
+      }
+    },
+    "engram": {
+      "type": "object",
+      "required": ["bucket_sizes", "offsets", "coefficients"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["", "hanzi", "dual_modal"] },
+        "bucket_sizes": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 1 } },
+        "offsets": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } },
+        "coefficients": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 2, "items": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+    "encoder_engram": {
+      "type": ["object", "null"],
+      "properties": {
+        "windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "integer" } }
+        },
+        "heads": { "type": "integer", "minimum": 1 },
+        "syllables": { "type": "integer", "minimum": 4 },
+        "bucket_sizes": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 1 } },
+        "offsets": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } },
+        "coefficients": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+    "quantization": { "type": ["object", "null"] }
+  },
+  "$defs": {
+    "onnxComponent": {
+      "type": "object",
+      "required": ["path", "sha256", "size_bytes", "format"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "format": { "type": "string", "const": "onnx" },
+        "inputs": { "type": "array", "items": { "type": "string" } },
+        "outputs": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

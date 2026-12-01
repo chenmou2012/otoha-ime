@@ -11,21 +11,22 @@
 
 | 路径 / 产物 | 许可证 | 说明 |
 | :--- | :---: | :--- |
-| `ime/runtime/`、`ime/studio/`、`ime/tools/`、`ime/fcitx5/`、`ime/packaging/` | `GPL-3.0-or-later` | Otoha 跨平台 Rust 推理与编排引擎、Vue 3 + Tauri 2 控制面板、OLEX v1 离线词库编译器、原生 Fcitx5 直连插件及双平台打包脚本 |
-| `ime/rime/module.cpp`、`ime/rime/ipc_client.{h,cpp}`、`ime/rime/otoha.schema.yaml`、`ime/rime/provision.py` | `GPL-3.0-or-later` | 零雾凇依赖的薄 Rime IPC 接入层与独立方案定义 |
-| `ime/rime/bridge.{h,cpp}`、`ime/rime/upstream.patch` | `LGPL-2.1-or-later` | 基于上游 `fcitx5-rime` 的可选历史桥接补丁，严格延续上游许可证 |
-| `otoha-lexicon.bin`（`OLEX v1` 编译产物） | `GPL-3.0-or-later` | 离线编译生成的单一内存词库文件，运行时不依赖任何外部 YAML 词典 |
-| Otoha 模型权重发行包（`otoha-model-*`） | `Apache-2.0` | 独立分发的神经网络权重与清单文件 |
+| `crates/`、`runtime/`、`studio/`、`tools/`、`fcitx5/`、`common/`、`packaging/` | `GPL-3.0-or-later` | Otoha 跨平台 Rust 推理与编排引擎、共享协议、Vue 3 + Tauri 2 控制面板、OLEX v1 离线词库与 OMP 打包工具、C++ 公共核心、原生 Fcitx5 直连插件及双平台打包脚本 |
+| `rime/module.cpp`、`rime/otoha.schema.yaml`、`rime/provision.py` | `GPL-3.0-or-later` | 零雾凇依赖的薄 Rime IPC 接入层与独立方案定义 |
+| `rime/bridge.{h,cpp}`、`rime/upstream.patch` | `LGPL-2.1-or-later` | 基于上游 `fcitx5-rime` 的可选历史桥接补丁，严格延续上游许可证 |
+| `otoha/`、`rust-cleaner/`、`scripts/` | `GPL-3.0-or-later` | 模型定义、训练管线、语料清洗与评测脚本 |
+| `lexicon.olex`（内嵌于 `.omp` 模型包的 `OLEX v1` 词库） | `GPL-3.0-or-later` | 离线编译生成的单一内存词库文件，随 OMP v1.0 模型包一体化分发，运行时不依赖任何外部 YAML 词典 |
+| Otoha 自包含模型包（`*.omp` / `otoha-model-*`） | `Apache-2.0 AND GPL-3.0-or-later` | 神经模型权重部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin`）遵循 `Apache-2.0`，内嵌经典词库 `lexicon.olex` 遵循 `GPL-3.0-or-later`，包内分别附带 `LICENSE-NEURAL.txt` 与 `LICENSE-LEXICON.txt` |
 
 ---
 
 ## 第三方上游组件与数据致谢
 
-- **`Weasel`（小狼毫，rime/weasel）**（Rime Project）：`GPL-3.0`。Windows 发行版 **「Otoha 音羽输入法 (over Rime + Weasel)」** 基于上游 `rime/weasel 0.17.4` 源码通过声明式补丁 `ime/packaging/windows/weasel-otoha.patch` 隔离 CLSID/GUID、管道、注册表与用户目录，以实现与官方小狼毫 100% 零冲突共存，并在系统输入法名称与安装程序界面中完整保留 `Rime + Weasel` 署名致谢。
+- **`Weasel`（小狼毫，rime/weasel）**（Rime Project）：`GPL-3.0`。Windows 发行版 **「Otoha 音羽输入法 (over Rime + Weasel)」** 基于上游 `rime/weasel 0.17.4` 源码通过声明式补丁 `packaging/windows/weasel-otoha.patch` 隔离 CLSID/GUID、管道、注册表与用户目录，以实现与官方小狼毫 100% 零冲突共存，并在系统输入法名称与安装程序界面中完整保留 `Rime + Weasel` 署名致谢。
 - **`librime`**（Rime Input Method Engine）：`BSD-3-Clause`。Windows 独立方案 `otoha.schema.yaml` 仅引用 `librime` 内置处理器（`ascii_composer`、`punctuator`、`key_binder` 等）与我们静态编入的 `otoha` 模块。
 - **`Fcitx 5`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。Linux 原生插件 `fcitx5-otoha` 仅动态链接 Fcitx 5 公开稳定的 `Fcitx5Core` API。
-- **`fcitx5-rime`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。可选历史桥接补丁 `ime/rime/upstream.patch` 延续上游许可证。
-- **`rime-ice`（雾凇拼音）**（iDvel）：`GPL-3.0`。仅在**离线构建阶段**由 `ime/tools/build_lexicon.py` 读取其 `cn_dicts/` 单字/词组频次与 `opencc/emoji.txt` 以编译 `otoha-lexicon.bin`；**Otoha 运行时已完全剥离 `rime-ice` 文件与 Lua 依赖**。
+- **`fcitx5-rime`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。可选历史桥接补丁 `rime/upstream.patch` 延续上游许可证。
+- **`rime-ice`（雾凇拼音）**（iDvel）：`GPL-3.0`。仅在**离线构建阶段**由 `tools/build_lexicon.py` 读取其 `cn_dicts/` 单字/词组频次与 `opencc/emoji.txt` 以编译 `lexicon.olex` 并由 `tools/pack_omp.py` 封装进 `.omp` 模型包；**Otoha 运行时已完全剥离 `rime-ice` 文件与 Lua 依赖**。
 - **`OpenCC`**（BYVoid）：`Apache-2.0`。离线读取 `STCharacters.txt` 与 `STPhrases.txt` 打包至 `OLEX v1` 繁简转换段。
 - **`ONNX Runtime`**（Microsoft）：`MIT`。
 - **`nlohmann/json`**：`MIT`；**`darts-clone`**：`BSD-3-Clause`。

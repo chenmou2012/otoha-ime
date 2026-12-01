@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '构建版本号（如 v0.3.0）'
+        description: '构建版本号（如 v0.4.0）'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.4.0'
       publish_release:
         description: '是否同时创建 GitHub Draft Release（仅测试云编译请保持 false）'
         type: boolean
@@ -20,45 +20,18 @@ permissions:
   contents: write
 
 jobs:
-  build-lexicon:
-    name: Build OLEX v1 Lexicon
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: ver
-        run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Fetch opencc & rime-ice dictionaries for offline OLEX build
-        run: |
-          pip install --no-cache-dir opencc-python-reimplemented
-          git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
-      - name: Compile otoha-lexicon.bin (OLEX v1 with section 8)
-        run: |
-          mkdir -p dist
-          python3 ime/tools/build_lexicon.py \
-            --rime-dir /tmp/rime-ice \
-            --out "dist/otoha-lexicon-v${{ steps.ver.outputs.version }}.bin"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: otoha-lexicon
-          path: dist/otoha-lexicon-v*.bin
-
   build-windows-installer:
     name: Build Windows Installer (Otoha over Rime + Weasel)
-    needs: build-lexicon
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: otoha-lexicon
-          path: ime/packaging/dist
+      - id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Release Version: $ver"
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -66,18 +39,14 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: ime/studio/pnpm-lock.yaml
+          cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            ime/runtime
-            ime/studio/src-tauri
       - name: Restore Boost 1.84.0 cache for Weasel/librime
         id: cache-boost
         uses: actions/cache/restore@v4
         with:
-          path: ime/packaging/windows/work/deps/boost_1_84_0
+          path: packaging/windows/work/deps/boost_1_84_0
           key: win-boost-1.84.0-v143
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -90,27 +59,25 @@ jobs:
       - name: Build Otoha Windows Installer
         shell: pwsh
         run: |
-          $ver = "${{ needs.build-lexicon.outputs.version }}"
-          & ime\packaging\windows\build-installer.ps1 `
-            -Version $ver `
-            -LexiconPath "ime\packaging\dist\otoha-lexicon-v$ver.bin"
+          & packaging\windows\build-installer.ps1 `
+            -Version "${{ steps.ver.outputs.version }}"
       - name: Save Boost 1.84.0 cache
-        if: always() && steps.cache-boost.outputs.cache-hit != 'true' && hashFiles('ime/packaging/windows/work/deps/boost_1_84_0/stage/lib/*') != ''
+        if: always() && steps.cache-boost.outputs.cache-hit != 'true' && hashFiles('packaging/windows/work/deps/boost_1_84_0/stage/lib/*') != ''
         uses: actions/cache/save@v4
         with:
-          path: ime/packaging/windows/work/deps/boost_1_84_0
+          path: packaging/windows/work/deps/boost_1_84_0
           key: win-boost-1.84.0-v143
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
           path: |
-            ime/packaging/dist/Otoha-Setup-*-x64.exe
-            ime/packaging/dist/Otoha-Setup-*-x64.sha256
+            packaging/dist/Otoha-Setup-*-x64.exe
+            packaging/dist/Otoha-Setup-*-x64.sha256
 
   publish-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' || inputs.publish_release == true
-    needs: [build-lexicon, build-windows-installer]
+    needs: [build-windows-installer]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

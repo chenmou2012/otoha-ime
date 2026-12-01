@@ -1,0 +1,201 @@
+//! 组句会话级缓存、推理 LRU 缓存与模糊音配置指纹掩码。
+//!
+//! 许可证：GPL-3.0-or-later
+
+use crate::{
+    engine::pinyin::ParsedSyllable,
+    protocol::Hypothesis,
+    storage::config::RuntimeConfig,
+};
+use std::collections::VecDeque;
+use zeroize::Zeroize;
+
+/// 单次完整音节推理后的会话级缓存项（用于未完音节续写与超时退让）。
+pub(super) struct CompleteCacheEntry {
+    pub(super) seg_start: usize,
+    pub(super) seg_raw: String,
+    pub(super) scheme: String,
+    pub(super) paths: Vec<Vec<ParsedSyllable>>,
+    pub(super) hypotheses: Vec<Hypothesis>,
+}
+
+/// 每个输入上下文的轻量组句会话状态（仅存内存，隐私态或失焦时立刻清零擦除）。
+#[derive(Default)]
+pub struct SessionComposeState {
+    complete_history: VecDeque<CompleteCacheEntry>,
+    pub(super) full_raw: String,
+    pub(super) full_scheme: String,
+    pub(super) full_hypotheses: Vec<Hypothesis>,
+}
+
+impl SessionComposeState {
+    const CAP: usize = 16;
+
+    pub fn clear_zeroize(&mut self) {
+        self.full_raw.zeroize();
+        self.full_raw.clear();
+        self.full_scheme.clear();
+        for h in &mut self.full_hypotheses {
+            h.text.zeroize();
+        }
+        self.full_hypotheses.clear();
+        while let Some(mut e) = self.complete_history.pop_back() {
+            e.seg_raw.zeroize();
+            for h in &mut e.hypotheses {
+                h.text.zeroize();
+            }
+        }
+    }
+
+    pub(super) fn record_complete(
+        &mut self,
+        seg_start: usize,
+        seg_raw: &str,
+        scheme: &str,
+        paths: Vec<Vec<ParsedSyllable>>,
+        hypotheses: Vec<Hypothesis>,
+    ) {
+        if let Some(pos) = self
+            .complete_history
+            .iter()
+            .position(|e| e.seg_start == seg_start && e.seg_raw == seg_raw && e.scheme == scheme)
+        {
+            self.complete_history.remove(pos);
+        }
+        while self.complete_history.len() >= Self::CAP {
+            if let Some(mut old) = self.complete_history.pop_back() {
+                old.seg_raw.zeroize();
+                for h in &mut old.hypotheses {
+                    h.text.zeroize();
+                }
+            }
+        }
+        self.complete_history.push_front(CompleteCacheEntry {
+            seg_start,
+            seg_raw: seg_raw.to_owned(),
+            scheme: scheme.to_owned(),
+            paths,
+            hypotheses,
+        });
+    }
+
+    pub(super) fn find_complete_exact(
+        &self,
+        seg_start: usize,
+        seg_raw: &str,
+        scheme: &str,
+    ) -> Option<&CompleteCacheEntry> {
+        self.complete_history
+            .iter()
+            .find(|e| e.seg_start == seg_start && e.seg_raw == seg_raw && e.scheme == scheme)
+    }
+
+    pub(super) fn find_complete_longest_prefix(
+        &self,
+        seg_start: usize,
+        seg_raw: &str,
+        scheme: &str,
+    ) -> Option<&CompleteCacheEntry> {
+        let mut best: Option<&CompleteCacheEntry> = None;
+        for e in &self.complete_history {
+            if e.seg_start != seg_start || e.scheme != scheme || e.seg_raw.is_empty() {
+                continue;
+            }
+            if e.seg_raw.len() < seg_raw.len()
+                && seg_raw.starts_with(&e.seg_raw)
+                && best.is_none_or(|b| e.seg_raw.len() > b.seg_raw.len())
+            {
+                best = Some(e);
+            }
+        }
+        best
+    }
+}
+
+/// 跨会话推理 LRU 缓存键（包含方案的模糊音指纹、音节序列与可选前缀）。
+pub type PredictCacheKey = (u64, Vec<String>, Option<String>);
+
+pub struct ComposeLruCache {
+    cap: usize,
+    entries: VecDeque<(PredictCacheKey, Vec<Hypothesis>)>,
+}
+
+impl ComposeLruCache {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            entries: VecDeque::with_capacity(cap),
+        }
+    }
+
+    fn zeroize_entry(mut entry: (PredictCacheKey, Vec<Hypothesis>)) {
+        for s in &mut entry.0.1 {
+            s.zeroize();
+        }
+        if let Some(p) = &mut entry.0.2 {
+            p.zeroize();
+        }
+        for h in &mut entry.1 {
+            h.text.zeroize();
+        }
+    }
+
+    pub fn get(
+        &mut self,
+        fuzzy_mask: u64,
+        pinyin: &[String],
+        prefix: Option<&str>,
+    ) -> Option<Vec<Hypothesis>> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|(k, _)| k.0 == fuzzy_mask && k.1.as_slice() == pinyin && k.2.as_deref() == prefix)?;
+        let entry = self.entries.remove(pos)?;
+        let value = entry.1.clone();
+        self.entries.push_front(entry);
+        Some(value)
+    }
+
+    pub fn insert(&mut self, key: PredictCacheKey, value: Vec<Hypothesis>) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key)
+            && let Some(old) = self.entries.remove(pos)
+        {
+            Self::zeroize_entry(old);
+        }
+        while self.entries.len() >= self.cap {
+            if let Some(old) = self.entries.pop_back() {
+                Self::zeroize_entry(old);
+            }
+        }
+        self.entries.push_front((key, value));
+    }
+
+    pub fn clear_zeroize(&mut self) {
+        while let Some(old) = self.entries.pop_back() {
+            Self::zeroize_entry(old);
+        }
+    }
+}
+
+/// 计算模糊音配置位掩码（作为缓存键区分不同模糊音状态）。
+pub fn fuzzy_config_mask(cfg: &RuntimeConfig) -> u64 {
+    let f = &cfg.fuzzy_pinyin;
+    if !f.is_active() {
+        return 0;
+    }
+    let mut m = 1u64;
+    let flags = [
+        f.z_zh, f.c_ch, f.s_sh, f.n_l, f.r_l, f.f_h, f.an_ang, f.en_eng, f.in_ing, f.ian_iang,
+        f.uan_uang,
+    ];
+    for (i, &on) in flags.iter().enumerate() {
+        if on {
+            m |= 1u64 << (i + 1);
+        }
+    }
+    m
+}
+

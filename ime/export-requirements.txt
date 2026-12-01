@@ -1,4 +1,0 @@
-# Offline export/provisioning only. The installed worker does not use Python.
-onnx==1.20.1
-onnxruntime==1.24.4
-PyYAML==6.0.3

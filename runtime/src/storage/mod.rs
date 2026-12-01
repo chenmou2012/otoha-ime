@@ -1,0 +1,175 @@
+//! 本地持久化层入口：统一收口跨平台路径解析、私有权限（0600）与原子写原语。
+//!
+//! 许可证：GPL-3.0-or-later
+
+pub mod config;
+pub mod stats;
+pub mod user_phrases;
+
+use anyhow::Result;
+use serde::Serialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// 返回默认配置文件路径（Linux: `~/.config/otoha/config.json`，Windows: `%APPDATA%\Otoha\config.json`）。
+pub fn default_config_path() -> PathBuf {
+    if let Ok(p) = std::env::var("OTOHA_CONFIG_PATH")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("otoha/config.json");
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".config/otoha/config.json")
+    }
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+        PathBuf::from(appdata).join("Otoha").join("config.json")
+    }
+}
+
+/// 返回默认数据目录路径（Linux: `~/.local/share/otoha`，Windows: `%LOCALAPPDATA%\Otoha`）。
+pub fn default_data_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("otoha");
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".local/share/otoha")
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+        PathBuf::from(local).join("Otoha")
+    }
+}
+
+/// 返回按优先级排列的只读系统模型目录（Windows 安装目录与 Unix 共享目录）。
+pub fn system_models_dirs() -> Vec<PathBuf> {
+    if std::env::var("OTOHA_NO_SYSTEM_MODELS").as_deref() == Ok("1") {
+        return Vec::new();
+    }
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        dirs.push(exe_dir.join("../models"));
+        dirs.push(exe_dir.join("../share/otoha/models"));
+    }
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/usr/share/otoha/models"));
+        dirs.push(PathBuf::from("/usr/local/share/otoha/models"));
+    }
+    dirs
+}
+
+/// 在 Unix 平台原子更新历史模型软链；Windows 平台不依赖软链。
+pub fn update_model_symlink(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    {
+        let tmp = link.with_extension("new");
+        let _ = fs::remove_file(&tmp);
+        if std::os::unix::fs::symlink(target, &tmp).is_ok() {
+            let _ = fs::rename(&tmp, link);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = (link, target);
+    }
+}
+
+/// 生成跨平台 ONNX Runtime 动态库候选搜索列表。
+///
+/// 优先级：显式 `ORT_DYLIB_PATH` → 可执行文件同目录 → 系统标准库路径 → 动态链接器默认搜索名。
+pub fn ort_dylib_candidates(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(p) = env_override
+        && !p.as_os_str().is_empty()
+    {
+        return vec![p];
+    }
+    let mut out = Vec::new();
+    if let Some(dir) = exe_dir {
+        #[cfg(windows)]
+        {
+            out.push(dir.join("onnxruntime.dll"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            out.push(dir.join("libonnxruntime.1.24.4.dylib"));
+            out.push(dir.join("libonnxruntime.dylib"));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            out.push(dir.join("libonnxruntime.so.1.24.4"));
+            out.push(dir.join("libonnxruntime.so.1"));
+            out.push(dir.join("libonnxruntime.so"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        out.push(PathBuf::from("/opt/homebrew/lib/libonnxruntime.dylib"));
+        out.push(PathBuf::from("/usr/local/lib/libonnxruntime.dylib"));
+        out.push(PathBuf::from("libonnxruntime.dylib"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        out.push(PathBuf::from("/usr/lib/libonnxruntime.so"));
+        out.push(PathBuf::from("/usr/lib/libonnxruntime.so.1"));
+        out.push(PathBuf::from("/usr/lib64/libonnxruntime.so"));
+        out.push(PathBuf::from("/usr/lib64/libonnxruntime.so.1"));
+        out.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/libonnxruntime.so"));
+        out.push(PathBuf::from("/usr/lib/aarch64-linux-gnu/libonnxruntime.so"));
+        out.push(PathBuf::from("/usr/local/lib/libonnxruntime.so"));
+        out.push(PathBuf::from("libonnxruntime.so"));
+    }
+    #[cfg(windows)]
+    {
+        out.push(PathBuf::from("onnxruntime.dll"));
+    }
+    out
+}
+
+/// 在 Unix 平台将文件权限收紧为 `0600`（仅当前用户可读写）；非 Unix 平台安全忽略。
+pub fn set_private_file_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+/// 统一原子写入私有 JSON 文件（写入同级 `.json.new` → 收紧 `0600` 权限 → 原子 `rename` 覆盖）。
+pub fn write_atomic_json_private<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.new");
+    let mut data = serde_json::to_vec_pretty(value)?;
+    data.push(b'\n');
+    fs::write(&tmp, &data)?;
+    set_private_file_permissions(&tmp)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
