@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Rust & C++ build artifacts
+ime/.deps/
+ime/fcitx5/build/
+ime/native/build/
+ime/rime/build/
+ime/packaging/dist/
+ime/packaging/windows/work/
+ime/runtime/target/
+ime/studio/node_modules/
+ime/studio/dist/
+ime/studio/src-tauri/target/
+ime/studio/src-tauri/gen/
+
+# Models & local runtime state
+*.onnx
+*.onnx.data
+*.sqlite
+*.sqlite3
+
+# OS & editor
+.DS_Store
+*.swp
+*.swo

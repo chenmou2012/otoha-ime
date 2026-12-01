@@ -1,0 +1,25 @@
+# Maintainer: sakura-madoromi <https://github.com/sakura-madoromi/otoha-ime>
+# Otoha 神经网络模型权重独立分发包（Apache-2.0，与 GPL-3.0-or-later 程序代码完全解耦）。
+
+pkgname=otoha-model-pro
+pkgver=20261129a
+pkgrel=1
+pkgdesc='Otoha 音羽 8E3D Gated-Conv3 Engram-64K ONNX v2 INT8 模型权重包'
+arch=('any')
+url='https://github.com/sakura-madoromi/otoha-ime'
+license=('Apache-2.0')
+_model_id='otoha-20261129a-int8dyn-gated-conv3-ds006.6-last'
+# 正式上传模型 Release 附件后，请替换 URL（若使用独立模型托管链接）并运行 `updpkgsums`。
+source=("${_model_id}.tar.zst::${url}/releases/download/model-${pkgver}/${_model_id}.tar.zst")
+sha256sums=('SKIP')
+
+package() {
+  install -dm755 "${pkgdir}/usr/share/otoha/models/${_model_id}"
+  cp -a "${srcdir}/${_model_id}/." "${pkgdir}/usr/share/otoha/models/${_model_id}/"
+  ln -s "models/${_model_id}" "${pkgdir}/usr/share/otoha/model"
+
+  if [[ -f "${srcdir}/${_model_id}/LICENSE" ]]; then
+    install -Dm644 "${srcdir}/${_model_id}/LICENSE" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

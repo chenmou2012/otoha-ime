@@ -1,0 +1,228 @@
+//! Real worker/socket tests with a separate temporary runtime directory.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+struct Worker(std::process::Child, std::path::PathBuf);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = fs::remove_dir_all(&self.1);
+    }
+}
+fn send(stream: &mut UnixStream, value: Value) {
+    writeln!(stream, "{value}").unwrap();
+}
+fn receive(reader: &mut BufReader<UnixStream>) -> Value {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+#[test]
+fn real_worker_latest_request_protocol_error_and_peer_permissions() {
+    let Ok(model) = std::env::var("OTOHA_TEST_MODEL") else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("otoha-ipc-test-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = root.join("worker.sock");
+    let config_path = root.join("config.json");
+    let stats_path = root.join("stats.sqlite3");
+    let models_dir = std::path::Path::new(&model)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let model_id = std::path::Path::new(&model)
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let child = Command::new(env!("CARGO_BIN_EXE_otoha-runtime"))
+        .env("OTOHA_CONFIG_PATH", &config_path)
+        .env("OTOHA_STATS_PATH", &stats_path)
+        .env("OTOHA_MODELS_DIR", &models_dir)
+        .args(["serve", &model, socket.to_str().unwrap()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = Worker(child, root.clone());
+    let begin = Instant::now();
+    while !socket.exists() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    send(&mut stream, json!({"type":"status"}));
+    let status = receive(&mut reader);
+    assert_eq!(status["model_ready"], true);
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["partial_completion_enabled"], true);
+    assert!(status.get("capture_ready").is_none());
+
+    for request in 1..=40 {
+        send(
+            &mut stream,
+            json!({"type":"predict","version":1,"session":1,"request":request,"pinyin":["ni","hao"],"spans":[{"start":0,"end":2},{"start":2,"end":5}]}),
+        );
+    }
+    loop {
+        let result = receive(&mut reader);
+        if result["request"] == 40 {
+            assert_eq!(result["hypotheses"][0]["text"], "你好");
+            assert!(result["elapsed_ms"].as_f64().unwrap() < 300.);
+            assert!(result["config"].is_object());
+            break;
+        }
+    }
+
+    // Prefix-constrained Beam-5 continuation test.
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":405,
+            "pinyin":["chu","fa","qian","qing","jian","cha"],
+            "spans":[
+                {"start":0,"end":3},{"start":3,"end":5},{"start":5,"end":9},
+                {"start":9,"end":13},{"start":13,"end":17},{"start":17,"end":20}
+            ],
+            "prefix":"处罚前"
+        }),
+    );
+    let pref_res = receive(&mut reader);
+    assert_eq!(pref_res["request"], 405);
+    assert!(pref_res["error"].is_null(), "prefix predict error: {pref_res}");
+    let pref_hyps = pref_res["hypotheses"].as_array().unwrap();
+    assert!(!pref_hyps.is_empty());
+    for h in pref_hyps {
+        let text = h["text"].as_str().unwrap();
+        assert!(text.starts_with("处罚前"), "prefix not respected: {text}");
+        assert_eq!(text.chars().count(), 6);
+    }
+
+    // Multi-path confidence-gated segmentation tests.
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":406,
+            "pinyin":["wo","qu","xian","wan"],
+            "spans":[{"start":0,"end":2},{"start":2,"end":4},{"start":4,"end":8},{"start":8,"end":11}],
+            "alternatives":[["wo","qu","xi","an","wan"]],
+            "scheme":"otoha_rime_ice"
+        }),
+    );
+    let xian_res = receive(&mut reader);
+    assert_eq!(xian_res["request"], 406);
+    assert!(xian_res["error"].is_null());
+    assert_eq!(xian_res["hypotheses"][0]["text"], "我去西安玩");
+
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":407,
+            "pinyin":["wo","xian","zou","le"],
+            "spans":[{"start":0,"end":2},{"start":2,"end":6},{"start":6,"end":9},{"start":9,"end":11}],
+            "alternatives":[["wo","xi","an","zou","le"]]
+        }),
+    );
+    let xianzou_res = receive(&mut reader);
+    assert_eq!(xianzou_res["hypotheses"][0]["text"], "我先走了");
+    assert_eq!(xianzou_res["hypotheses"][0]["path_index"], 0);
+
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":408,
+            "pinyin":["wo","hen","fang","an"],
+            "spans":[{"start":0,"end":2},{"start":2,"end":5},{"start":5,"end":9},{"start":9,"end":11}],
+            "alternatives":[["wo","hen","fan","gan"]]
+        }),
+    );
+    let fangan_res = receive(&mut reader);
+    assert_eq!(fangan_res["hypotheses"][0]["text"], "我很反感");
+    assert_eq!(fangan_res["hypotheses"][0]["path_index"], 1);
+
+    // Live config update + excluded_apps enforcement + sensitive session block.
+    send(
+        &mut stream,
+        json!({"type":"update_config","patch":{"excluded_apps":["keepassxc"],"beam_width":4,"partial_completion_enabled":false}}),
+    );
+    let cfg_res = receive(&mut reader);
+    assert_eq!(cfg_res["ok"], true);
+    assert_eq!(cfg_res["config"]["beam_width"], 4);
+    assert_eq!(cfg_res["config"]["partial_completion_enabled"], false);
+    assert_eq!(cfg_res["config"]["excluded_apps"][0], "keepassxc");
+
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":409,
+            "pinyin":["ni","hao"],"spans":[{"start":0,"end":2},{"start":2,"end":5}],
+            "app":"keepassxc"
+        }),
+    );
+    let excl_res = receive(&mut reader);
+    assert_eq!(excl_res["error"], "private");
+
+    // Privacy-safe typing stats + reset.
+    send(
+        &mut stream,
+        json!({"type":"commit_stats","event":{"session":1,"chars":5,"syllables":5,"source":"otoha","candidate_index":0,"input_scheme":"otoha_rime_ice"}}),
+    );
+    send(
+        &mut stream,
+        json!({"type":"commit_stats","event":{"session":1,"chars":4,"syllables":4,"source":"otoha","candidate_index":0,"input_scheme":"otoha_rime_ice","app":"keepassxc"}}),
+    );
+    send(&mut stream, json!({"type":"get_stats","range":"today"}));
+    let stats_res = receive(&mut reader);
+    assert_eq!(stats_res["report"]["overview"]["commits_total"], 1);
+    assert_eq!(stats_res["report"]["overview"]["chars_total"], 5);
+    assert_eq!(stats_res["report"]["sources"]["otoha_top1"], 1);
+
+    send(&mut stream, json!({"type":"reset_stats"}));
+    assert_eq!(receive(&mut reader)["ok"], true);
+    send(&mut stream, json!({"type":"get_stats","range":"all"}));
+    assert_eq!(receive(&mut reader)["report"]["overview"]["commits_total"], 0);
+
+    // List models & hot reload active model in-place without restarting worker.
+    send(&mut stream, json!({"type":"list_models"}));
+    let models_res = receive(&mut reader);
+    assert!(models_res["models"].as_array().unwrap().iter().any(|m| m["id"] == model_id));
+    send(&mut stream, json!({"type":"switch_model","model_id":model_id}));
+    let sw_res = receive(&mut reader);
+    assert_eq!(sw_res["ok"], true, "switch_model failed: {sw_res}");
+    send(
+        &mut stream,
+        json!({"type":"predict","version":1,"session":1,"request":410,"pinyin":["ni","hao"],"spans":[{"start":0,"end":2},{"start":2,"end":5}]}),
+    );
+    assert_eq!(receive(&mut reader)["hypotheses"][0]["text"], "你好");
+
+    // Protocol error & oversized frame handling.
+    send(
+        &mut stream,
+        json!({"type":"predict","version":99,"session":1,"request":41,"pinyin":["ni"],"spans":[{"start":0,"end":2}]}),
+    );
+    assert!(!receive(&mut reader)["error"].is_null());
+    send(&mut stream, json!({"type":"status"}));
+    assert_eq!(receive(&mut reader)["model_ready"], true);
+    let mut oversized = UnixStream::connect(&socket).unwrap();
+    let _ = oversized.write_all(&vec![b'x'; 65538]);
+    drop(oversized);
+    send(&mut stream, json!({"type":"status"}));
+    assert_eq!(receive(&mut reader)["model_ready"], true);
+}

@@ -1,0 +1,73 @@
+# Otoha 音羽输入法（over Rime + Weasel）默认候选面板外观配置
+# 许可证：GPL-3.0-or-later
+
+config_version: "0.3.0"
+
+style:
+  color_scheme: otoha_light
+  color_scheme_dark: otoha_dark
+  font_face: "Microsoft YaHei UI"
+  label_font_face: "Consolas"
+  comment_font_face: "Microsoft YaHei UI"
+  font_point: 13
+  label_font_point: 11
+  comment_font_point: 11
+  inline_preedit: true
+  horizontal: true
+  fullscreen: false
+  display_tray_icon: true
+  layout:
+    min_width: 140
+    min_height: 0
+    border_width: 1
+    margin_x: 10
+    margin_y: 8
+    spacing: 8
+    candidate_spacing: 14
+    hilite_spacing: 6
+    hilite_padding: 5
+    round_corner: 4
+    corner_radius: 6
+
+preset_color_schemes:
+  otoha_light:
+    name: "Otoha 晴空（浅色）"
+    author: "Otoha Project"
+    back_color: 0xFFFFFF
+    border_color: 0xE2DDD6
+    text_color: 0x262626
+    hilited_text_color: 0x1A1A1A
+    hilited_back_color: 0xF3F0EB
+    hilited_candidate_text_color: 0xFFFFFF
+    hilited_candidate_back_color: 0xB85500
+    hilited_candidate_label_color: 0xF0E6DC
+    hilited_comment_text_color: 0xF0E6DC
+    candidate_text_color: 0x262626
+    label_color: 0x7A7A7A
+    comment_text_color: 0x7A7A7A
+
+  otoha_dark:
+    name: "Otoha 墨韵（深色）"
+    author: "Otoha Project"
+    back_color: 0x1E1E1E
+    border_color: 0x3A3A3A
+    text_color: 0xE5E5E5
+    hilited_text_color: 0xFFFFFF
+    hilited_back_color: 0x2B2B2B
+    hilited_candidate_text_color: 0xFFFFFF
+    hilited_candidate_back_color: 0xD46B08
+    hilited_candidate_label_color: 0xFCE8D5
+    hilited_comment_text_color: 0xFCE8D5
+    candidate_text_color: 0xE0E0E0
+    label_color: 0x9A9A9A
+    comment_text_color: 0x9A9A9A
+
+app_options:
+  cmd.exe:
+    ascii_mode: true
+  powershell.exe:
+    ascii_mode: true
+  pwsh.exe:
+    ascii_mode: true
+  WindowsTerminal.exe:
+    ascii_mode: false

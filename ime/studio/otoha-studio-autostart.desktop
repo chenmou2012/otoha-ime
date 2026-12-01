@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Otoha Studio (Tray)
+GenericName=Otoha 输入法系统托盘
+Comment=登录桌面时自动最小化驻留托盘并同步 Otoha 输入法状态
+Exec=/usr/bin/otoha-studio --minimized
+Icon=otoha-studio
+Terminal=false
+Categories=Utility;Settings;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel

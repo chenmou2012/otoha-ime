@@ -1,0 +1,32 @@
+# Otoha 音羽输入法（over Rime + Weasel）独立默认全局配置
+# 许可证：GPL-3.0-or-later
+# 独立部署至 %APPDATA%\OtohaRime，与用户原有官方小狼毫（%APPDATA%\Rime）完全隔离。
+
+config_version: "0.3.0"
+
+schema_list:
+  - schema: otoha
+
+switcher:
+  caption: 〔Otoha 音羽〕
+  hotkeys:
+    - Control+grave
+  save_options:
+    - full_shape
+    - ascii_punct
+  fold_options: true
+  abbreviate_options: true
+  option_list_separator: ／
+
+menu:
+  page_size: 7
+
+ascii_composer:
+  good_old_caps_lock: true
+  switch_key:
+    Shift_L: commit_code
+    Shift_R: commit_code
+    Control_L: noop
+    Control_R: noop
+    Caps_Lock: clear
+    Eisu_toggle: clear

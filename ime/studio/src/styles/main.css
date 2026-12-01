@@ -1,0 +1,152 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme inline {
+  --color-bg-page: var(--c-bg-page);
+  --color-bg-panel: var(--c-bg-panel);
+  --color-bg-elevated: var(--c-bg-elevated);
+  --color-bg-sunken: var(--c-bg-sunken);
+  --color-border: var(--c-border);
+  --color-border-subtle: var(--c-border-subtle);
+  --color-border-strong: var(--c-border-strong);
+
+  --color-text: var(--c-text);
+  --color-text-secondary: var(--c-text-secondary);
+  --color-text-muted: var(--c-text-muted);
+  --color-text-on-color: var(--c-text-on-color);
+
+  --color-primary: var(--c-primary);
+  --color-primary-dark: var(--c-primary-dark);
+  --color-primary-light: var(--c-primary-light);
+  --color-primary-bg: var(--c-primary-bg);
+  --color-primary-hover: var(--c-primary-hover-bg);
+  --color-primary-active: var(--c-primary-active-bg);
+
+  --color-signal: var(--c-signal);
+  --color-signal-bg: var(--c-signal-bg);
+  --color-warning: var(--c-warning);
+  --color-warning-bg: var(--c-warning-bg);
+  --color-error: var(--c-error);
+  --color-error-bg: var(--c-error-bg);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+}
+
+@layer base {
+  html {
+    font-size: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--c-bg-page);
+    color: var(--c-text);
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--c-bg-page);
+    color: var(--c-text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+
+  ::selection {
+    background-color: var(--c-primary-active-bg);
+    color: var(--c-text);
+  }
+
+  input,
+  textarea,
+  select {
+    caret-color: var(--c-primary);
+    font-family: var(--font-sans);
+  }
+
+  button {
+    font-family: var(--font-sans);
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--c-primary);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-border-strong) transparent;
+  }
+
+  /* 终端滑块控件 */
+  input[type="range"].otoha-range {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 2px;
+    border-radius: 0;
+    background: var(--c-border-strong);
+    cursor: pointer;
+  }
+  input[type="range"].otoha-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 14px;
+    border-radius: 2px;
+    background: var(--c-primary);
+    border: 1px solid var(--c-bg-sunken);
+  }
+  input[type="range"].otoha-range::-webkit-slider-thumb:hover {
+    background: var(--c-primary-light);
+  }
+}
+
+/* 对齐 NOJ 终端风格标志性语法：页面主标题带 `> ` 提示符，表头大写等宽。 */
+html main h1::before {
+  content: "> " / "";
+  color: var(--c-primary);
+}
+
+html thead th {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-surface {
+  background-color: var(--c-bg-panel);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+/* 键帽底边微立体感（仅用于双拼交互键盘） */
+.keycap-surface {
+  box-shadow: inset 0 -1px 0 var(--c-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

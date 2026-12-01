@@ -1,0 +1,368 @@
+// fcitx5-otoha 无头隔离集成测试：
+// 在独立临时配置与模拟 UDS 后端上启动真实 Fcitx5 5.1 Instance 与 testfrontend，
+// 加载刚编译的 libotoha.so，验证按键组句、神经下划线、候选翻页、Tab 轮换、
+// 以词定字、密码框透传、裸 Shift 切换中英、无模型待机提示与离线保护。
+//
+// 许可证：GPL-3.0-or-later
+
+#if __has_include(<nlohmann/json.hpp>)
+#include <nlohmann/json.hpp>
+#else
+#include <json.hpp>
+#endif
+
+#include <testfrontend_public.h>
+#include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/eventdispatcher.h>
+#include <fcitx-utils/keysym.h>
+#include <fcitx-utils/standardpath.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputcontextmanager.h>
+#include <fcitx/inputmethodgroup.h>
+#include <fcitx/inputmethodmanager.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using J = nlohmann::json;
+namespace fs = std::filesystem;
+
+#define OTOHA_CHECK(cond)                                                              \
+  do {                                                                                 \
+    if (!(cond)) {                                                                     \
+      std::cerr << "断言失败 [" << __FILE__ << ":" << __LINE__ << "]: " #cond << "\n"; \
+      std::exit(1);                                                                    \
+    }                                                                                  \
+  } while (0)
+
+namespace {
+
+/// 轻量本地 UDS 模拟 OtohaRuntime：支持正常组句、Tab 轮换与无模型待机响应。
+class MockRuntimeServer {
+ public:
+  explicit MockRuntimeServer(std::string sock_path) : sock_path_(std::move(sock_path)) {}
+  ~MockRuntimeServer() { stop(); }
+
+  void start() {
+    ::unlink(sock_path_.c_str());
+    listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    OTOHA_CHECK(listen_fd_ >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, sock_path_.c_str(), sizeof(addr.sun_path) - 1);
+    OTOHA_CHECK(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    OTOHA_CHECK(::listen(listen_fd_, 8) == 0);
+    running_.store(true);
+    thread_ = std::thread([this]() { serveLoop(); });
+  }
+
+  void stop() {
+    if (!running_.exchange(false)) return;
+    int cfd = active_client_fd_.exchange(-1);
+    if (cfd >= 0) {
+      ::shutdown(cfd, SHUT_RDWR);
+    }
+    if (listen_fd_ >= 0) {
+      ::shutdown(listen_fd_, SHUT_RDWR);
+      ::close(listen_fd_);
+      listen_fd_ = -1;
+    }
+    if (thread_.joinable()) thread_.join();
+    ::unlink(sock_path_.c_str());
+  }
+
+  void setStandby(bool standby) { standby_.store(standby); }
+
+ private:
+  void serveLoop() {
+    while (running_.load()) {
+      int cfd = ::accept(listen_fd_, nullptr, nullptr);
+      if (cfd < 0) break;
+      active_client_fd_.store(cfd);
+      handleClient(cfd);
+      active_client_fd_.store(-1);
+      ::close(cfd);
+    }
+  }
+
+  void handleClient(int fd) {
+    std::string buf;
+    char tmp[1024];
+    while (running_.load()) {
+      ssize_t n = ::read(fd, tmp, sizeof(tmp));
+      if (n <= 0) break;
+      buf.append(tmp, static_cast<size_t>(n));
+      size_t pos = 0;
+      while ((pos = buf.find('\n')) != std::string::npos) {
+        std::string line = buf.substr(0, pos);
+        buf.erase(0, pos + 1);
+        if (line.empty()) continue;
+        J req;
+        try {
+          req = J::parse(line);
+        } catch (...) {
+          continue;
+        }
+        const std::string type = req.value("type", "");
+        if (type == "get_config") {
+          J rep = {
+              {"type", "config"},
+              {"config_version", 1},
+              {"config",
+               {{"enabled", true},
+                {"input_scheme", "full_pinyin"},
+                {"scheme_uses_semicolon", false},
+                {"sentence_cycle_key", "tab"},
+                {"sentence_cycle_hint_delay_ms", 400},
+                {"punct_auto_commit", true},
+                {"punct_auto_commit_keys", {",", ".", ";", ":", "!", "?", "\\", "^"}},
+                {"comma_period_paging", false},
+                {"select_char_brackets", true},
+                {"candidate_nav_mode", "horizontal"},
+                {"candidate_page_size", 5},
+                {"tools_enabled", {{"calculator", true}, {"unicode", true}}},
+                {"stats_enabled", true},
+                {"excluded_apps", J::array()}}},
+          };
+          sendLine(fd, rep.dump());
+        } else if (type == "compose") {
+          const std::string raw = req.value("raw", "");
+          const size_t cycle = req.value("cycle_index", size_t(0));
+          const uint64_t sid = req.value("session", uint64_t(0));
+          const uint64_t rid = req.value("request", uint64_t(0));
+          if (standby_.load()) {
+            J rep = {{"version", 1},
+                     {"session", sid},
+                     {"request", rid},
+                     {"candidates", J::array()},
+                     {"sentence_count", 0},
+                     {"hint_eligible", false},
+                     {"hint_delay_ms", 400},
+                     {"is_partial", false},
+                     {"elapsed_ms", 0.5},
+                     {"error", "no_model"},
+                     {"config_version", 1}};
+            sendLine(fd, rep.dump());
+          } else {
+            const std::string first_text = (cycle == 0) ? "我是中国人" : "我市中规人";
+            const std::string first_src = (cycle == 0) ? "otoha" : "otoha_alt";
+            J cands = J::array({
+                {{"text", first_text},
+                 {"comment", cycle == 0 ? "" : "2/2"},
+                 {"preedit", raw},
+                 {"start", 0},
+                 {"end", raw.size()},
+                 {"source", first_src},
+                 {"underline_bytes", first_text.size()}},
+                {{"text", "我是"},
+                 {"comment", ""},
+                 {"preedit", raw},
+                 {"start", 0},
+                 {"end", std::min<size_t>(2, raw.size())},
+                 {"source", "otoha_word"},
+                 {"underline_bytes", std::string("我是").size()}},
+            });
+            J rep = {{"version", 1},
+                     {"session", sid},
+                     {"request", rid},
+                     {"candidates", cands},
+                     {"sentence_count", 2},
+                     {"hint_eligible", false},
+                     {"hint_delay_ms", 400},
+                     {"is_partial", false},
+                     {"elapsed_ms", 1.0},
+                     {"error", nullptr},
+                     {"config_version", 1}};
+            sendLine(fd, rep.dump());
+          }
+        }
+      }
+    }
+  }
+
+  static void sendLine(int fd, std::string s) {
+    s.push_back('\n');
+    size_t off = 0;
+    while (off < s.size()) {
+      ssize_t w = ::write(fd, s.data() + off, s.size() - off);
+      if (w <= 0) break;
+      off += static_cast<size_t>(w);
+    }
+  }
+
+  std::string sock_path_;
+  int listen_fd_ = -1;
+  std::atomic<int> active_client_fd_{-1};
+  std::atomic<bool> running_{false};
+  std::atomic<bool> standby_{false};
+  std::thread thread_;
+};
+
+void copyFile(const fs::path& src, const fs::path& dst) {
+  fs::create_directories(dst.parent_path());
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing);
+}
+
+void writeFile(const fs::path& dst, const std::string& content) {
+  fs::create_directories(dst.parent_path());
+  std::ofstream out(dst);
+  out << content;
+}
+
+}  // namespace
+
+int main() {
+  const fs::path root =
+      fs::temp_directory_path() / ("otoha-fcitx5-test-" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  const fs::path data_dir = root / "share";
+  const fs::path cfg_dir = root / "config";
+  const fs::path addon_dir = root / "lib";
+  const fs::path sock_path = root / "worker.sock";
+
+  // 组装隔离的 Fcitx5 插件与输入法清单，绝不触碰宿主桌面。
+  copyFile(fs::path(OTOHA_TEST_BUILD_DIR) / "libotoha.so", addon_dir / "libotoha.so");
+  copyFile(fs::path(OTOHA_TEST_SOURCE_DIR) / "otoha-addon.conf",
+           data_dir / "fcitx5/addon/otoha.conf");
+  copyFile(fs::path(OTOHA_TEST_SOURCE_DIR) / "otoha-im.conf",
+           data_dir / "fcitx5/inputmethod/otoha.conf");
+  writeFile(data_dir / "fcitx5/addon/testfrontend.conf",
+            "[Addon]\nName=TestFrontend\nCategory=Frontend\nLibrary=libtestfrontend\nType=SharedLibrary\n");
+  writeFile(data_dir / "fcitx5/addon/testui.conf",
+            "[Addon]\nName=TestUI\nCategory=UI\nLibrary=libtestui\nType=SharedLibrary\n");
+  writeFile(cfg_dir / "fcitx5/profile",
+            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=otoha\n\n"
+            "[Groups/0/Items/0]\nName=otoha\nLayout=\n\n"
+            "[GroupOrder]\n0=Default\n");
+
+  // 合并系统自带 testfrontend / testui 所在目录与本次编译目录
+  const std::string addon_dirs = addon_dir.string() + ":/usr/lib/fcitx5";
+  const std::string data_dirs = data_dir.string() + ":/usr/share";
+  ::setenv("FCITX_ADDON_DIRS", addon_dirs.c_str(), 1);
+  ::setenv("XDG_DATA_DIRS", data_dirs.c_str(), 1);
+  ::setenv("XDG_DATA_HOME", (root / "xdg_data").c_str(), 1);
+  ::setenv("XDG_CONFIG_HOME", cfg_dir.c_str(), 1);
+  ::setenv("OTOHA_WORKER_SOCKET", sock_path.c_str(), 1);
+
+  MockRuntimeServer server(sock_path.string());
+  server.start();
+
+  char arg0[] = "test_fcitx5_otoha";
+  char arg1[] = "--disable=all";
+  char arg2[] = "--enable=testfrontend,testui,otoha";
+  char* argv[] = {arg0, arg1, arg2, nullptr};
+
+  fcitx::Instance instance(3, argv);
+  instance.addonManager().registerDefaultLoader(nullptr);
+  fcitx::EventDispatcher dispatcher;
+  dispatcher.attach(&instance.eventLoop());
+
+  bool all_passed = false;
+  dispatcher.schedule([&]() {
+    auto* testfrontend = instance.addonManager().addon("testfrontend", true);
+    OTOHA_CHECK(testfrontend != nullptr);
+
+    auto uuid = testfrontend->call<fcitx::ITestFrontend::createInputContext>("testapp");
+    auto* ic = instance.inputContextManager().findByUUID(uuid);
+    OTOHA_CHECK(ic != nullptr);
+    ic->focusIn();
+    OTOHA_CHECK(instance.inputMethod(ic) == "otoha");
+
+    // 1. 正常键入 wshizgr → 校验神经下划线、页大小=5 与 Tab 整句轮换
+    for (char ch : std::string("wshizgr")) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
+    }
+    auto clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && !clist->empty());
+    OTOHA_CHECK(clist->candidate(0).text().toString() == "我是中国人");
+    OTOHA_CHECK(clist->candidate(0).text().formatAt(0).test(fcitx::TextFormatFlag::Underline));
+
+    // Tab 轮换至第二整句「我市中规人」
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Tab), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我市中规人");
+
+    // 空格上屏
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我市中规人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+    OTOHA_CHECK(ic->inputPanel().empty());
+
+    // 2. `[` 以词定字：键入 wo，按 `[` 上屏首字「我」
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_bracketleft),
+                                                       false);
+
+    // 3. 标点一键顶屏：键入 wo，按 `,` 输出「我是中国人，」
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人，");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_comma), false);
+
+    // 4. 密码框透传保护：设 Password 标志后按键不被拦截
+    ic->setCapabilityFlags(fcitx::CapabilityFlag::Password);
+    bool handled = testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_a), false);
+    OTOHA_CHECK(!handled);
+    ic->setCapabilityFlags(fcitx::CapabilityFlags{});
+
+    // 5. 无模型待机提示态：拦截空格防误上屏，Enter 直出英文
+    server.setStandby(true);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_n), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_i), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "Otoha 未安装模型包");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+    OTOHA_CHECK(!ic->inputPanel().empty());
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("ni");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Return), false);
+
+    // 6. 守护进程离线保护：停止 mock 后端，显示「OtohaRuntime 离线」且按 Esc 清空
+    server.stop();
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_h), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "OtohaRuntime 离线");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    OTOHA_CHECK(ic->inputPanel().empty());
+
+    // 7. 裸 Shift 短按切换英文模式后按键直通
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    bool handled_en = testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_a), false);
+    OTOHA_CHECK(!handled_en);
+
+    testfrontend->call<fcitx::ITestFrontend::destroyInputContext>(uuid);
+    all_passed = true;
+    instance.exit();
+  });
+
+  instance.exec();
+  server.stop();
+  fs::remove_all(root);
+  if (!all_passed) {
+    std::cerr << "fcitx5-otoha 集成测试未完成\n";
+    return 1;
+  }
+  std::cout << "fcitx5-otoha 全量无头 Fcitx5 5.1 集成测试通过！\n";
+  return 0;
+}

@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '构建版本号（如 v0.3.0）'
+        required: true
+        default: 'v0.3.0'
+      publish_release:
+        description: '是否同时创建 GitHub Draft Release（仅测试云编译请保持 false）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-lexicon:
+    name: Build OLEX v1 Lexicon
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch opencc & rime-ice dictionaries for offline OLEX build
+        run: |
+          pip install --no-cache-dir opencc-python-reimplemented
+          git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
+      - name: Compile otoha-lexicon.bin (OLEX v1 with section 8)
+        run: |
+          mkdir -p dist
+          python3 ime/tools/build_lexicon.py \
+            --rime-dir /tmp/rime-ice \
+            --out "dist/otoha-lexicon-v${{ steps.ver.outputs.version }}.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: otoha-lexicon
+          path: dist/otoha-lexicon-v*.bin
+
+  build-windows-installer:
+    name: Build Windows Installer (Otoha over Rime + Weasel)
+    needs: build-lexicon
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: otoha-lexicon
+          path: ime/packaging/dist
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ime/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Boost 1.84.0 for Weasel/librime
+        id: cache-boost
+        uses: actions/cache@v4
+        with:
+          path: ime/packaging/windows/work/deps/boost_1_84_0
+          key: win-boost-1.84.0-v143
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup 6 已就绪"
+          }
+      - name: Build Otoha Windows Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.build-lexicon.outputs.version }}"
+          powershell -ExecutionPolicy Bypass -File ime\packaging\windows\build-installer.ps1 `
+            -Version $ver `
+            -LexiconPath "ime\packaging\dist\otoha-lexicon-v$ver.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            ime/packaging/dist/Otoha-Setup-*-x64.exe
+            ime/packaging/dist/Otoha-Setup-*-x64.sha256
+
+  publish-release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' || inputs.publish_release == true
+    needs: [build-lexicon, build-windows-installer]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-artifacts
+        run: |
+          rm -f *.sha256
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          draft: true
+          files: release-artifacts/*

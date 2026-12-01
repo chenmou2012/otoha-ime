@@ -1,0 +1,897 @@
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+index 3f4e59d..ec5941a 100644
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -46,7 +46,7 @@ static void CleanOldLogs() {
+   time_t now = time(NULL);
+   strftime(ymd, sizeof(ymd), ".%Y%m%d", localtime(&now));
+   std::string today(ymd);
+-  const std::string app_name = "rime.weasel";
++  const std::string app_name = "otoha.weasel";
+   std::string dir = WeaselLogPath().string();
+   if (!fs::exists(fs::path(dir)))
+     return;
+@@ -137,7 +137,7 @@ void RimeWithWeaselHandler::_Setup() {
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = "otoha.weasel";
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   rime_api->setup(&weasel_traits);
+@@ -555,7 +555,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+ }
+ 
+ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerMutex");
+   bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+   if (hMutex) {
+     CloseHandle(hMutex);
+@@ -738,14 +738,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+     else if (m_message_value == "failure") {
+       if (GetThreadUILanguage() ==
+           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+-        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有錯誤，請查看日誌 %TEMP%\\otoha.weasel\\otoha.weasel.*.INFO";
+       else if (GetThreadUILanguage() ==
+                MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
+-        tips = L"有错误，请查看日志 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++        tips = L"有错误，请查看日志 %TEMP%\\otoha.weasel\\otoha.weasel.*.INFO";
+       else
+         tips =
+             L"There is an error, please check the logs "
+-            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
++            L"%TEMP%\\otoha.weasel\\otoha.weasel.*.INFO";
+     }
+   } else if (m_message_type == "schema") {
+     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
+diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
+index 9a07343..0e130bc 100644
+--- a/RimeWithWeasel/WeaselUtility.cpp
++++ b/RimeWithWeasel/WeaselUtility.cpp
+@@ -5,7 +5,7 @@
+ 
+ fs::path WeaselUserDataPath() {
+   WCHAR _path[MAX_PATH] = {0};
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = L"Software\\Otoha\\Weasel";
+   HKEY hKey;
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+@@ -20,7 +20,7 @@ fs::path WeaselUserDataPath() {
+     }
+   }
+   // default location
+-  ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++  ExpandEnvironmentStringsW(L"%AppData%\\OtohaRime", _path, _countof(_path));
+   return fs::path(_path);
+ }
+ 
+diff --git a/WeaselDeployer/Configurator.cpp b/WeaselDeployer/Configurator.cpp
+index 1502322..58a4716 100644
+--- a/WeaselDeployer/Configurator.cpp
++++ b/WeaselDeployer/Configurator.cpp
+@@ -42,7 +42,7 @@ void Configurator::Initialize() {
+   weasel_traits.distribution_name = distribution_name.c_str();
+   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
+   weasel_traits.distribution_version = WEASEL_VERSION;
+-  weasel_traits.app_name = "rime.weasel";
++  weasel_traits.app_name = "otoha.weasel";
+   std::string log_dir = WeaselLogPath().u8string();
+   weasel_traits.log_dir = log_dir.c_str();
+   RimeApi* rime_api = rime_get_api();
+@@ -114,7 +114,7 @@ int Configurator::Run(bool installing) {
+ }
+ 
+ int Configurator::UpdateWorkspace(bool report_errors) {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerMutex");
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+@@ -156,7 +156,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
+ }
+ 
+ int Configurator::DictManagement() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerMutex");
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+@@ -196,7 +196,7 @@ int Configurator::DictManagement() {
+ }
+ 
+ int Configurator::SyncUserData() {
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerMutex");
+   if (!hMutex) {
+     LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+     return 1;
+diff --git a/WeaselDeployer/SwitcherSettingsDialog.cpp b/WeaselDeployer/SwitcherSettingsDialog.cpp
+index 587cbc7..0e29c77 100644
+--- a/WeaselDeployer/SwitcherSettingsDialog.cpp
++++ b/WeaselDeployer/SwitcherSettingsDialog.cpp
+@@ -114,9 +114,9 @@ LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
+   HKEY hKey;
+   std::wstring hPath;
+   if (is_wow64())
+-    hPath = _T("Software\\WOW6432Node\\Rime\\Weasel");
++    hPath = _T("Software\\WOW6432Node\\Otoha\\Weasel");
+   else
+-    hPath = _T("Software\\Rime\\Weasel");
++    hPath = _T("Software\\Otoha\\Weasel");
+   LSTATUS ret = RegOpenKey(HKEY_LOCAL_MACHINE, hPath.c_str(), &hKey);
+   if (ret == ERROR_SUCCESS) {
+     WCHAR value[MAX_PATH];
+diff --git a/WeaselDeployer/WeaselDeployer.cpp b/WeaselDeployer/WeaselDeployer.cpp
+index a578014..8999b7d 100644
+--- a/WeaselDeployer/WeaselDeployer.cpp
++++ b/WeaselDeployer/WeaselDeployer.cpp
+@@ -40,7 +40,7 @@ int APIENTRY _tWinMain(HINSTANCE hInstance,
+   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
+ 
+   int ret = 0;
+-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
++  HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerExclusiveMutex");
+   if (!hMutex) {
+     ret = 1;
+   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -69,7 +69,7 @@ static int Run(LPTSTR lpCmdLine) {
+       MessageBox(NULL, msg, L"Weasel Deployer", MB_ICONINFORMATION | MB_OK);
+     } else {
+       MessageBox(NULL,
+-                 L"Usage: WeaselDeployer.exe [options]\n"
++                 L"Usage: OtohaWeaselDeployer.exe [options]\n"
+                  L"/? or /help		- Show this help message\n"
+                  L"/deploy		- Update Workspace\n"
+                  L"/dict		- Manage dictionary\n"
+diff --git a/WeaselDeployer/xmake.lua b/WeaselDeployer/xmake.lua
+index 61823d4..f98b72a 100644
+--- a/WeaselDeployer/xmake.lua
++++ b/WeaselDeployer/xmake.lua
+@@ -1,5 +1,6 @@
+ target("WeaselDeployer")
+   set_kind("binary")
++  set_filename("OtohaWeaselDeployer.exe")
+   add_files("./*.cpp")
+   add_rules("add_rcfiles", "use_weaselconstants", "subwin")
+   add_links("imm32", "kernel32", "rime")
+@@ -15,10 +16,10 @@ target("WeaselDeployer")
+   end)
+   after_build(function(target)
+     if is_arch("x86") then
+-      os.cp(path.join(target:targetdir(), "WeaselDeployer.exe"), "$(projectdir)/output/Win32")
+-      os.cp(path.join(target:targetdir(), "WeaselDeployer.pdb"), "$(projectdir)/output/Win32")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselDeployer.exe"), "$(projectdir)/output/Win32")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselDeployer.pdb"), "$(projectdir)/output/Win32")
+     else
+-      os.cp(path.join(target:targetdir(), "WeaselDeployer.exe"), "$(projectdir)/output")
+-      os.cp(path.join(target:targetdir(), "WeaselDeployer.pdb"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselDeployer.exe"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselDeployer.pdb"), "$(projectdir)/output")
+     end
+   end)
+diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
+index 11225c4..5c081da 100644
+--- a/WeaselIPCServer/WeaselServerImpl.cpp
++++ b/WeaselIPCServer/WeaselServerImpl.cpp
+@@ -140,7 +140,7 @@ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
+ }
+ 
+ int ServerImpl::Start() {
+-  std::wstring instanceName = L"(WEASEL)Furandōru-Sukāretto-";
++  std::wstring instanceName = L"(OTOHA-WEASEL)Otoha-Rime-";
+   instanceName += getUsername();
+   HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
+   bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+index e09c4c5..593bbbc 100644
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -17,7 +17,8 @@ int WeaselServerApp::Run() {
+     return -1;
+ 
+   // win_sparkle_set_appcast_url("http://localhost:8000/weasel/update/appcast.xml");
+-  win_sparkle_set_registry_path("Software\\Rime\\Weasel\\Updates");
++  win_sparkle_set_registry_path("Software\\Otoha\\Weasel\\Updates");
++  win_sparkle_set_automatic_check_for_updates(0);
+   if (GetThreadUILanguage() ==
+       MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
+     win_sparkle_set_lang("zh-TW");
+@@ -50,17 +51,17 @@ void WeaselServerApp::SetupMenuHandlers() {
+   m_server.AddMenuHandler(ID_WEASELTRAY_QUIT,
+                           [this] { return m_server.Stop() == 0; });
+   m_server.AddMenuHandler(ID_WEASELTRAY_DEPLOY,
+-                          std::bind(execute, dir / L"WeaselDeployer.exe",
++                          std::bind(execute, dir / L"OtohaWeaselDeployer.exe",
+                                     std::wstring(L"/deploy")));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_SETTINGS,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring()));
++      std::bind(execute, dir / L"OtohaWeaselDeployer.exe", std::wstring()));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_DICT_MANAGEMENT,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/dict")));
++      std::bind(execute, dir / L"OtohaWeaselDeployer.exe", std::wstring(L"/dict")));
+   m_server.AddMenuHandler(
+       ID_WEASELTRAY_SYNC,
+-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/sync")));
++      std::bind(execute, dir / L"OtohaWeaselDeployer.exe", std::wstring(L"/sync")));
+   m_server.AddMenuHandler(ID_WEASELTRAY_WIKI,
+                           std::bind(open, L"https://rime.im/docs/"));
+   m_server.AddMenuHandler(ID_WEASELTRAY_HOMEPAGE,
+diff --git a/WeaselServer/WeaselServerApp.h b/WeaselServer/WeaselServerApp.h
+index d5e32e0..0df2682 100644
+--- a/WeaselServer/WeaselServerApp.h
++++ b/WeaselServer/WeaselServerApp.h
+@@ -37,7 +37,7 @@ class WeaselServerApp {
+     // when checked manually, show testing versions too
+     std::string feed_url = GetCustomResource("ManualUpdateFeedURL", "APPCAST");
+     std::wstring channel{};
+-    auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++    auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                                  L"UpdateChannel", channel);
+     if (!ret && channel == L"testing") {
+       feed_url = GetCustomResource("TestingManualUpdateFeedURL", "APPCAST");
+diff --git a/WeaselServer/WeaselService.h b/WeaselServer/WeaselService.h
+index 28927fb..59ac226 100644
+--- a/WeaselServer/WeaselService.h
++++ b/WeaselServer/WeaselService.h
+@@ -5,7 +5,7 @@
+ 
+ #include "WeaselServerApp.h"
+ 
+-#define WEASEL_SERVICE_NAME L"WeaselInputService"
++#define WEASEL_SERVICE_NAME L"OtohaWeaselInputService"
+ 
+ class WeaselService {
+  public:
+diff --git a/WeaselServer/xmake.lua b/WeaselServer/xmake.lua
+index 78b99b0..ecd9d2b 100644
+--- a/WeaselServer/xmake.lua
++++ b/WeaselServer/xmake.lua
+@@ -1,5 +1,6 @@
+ target("WeaselServer")
+   set_kind("binary")
++  set_filename("OtohaWeaselServer.exe")
+   add_files("./*.cpp")
+   add_rules("add_rcfiles", "subwin")
+   add_links("imm32", "kernel32", "rime")
+@@ -17,11 +18,11 @@ target("WeaselServer")
+   end)
+   after_build(function(target)
+     if is_arch("x86") then
+-      os.cp(path.join(target:targetdir(), "WeaselServer.exe"), "$(projectdir)/output/Win32")
+-      os.cp(path.join(target:targetdir(), "WeaselServer.pdb"), "$(projectdir)/output/Win32")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselServer.exe"), "$(projectdir)/output/Win32")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselServer.pdb"), "$(projectdir)/output/Win32")
+     else
+-      os.cp(path.join(target:targetdir(), "WeaselServer.exe"), "$(projectdir)/output")
+-      os.cp(path.join(target:targetdir(), "WeaselServer.pdb"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselServer.exe"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselServer.pdb"), "$(projectdir)/output")
+     end
+   end)
+ 
+diff --git a/WeaselSetup/WeaselSetup.cpp b/WeaselSetup/WeaselSetup.cpp
+index 9b2a240..b5c5232 100644
+--- a/WeaselSetup/WeaselSetup.cpp
++++ b/WeaselSetup/WeaselSetup.cpp
+@@ -60,7 +60,7 @@ static int CustomInstall(bool installing) {
+   bool old_ime_support = false;
+   std::wstring user_dir;
+ 
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = L"Software\\Otoha\\Weasel";
+   HKEY hKey;
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+@@ -105,7 +105,7 @@ static int CustomInstall(bool installing) {
+   if (user_dir.empty()) {
+     // default user dir %APPDATA%\Rime
+     WCHAR _path[MAX_PATH] = {0};
+-    ExpandEnvironmentStringsW(L"%APPDATA%\\Rime", _path, _countof(_path));
++    ExpandEnvironmentStringsW(L"%APPDATA%\\OtohaRime", _path, _countof(_path));
+     user_dir = std::wstring(_path);
+   }
+   ret = SetRegKeyValue(HKEY_CURRENT_USER, KEY, L"RimeUserDir", user_dir.c_str(),
+@@ -125,13 +125,13 @@ static int CustomInstall(bool installing) {
+   if (_has_installed) {
+     std::wstring dir(install_dir());
+     std::thread th([dir]() {
+-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"/q",
++      ShellExecuteW(NULL, NULL, (dir + L"\\OtohaWeaselServer.exe").c_str(), L"/q",
+                     NULL, SW_SHOWNORMAL);
+       Sleep(500);
+-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"",
++      ShellExecuteW(NULL, NULL, (dir + L"\\OtohaWeaselServer.exe").c_str(), L"",
+                     NULL, SW_SHOWNORMAL);
+       Sleep(500);
+-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselDeployer.exe").c_str(),
++      ShellExecuteW(NULL, NULL, (dir + L"\\OtohaWeaselDeployer.exe").c_str(),
+                     L"/deploy", NULL, SW_SHOWNORMAL);
+     });
+     th.detach();
+@@ -160,7 +160,7 @@ static int Run(LPTSTR lpCmdLine) {
+     } else {
+       MessageBox(
+           NULL,
+-          L"Usage: WeaselSetup.exe [options]\n"
++          L"Usage: OtohaWeaselSetup.exe [options]\n"
+           L"/? or /help    - Show this help message\n"
+           L"/u             - Uninstall Weasel\n"
+           L"/i             - Install Weasel\n"
+@@ -189,44 +189,44 @@ static int Run(LPTSTR lpCmdLine) {
+   }
+ 
+   if (auto res = GetParamByPrefix(lpCmdLine, L"/userdir:")) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"RimeUserDir", res, REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/ls", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"Language", L"chs", REG_SZ);
+   } else if (!wcscmp(L"/lt", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"Language", L"cht", REG_SZ);
+   } else if (!wcscmp(L"/le", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"Language", L"eng", REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/eu", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel\\Updates",
+                           L"CheckForUpdates", L"1", REG_SZ);
+   }
+   if (!wcscmp(L"/du", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel\\Updates",
+                           L"CheckForUpdates", L"0", REG_SZ);
+   }
+ 
+   if (!wcscmp(L"/toggleime", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"ToggleImeOnOpenClose", L"yes", REG_SZ);
+   }
+   if (!wcscmp(L"/toggleascii", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
+   }
+   if (!wcscmp(L"/testing", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"UpdateChannel", L"testing", REG_SZ);
+   }
+   if (!wcscmp(L"/release", lpCmdLine)) {
+-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                           L"UpdateChannel", L"release", REG_SZ);
+   }
+ 
+diff --git a/WeaselSetup/imesetup.cpp b/WeaselSetup/imesetup.cpp
+index ed48aea..f369196 100644
+--- a/WeaselSetup/imesetup.cpp
++++ b/WeaselSetup/imesetup.cpp
+@@ -8,34 +8,33 @@
+ #include <WeaselUtility.h>
+ #include "InstallOptionsDlg.h"
+ 
+-// {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
++// {7E8C4A12-9B3D-4F61-A215-6C890E4F31D2}
+ static const GUID c_clsidTextService = {
+-    0xa3f4cded,
+-    0xb1e9,
+-    0x41ee,
+-    {0x9c, 0xa6, 0x7b, 0x4d, 0xd, 0xe6, 0xcb, 0xa}};
++    0x7e8c4a12,
++    0x9b3d,
++    0x4f61,
++    {0xa2, 0x15, 0x6c, 0x89, 0x0e, 0x4f, 0x31, 0xd2}};
+ 
+-// {3D02CAB6-2B8E-4781-BA20-1C9267529467}
++// {4A91D203-7C5E-48B9-9F14-2B6E8C1A50E7}
+ static const GUID c_guidProfile = {
+-    0x3d02cab6,
+-    0x2b8e,
+-    0x4781,
+-    {0xba, 0x20, 0x1c, 0x92, 0x67, 0x52, 0x94, 0x67}};
++    0x4a91d203,
++    0x7c5e,
++    0x48b9,
++    {0x9f, 0x14, 0x2b, 0x6e, 0x8c, 0x1a, 0x50, 0xe7}};
+ 
+-// if in the future, option hant is extended, maybe a function to generate this
+-// info is required
++// Otoha 专属 TSF 语言配置标识（与官方小狼毫完全隔离）
+ #define PSZTITLE_HANS                                                     \
+-  L"0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-" \
+-  L"1C9267529467}"
++  L"0804:{7E8C4A12-9B3D-4F61-A215-6C890E4F31D2}{4A91D203-7C5E-48B9-9F14-" \
++  L"2B6E8C1A50E7}"
+ #define PSZTITLE_HANT                                                     \
+-  L"0404:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-" \
+-  L"1C9267529467}"
++  L"0404:{7E8C4A12-9B3D-4F61-A215-6C890E4F31D2}{4A91D203-7C5E-48B9-9F14-" \
++  L"2B6E8C1A50E7}"
+ #define ILOT_UNINSTALL 0x00000001
+ typedef HRESULT(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
+ 
+ #define WEASEL_WER_KEY                            \
+   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
+-  L"Reporting\\LocalDumps\\WeaselServer.exe"
++  L"Reporting\\LocalDumps\\OtohaWeaselServer.exe"
+ 
+ BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
+   BOOL ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
+@@ -126,7 +125,7 @@ int install_ime_file(std::wstring& srcPath,
+   WCHAR path[MAX_PATH];
+   GetModuleFileNameW(GetModuleHandle(NULL), path, _countof(path));
+ 
+-  std::wstring srcFileName = L"weasel";
++  std::wstring srcFileName = L"otoha_weasel";
+ 
+   srcFileName += ext;
+   WCHAR drive[_MAX_DRIVE];
+@@ -136,7 +135,7 @@ int install_ime_file(std::wstring& srcPath,
+   srcPath = std::wstring(drive) + dir + srcFileName;
+ 
+   GetSystemDirectoryW(path, _countof(path));
+-  std::wstring destPath = std::wstring(path) + L"\\weasel" + ext;
++  std::wstring destPath = std::wstring(path) + L"\\otoha_weasel" + ext;
+ 
+   int retval = 0;
+   // 复制 .dll/.ime 到系统目录
+@@ -168,7 +167,7 @@ int install_ime_file(std::wstring& srcPath,
+         std::wstring srcPathARM32 = srcPath;
+         ireplace_last(srcPathARM32, ext, L"ARM" + ext);
+ 
+-        std::wstring destPathARM32 = std::wstring(sysarm32) + L"\\weasel" + ext;
++        std::wstring destPathARM32 = std::wstring(sysarm32) + L"\\otoha_weasel" + ext;
+         if (!copy_file(srcPathARM32, destPathARM32)) {
+           MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
+                                 IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+@@ -205,7 +204,7 @@ int install_ime_file(std::wstring& srcPath,
+ 
+       // Since weaselARM64X is just a redirector we don't have separate
+       // HANS and HANT variants.
+-      srcPath = std::wstring(drive) + dir + L"weaselARM64X" + ext;
++      srcPath = std::wstring(drive) + dir + L"otoha_weaselARM64X" + ext;
+     } else {
+       ireplace_last(srcPath, ext, L"x64" + ext);
+     }
+@@ -232,7 +231,7 @@ int uninstall_ime_file(const std::wstring& ext,
+   WCHAR path[MAX_PATH];
+   GetSystemDirectoryW(path, _countof(path));
+   std::wstring imePath(path);
+-  imePath += L"\\weasel" + ext;
++  imePath += L"\\otoha_weasel" + ext;
+   retval += func(imePath, false, false, false, false, silent);
+   delete_file(imePath);
+   if (is_wow64()) {
+@@ -247,7 +246,7 @@ int uninstall_ime_file(const std::wstring& ext,
+     if (is_arm64_machine()) {
+       WCHAR sysarm32[MAX_PATH];
+       if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
+-        std::wstring imePathARM32 = std::wstring(sysarm32) + L"\\weasel" + ext;
++        std::wstring imePathARM32 = std::wstring(sysarm32) + L"\\otoha_weasel" + ext;
+         retval += func(imePathARM32, false, true, true, false, silent);
+         delete_file(imePathARM32);
+       }
+@@ -306,7 +305,7 @@ int register_ime(const std::wstring& ime_path,
+             ret = RegQueryValueEx(hSubKey, L"Ime File", NULL, &type,
+                                   (LPBYTE)imeFile, &len);
+             if (ret = ERROR_SUCCESS) {
+-              if (_wcsicmp(imeFile, L"weasel.ime") == 0) {
++              if (_wcsicmp(imeFile, L"otoha_weasel.ime") == 0) {
+                 hKL = (HKL)k;  // already there
+               }
+             }
+@@ -315,7 +314,7 @@ int register_ime(const std::wstring& ime_path,
+             // found a spare number to register
+             ret = RegCreateKey(hKey, hkl_str, &hSubKey);
+             if (ret == ERROR_SUCCESS) {
+-              const WCHAR ime_file[] = L"weasel.ime";
++              const WCHAR ime_file[] = L"otoha_weasel.ime";
+               RegSetValueEx(hSubKey, L"Ime File", 0, REG_SZ, (LPBYTE)ime_file,
+                             sizeof(ime_file));
+               const WCHAR layout_file[] = L"kbdus.dll";
+@@ -401,7 +400,7 @@ int register_ime(const std::wstring& ime_path,
+         continue;
+ 
+       // 小狼毫?
+-      if (_wcsicmp(imeFile, L"weasel.ime") == 0) {
++      if (_wcsicmp(imeFile, L"otoha_weasel.ime") == 0) {
+         DWORD value;
+         swscanf_s(subKey, L"%x", &value);
+         UnloadKeyboardLayout((HKL)value);
+@@ -568,7 +567,7 @@ int install(bool hant, bool silent, bool old_ime_support) {
+     return 1;
+   }
+ 
+-  const std::wstring executable = L"WeaselServer.exe";
++  const std::wstring executable = L"OtohaWeaselServer.exe";
+   ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"ServerExecutable",
+                        executable.c_str(), REG_SZ);
+   if (FAILED(HRESULT_FROM_WIN32(ret))) {
+@@ -623,7 +622,7 @@ int uninstall(bool silent) {
+   // 注销输入法
+   int retval = 0;
+ 
+-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
++  const WCHAR KEY[] = L"Software\\Otoha\\Weasel";
+   HKEY hKey;
+   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
+   if (ret == ERROR_SUCCESS) {
+@@ -675,7 +674,7 @@ bool has_installed() {
+   WCHAR path[MAX_PATH];
+   GetSystemDirectory(path, _countof(path));
+   std::wstring sysPath(path);
+-  DWORD attr = GetFileAttributesW((sysPath + L"\\weasel.dll").c_str());
++  DWORD attr = GetFileAttributesW((sysPath + L"\\otoha_weasel.dll").c_str());
+   return (attr != INVALID_FILE_ATTRIBUTES &&
+           !(attr & FILE_ATTRIBUTE_DIRECTORY));
+ }
+diff --git a/WeaselSetup/xmake.lua b/WeaselSetup/xmake.lua
+index 865392e..ca63745 100644
+--- a/WeaselSetup/xmake.lua
++++ b/WeaselSetup/xmake.lua
+@@ -1,5 +1,6 @@
+ target("WeaselSetup")
+   set_kind("binary")
++  set_filename("OtohaWeaselSetup.exe")
+   add_files("./*.cpp")
+   add_rules("add_rcfiles", "use_weaselconstants", "subwin")
+   add_links("imm32", "kernel32")
+@@ -28,6 +29,6 @@ target("WeaselSetup")
+   end)
+ 
+   after_build(function(target)
+-      os.cp(path.join(target:targetdir(), "WeaselSetup.exe"), "$(projectdir)/output")
+-      os.cp(path.join(target:targetdir(), "WeaselSetup.pdb"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselSetup.exe"), "$(projectdir)/output")
++      os.cp(path.join(target:targetdir(), "OtohaWeaselSetup.pdb"), "$(projectdir)/output")
+   end)
+diff --git a/WeaselTSF/Globals.cpp b/WeaselTSF/Globals.cpp
+index c5d28b9..d9f9369 100644
+--- a/WeaselTSF/Globals.cpp
++++ b/WeaselTSF/Globals.cpp
+@@ -7,33 +7,33 @@ LONG g_cRefDll = -1;
+ 
+ CRITICAL_SECTION g_cs;
+ 
+-// {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
++// {7E8C4A12-9B3D-4F61-A215-6C890E4F31D2}
+ static const GUID c_clsidTextService = {
+-    0xa3f4cded,
+-    0xb1e9,
+-    0x41ee,
+-    {0x9c, 0xa6, 0x7b, 0x4d, 0xd, 0xe6, 0xcb, 0xa}};
++    0x7e8c4a12,
++    0x9b3d,
++    0x4f61,
++    {0xa2, 0x15, 0x6c, 0x89, 0x0e, 0x4f, 0x31, 0xd2}};
+ 
+-// {3D02CAB6-2B8E-4781-BA20-1C9267529467}
++// {4A91D203-7C5E-48B9-9F14-2B6E8C1A50E7}
+ static const GUID c_guidProfile = {
+-    0x3d02cab6,
+-    0x2b8e,
+-    0x4781,
+-    {0xba, 0x20, 0x1c, 0x92, 0x67, 0x52, 0x94, 0x67}};
++    0x4a91d203,
++    0x7c5e,
++    0x48b9,
++    {0x9f, 0x14, 0x2b, 0x6e, 0x8c, 0x1a, 0x50, 0xe7}};
+ 
+-// {341F9E3A-B8AD-499D-936C-48701E329FB2}
++// {9D35E7B1-2F48-4C0A-8E73-5A19F4C28B6D}
+ static const GUID c_guidLangBarItemButton = {
+-    0x341f9e3a,
+-    0xb8ad,
+-    0x499d,
+-    {0x93, 0x6c, 0x48, 0x70, 0x1e, 0x32, 0x9f, 0xb2}};
++    0x9d35e7b1,
++    0x2f48,
++    0x4c0a,
++    {0x8e, 0x73, 0x5a, 0x19, 0xf4, 0xc2, 0x8b, 0x6d}};
+ 
+-// {2AC87E79-3260-4B32-9DEA-F8390976C20B}
++// {C618F0A4-5E29-4D3B-B781-3E92A4D71C5F}
+ static const GUID c_guidDisplayAttributeInput = {
+-    0x2ac87e79,
+-    0x3260,
+-    0x4b32,
+-    {0x9d, 0xea, 0xf8, 0x39, 0x09, 0x76, 0xc2, 0x0b}};
++    0xc618f0a4,
++    0x5e29,
++    0x4d3b,
++    {0xb7, 0x81, 0x3e, 0x92, 0xa4, 0xd7, 0x1c, 0x5f}};
+ 
+ #ifdef WEASEL_USING_OLDER_TSF_SDK
+ 
+@@ -58,8 +58,9 @@ const GUID GUID_LBI_INPUTMODE = {
+     0x4178,
+     {0xA3, 0xA7, 0x5F, 0x8A, 0x98, 0x75, 0x68, 0xE6}};
+ 
++// {F247B9C6-1A83-4E52-9D06-8B3C7F2E4A91}
+ const GUID GUID_IME_MODE_PRESERVED_KEY = {
+-    0x0bd899fc,
+-    0xa8f7,
+-    0x4b42,
+-    {0xa9, 0x6d, 0xce, 0xc7, 0xc5, 0x0e, 0x0e, 0xae}};
++    0xf247b9c6,
++    0x1a83,
++    0x4e52,
++    {0x9d, 0x06, 0x8b, 0x3c, 0x7f, 0x2e, 0x4a, 0x91}};
+diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
+index a03b615..ca28d4f 100644
+--- a/WeaselTSF/LanguageBar.cpp
++++ b/WeaselTSF/LanguageBar.cpp
+@@ -37,9 +37,9 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
+ static LPCWSTR GetWeaselRegName() {
+   LPCWSTR WEASEL_REG_NAME_;
+   if (is_wow64())
+-    WEASEL_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\Weasel";
++    WEASEL_REG_NAME_ = L"Software\\WOW6432Node\\Otoha\\Weasel";
+   else
+-    WEASEL_REG_NAME_ = L"Software\\Rime\\Weasel";
++    WEASEL_REG_NAME_ = L"Software\\Otoha\\Weasel";
+ 
+   return WEASEL_REG_NAME_;
+ }
+@@ -316,11 +316,11 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
+       }
+       break;
+     case ID_WEASELTRAY_USERCONFIG:
+-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                                    L"RimeUserDir", dir)) ||
+           dir.empty()) {
+         WCHAR _path[MAX_PATH] = {0};
+-        ExpandEnvironmentStringsW(L"%AppData%\\Rime", _path, _countof(_path));
++        ExpandEnvironmentStringsW(L"%AppData%\\OtohaRime", _path, _countof(_path));
+         dir = std::wstring(_path);
+       }
+       if (!dir.empty() && fs::exists(dir))
+diff --git a/WeaselTSF/Register.cpp b/WeaselTSF/Register.cpp
+index 69dccc5..6b9b2ee 100644
+--- a/WeaselTSF/Register.cpp
++++ b/WeaselTSF/Register.cpp
+@@ -31,7 +31,7 @@ HKL FindIME(LANGID langid) {
+         ret = RegQueryValueExW(hSubKey, L"Ime File", NULL, &type, (LPBYTE)data,
+                                &size);
+         if (ret == ERROR_SUCCESS && type == REG_SZ &&
+-            _wcsicmp(data, L"weasel.ime") == 0)
++            _wcsicmp(data, L"otoha_weasel.ime") == 0)
+           hKL = (HKL)id;
+       }
+       RegCloseKey(hSubKey);
+@@ -222,7 +222,7 @@ BOOL RegisterServer() {
+         // weaselARM64.dll Rewrite the path to point to the redirector.
+ 
+         char wrapperPath[MAX_PATH];
+-        StringCbCatA(achFileName, MAX_PATH, "\\..\\weasel.dll");
++        StringCbCatA(achFileName, MAX_PATH, "\\..\\otoha_weasel.dll");
+         GetFullPathNameA(achFileName, MAX_PATH, wrapperPath, NULL);
+         memcpy(achFileName, wrapperPath, MAX_PATH);
+       }
+diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
+index 590d3b8..28563ad 100644
+--- a/WeaselTSF/WeaselTSF.cpp
++++ b/WeaselTSF/WeaselTSF.cpp
+@@ -239,7 +239,7 @@ bool WeaselTSF::_EnsureServerConnected() {
+     _Reconnect();
+     retry++;
+     if (retry >= 6) {
+-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
++      HANDLE hMutex = CreateMutex(NULL, TRUE, L"OtohaWeaselDeployerExclusiveMutex");
+       if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS) {
+         std::wstring dir = _GetRootDir();
+         std::thread th([dir, this]() {
+diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
+index 3257ea6..9a120f2 100644
+--- a/WeaselTSF/WeaselTSF.vcxproj
++++ b/WeaselTSF/WeaselTSF.vcxproj
+@@ -116,11 +116,11 @@
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+     <LinkIncremental>true</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+-    <TargetName>weasel</TargetName>
++    <TargetName>otoha_weasel</TargetName>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <OutDir>$(SolutionDir)output\</OutDir>
+     <LinkIncremental>true</LinkIncremental>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+@@ -128,35 +128,35 @@
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+     <LinkIncremental>false</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+-    <TargetName>weasel</TargetName>
++    <TargetName>otoha_weasel</TargetName>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <LinkIncremental>false</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+     <LinkIncremental>true</LinkIncremental>
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <OutDir>$(SolutionDir)output\</OutDir>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM'">
+     <LinkIncremental>true</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+     <LinkIncremental>false</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM'">
+-    <TargetName>weasel$(Platform)</TargetName>
++    <TargetName>otoha_weasel$(Platform)</TargetName>
+     <LinkIncremental>false</LinkIncremental>
+     <OutDir>$(SolutionDir)output\</OutDir>
+     <IntDir>$(SolutionDir)msbuild\$(Configuration)\$(Platform)\$(ProjectName)\</IntDir>
+@@ -309,7 +309,7 @@
+       <SubSystem>Windows</SubSystem>
+       <TargetMachine>MachineX64</TargetMachine>
+       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
+-      <ProgramDatabaseFile>$(OutDir)weaselx64.pdb</ProgramDatabaseFile>
++      <ProgramDatabaseFile>$(OutDir)otoha_weaselx64.pdb</ProgramDatabaseFile>
+       <AdditionalDependencies>Usp10.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+     </Link>
+     <ResourceCompile>
+@@ -341,7 +341,7 @@
+       <GenerateDebugInformation>true</GenerateDebugInformation>
+       <SubSystem>Windows</SubSystem>
+       <ModuleDefinitionFile>WeaselTSF.def</ModuleDefinitionFile>
+-      <ProgramDatabaseFile>$(OutDir)weaselx64.pdb</ProgramDatabaseFile>
++      <ProgramDatabaseFile>$(OutDir)otoha_weaselx64.pdb</ProgramDatabaseFile>
+       <AdditionalDependencies>Usp10.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+     </Link>
+     <ResourceCompile>
+diff --git a/WeaselTSF/dllmain.cpp b/WeaselTSF/dllmain.cpp
+index 212eea1..70203c4 100644
+--- a/WeaselTSF/dllmain.cpp
++++ b/WeaselTSF/dllmain.cpp
+@@ -39,7 +39,7 @@ LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
+   }
+   WCHAR _path[MAX_PATH] = {0};
+   // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
++  ExpandEnvironmentStringsW(L"%TEMP%\\otoha.weasel", _path, _countof(_path));
+   // 构造 dump 文件名：应用程序名称-DLL名称-时间.进程号.dmp
+   _stprintf_s(szFileName, MAX_PATH, _T("%s\\%s-%s-%s.%lu.dmp"), _path,
+               pszBaseName, pszDllBaseName, szDateTime, dwProcessId);
+diff --git a/WeaselTSF/xmake.lua b/WeaselTSF/xmake.lua
+index e13d9be..987b8c8 100644
+--- a/WeaselTSF/xmake.lua
++++ b/WeaselTSF/xmake.lua
+@@ -5,13 +5,13 @@ target("WeaselTSF")
+   add_deps("WeaselIPC", "WeaselUI")
+   local fname = ''
+   if is_arch("x86") then
+-    fname = "weasel.dll"
++    fname = "otoha_weasel.dll"
+   elseif is_arch("x64") then
+-    fname = "weaselx64.dll"
++    fname = "otoha_weaselx64.dll"
+   elseif is_arch("arm") then
+-    fname = "weaselARM.dll"
++    fname = "otoha_weaselARM.dll"
+   elseif is_arch("arm64") then
+-    fname = "weaselARM64.dll"
++    fname = "otoha_weaselARM64.dll"
+   end
+   set_filename(fname)
+ 
+@@ -26,6 +26,6 @@ target("WeaselTSF")
+   end)
+ 
+   after_build(function(target)
+-    os.cp(path.join(target:targetdir(), "weasel*.dll"), "$(projectdir)/output")
+-    os.cp(path.join(target:targetdir(), "weasel*.pdb"), "$(projectdir)/output")
++    os.cp(path.join(target:targetdir(), "otoha_weasel*.dll"), "$(projectdir)/output")
++    os.cp(path.join(target:targetdir(), "otoha_weasel*.pdb"), "$(projectdir)/output")
+   end)
+diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
+index 09625e4..ca2c11d 100644
+--- a/include/WeaselConstants.h
++++ b/include/WeaselConstants.h
+@@ -1,8 +1,8 @@
+ ﻿#pragma once
+ 
+-#define WEASEL_CODE_NAME "Weasel"
+-#define WEASEL_REG_KEY L"Software\\Rime\\Weasel"
+-#define RIME_REG_KEY L"Software\\Rime"
++#define WEASEL_CODE_NAME "OtohaWeasel"
++#define WEASEL_REG_KEY L"Software\\Otoha\\Weasel"
++#define RIME_REG_KEY L"Software\\Otoha"
+ 
+ #define STRINGIZE(x) #x
+ #define VERSION_STR(x) STRINGIZE(x)
+diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
+index 3065cb5..4c4fe06 100644
+--- a/include/WeaselIPC.h
++++ b/include/WeaselIPC.h
+@@ -6,8 +6,8 @@
+ #include <memory>
+ #include <KeyEvent.h>
+ 
+-#define WEASEL_IPC_WINDOW L"WeaselIPCWindow_1.0"
+-#define WEASEL_IPC_PIPE_NAME L"WeaselNamedPipe"
++#define WEASEL_IPC_WINDOW L"OtohaWeaselIPCWindow_1.0"
++#define WEASEL_IPC_PIPE_NAME L"OtohaWeaselNamedPipe"
+ 
+ #define WEASEL_IPC_METADATA_SIZE 1024
+ #define WEASEL_IPC_BUFFER_SIZE (4 * 1024)
+diff --git a/include/WeaselUtility.h b/include/WeaselUtility.h
+index 54f840f..844c00c 100755
+--- a/include/WeaselUtility.h
++++ b/include/WeaselUtility.h
+@@ -37,7 +37,7 @@ std::filesystem::path WeaselUserDataPath();
+ inline fs::path WeaselLogPath() {
+   WCHAR _path[MAX_PATH] = {0};
+   // default location
+-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
++  ExpandEnvironmentStringsW(L"%TEMP%\\otoha.weasel", _path, _countof(_path));
+   fs::path path = fs::path(_path);
+   if (!fs::exists(path)) {
+     fs::create_directories(path);
+@@ -194,9 +194,9 @@ inline std::wstring get_weasel_ime_name() {
+       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
+       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
+       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
+-    return L"小狼毫";
++    return L"Otoha 音羽输入法 (Rime + Weasel)";
+   } else {
+-    return L"Weasel";
++    return L"Otoha IME (Rime + Weasel)";
+   }
+ }
+ 
+@@ -217,7 +217,7 @@ inline LONG RegGetStringValue(HKEY key,
+ 
+ inline LANGID get_language_id() {
+   std::wstring lang{};
+-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
++  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                         L"Language", lang) == ERROR_SUCCESS) {
+     if (lang == L"chs")
+       return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+diff --git a/output/start_service.bat b/output/start_service.bat
+index 1ae47b0..e1a9c05 100644
+--- a/output/start_service.bat
++++ b/output/start_service.bat
+@@ -1,2 +1,2 @@
+ cd "%~dp0"
+-start "" WeaselServer.exe
+\ No newline at end of file
++start "" OtohaWeaselServer.exe
+\ No newline at end of file

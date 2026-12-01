@@ -1,0 +1,159 @@
+# Otoha 音羽独立输入方案（零 rime-ice 运行时依赖）
+# 许可证：GPL-3.0-or-later
+# 全拼与全部双拼方案（小鹤/自然码/微软/搜狗/智能ABC/紫光/拼音加加/自定义）均由 otoha-runtime
+# 在运行时热切换，本方案仅复用 librime（BSD-3-Clause）内置交互组件。
+
+schema:
+  schema_id: otoha
+  name: Otoha 音羽
+  version: "0.3.0"
+  author:
+    - Otoha Project
+  description: |
+    独立神经整句中文输入方案（零 rime-ice 依赖，支持全拼与多套双拼实时热切）。
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, 西文 ]
+  - name: full_shape
+    states: [ 半角, 全角 ]
+  - name: ascii_punct
+    states: [ 。，, ．， ]
+
+engine:
+  processors:
+    - otoha_processor
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - otoha_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - otoha_translator
+  filters:
+    - uniquifier
+
+menu:
+  page_size: 7
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+
+otoha:
+  enabled: true
+  protocol: 1
+  underline_candidates: true
+  linear_candidate_nav: false
+
+editor:
+  bindings:
+    space: confirm
+    Return: commit_raw_input
+    Control+Return: commit_script_text
+    BackSpace: revert
+    Delete: delete
+    Escape: cancel
+
+key_binder:
+  bindings:
+    - { when: has_menu, accept: minus, send: Page_Up }
+    - { when: has_menu, accept: equal, send: Page_Down }
+    - { when: always, accept: Control+Shift+3, toggle: ascii_punct }
+    - { when: always, accept: Control+Shift+numbersign, toggle: ascii_punct }
+    - { when: composing, accept: KP_0, send: 0 }
+    - { when: composing, accept: KP_1, send: 1 }
+    - { when: composing, accept: KP_2, send: 2 }
+    - { when: composing, accept: KP_3, send: 3 }
+    - { when: composing, accept: KP_4, send: 4 }
+    - { when: composing, accept: KP_5, send: 5 }
+    - { when: composing, accept: KP_6, send: 6 }
+    - { when: composing, accept: KP_7, send: 7 }
+    - { when: composing, accept: KP_8, send: 8 }
+    - { when: composing, accept: KP_9, send: 9 }
+
+recognizer:
+  patterns:
+    email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$"
+
+punctuator:
+  digit_separators: ",.:"
+  half_shape:
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "!": { commit: "！" }
+    "?": { commit: "？" }
+    "\\": { commit: "、" }
+    "^": { commit: "……" }
+    "<": "《"
+    ">": "》"
+    "/": [ "、", "/" ]
+    "\"": { pair: [ "“", "”" ] }
+    "'": { pair: [ "‘", "’" ] }
+    "(": "（"
+    ")": "）"
+    "[": [ "「", "【", "〔", "［" ]
+    "]": [ "」", "】", "〕", "］" ]
+    "{": [ "『", "〖", "｛" ]
+    "}": [ "』", "〗", "｝" ]
+    "~": "～"
+    "_": "——"
+    "-": "-"
+    "=": "="
+    "`": "·"
+    "@": "@"
+    "#": "#"
+    "$": [ "￥", "$" ]
+    "%": "%"
+    "&": "&"
+    "*": "*"
+    "+": "+"
+    "|": "｜"
+  full_shape:
+    " ": { commit: "　" }
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "!": { commit: "！" }
+    "?": { commit: "？" }
+    "\\": { commit: "、" }
+    "^": { commit: "……" }
+    "<": "《"
+    ">": "》"
+    "/": "／"
+    "\"": { pair: [ "“", "”" ] }
+    "'": { pair: [ "‘", "’" ] }
+    "(": "（"
+    ")": "）"
+    "[": "【"
+    "]": "】"
+    "{": "｛"
+    "}": "｝"
+    "~": "～"
+    "_": "——"
+    "-": "－"
+    "=": "＝"
+    "`": "｀"
+    "@": "＠"
+    "#": "＃"
+    "$": "￥"
+    "%": "％"
+    "&": "＆"
+    "*": "＊"
+    "+": "＋"
+    "|": "｜"

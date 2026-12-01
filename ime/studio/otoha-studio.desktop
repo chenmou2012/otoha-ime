@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Otoha Studio
+GenericName=Otoha 输入法控制面板
+Comment=Otoha 本地神经网络输入法系统托盘、模型热切换与脱敏打字统计
+Exec=/usr/bin/otoha-studio
+Icon=otoha-studio
+Terminal=false
+Categories=Utility;Settings;
+StartupNotify=false

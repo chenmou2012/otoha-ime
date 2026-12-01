@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-runtime-linux:
+    name: Rust Runtime Tests & Clippy (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ime/runtime
+      - name: Run unit & integration tests
+        run: cargo test --locked --manifest-path ime/runtime/Cargo.toml
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets --manifest-path ime/runtime/Cargo.toml
+
+  studio-frontend-and-rust:
+    name: Otoha Studio Frontend & Tauri Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ime/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ime/studio/src-tauri
+      - name: Build Vue 3 frontend
+        working-directory: ime/studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Run Tauri Rust tests
+        run: cargo test --locked --manifest-path ime/studio/src-tauri/Cargo.toml
+
+  fcitx5-otoha-arch:
+    name: Native fcitx5-otoha Build & Headless Fcitx5 Test (Arch)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel cmake ninja fcitx5 nlohmann-json git
+      - uses: actions/checkout@v4
+      - name: Configure, build and test fcitx5-otoha
+        run: |
+          cmake -S ime/fcitx5 -B ime/fcitx5/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=ON
+          cmake --build ime/fcitx5/build
+          ctest --test-dir ime/fcitx5/build --output-on-failure
+
+  windows-compile-check:
+    name: Windows Runtime & Studio Compile Check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ime/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ime/runtime
+            ime/studio/src-tauri
+      - name: Build & test otoha-runtime (Windows)
+        run: |
+          cargo test --locked --manifest-path ime/runtime/Cargo.toml
+          cargo build --release --locked --manifest-path ime/runtime/Cargo.toml
+      - name: Build otoha-studio (Windows)
+        run: |
+          cd ime/studio
+          pnpm install --frozen-lockfile
+          pnpm build
+          cd src-tauri
+          cargo build --release --locked --features custom-protocol
