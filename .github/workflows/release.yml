@@ -73,9 +73,9 @@ jobs:
           workspaces: |
             ime/runtime
             ime/studio/src-tauri
-      - name: Cache Boost 1.84.0 for Weasel/librime
+      - name: Restore Boost 1.84.0 cache for Weasel/librime
         id: cache-boost
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ime/packaging/windows/work/deps/boost_1_84_0
           key: win-boost-1.84.0-v143
@@ -94,6 +94,12 @@ jobs:
           & ime\packaging\windows\build-installer.ps1 `
             -Version $ver `
             -LexiconPath "ime\packaging\dist\otoha-lexicon-v$ver.bin"
+      - name: Save Boost 1.84.0 cache
+        if: always() && steps.cache-boost.outputs.cache-hit != 'true' && hashFiles('ime/packaging/windows/work/deps/boost_1_84_0/stage/lib/*') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ime/packaging/windows/work/deps/boost_1_84_0
+          key: win-boost-1.84.0-v143
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer

@@ -242,8 +242,8 @@ function Copy-Required {
   throw "未找到必需构建产物 $DestName，已检查：$($Candidates -join ', ')"
 }
 
-Copy-Required @((Join-Path $WeaselOut "otoha_weasel.dll")) "otoha_weasel.dll"
-Copy-Required @((Join-Path $WeaselOut "otoha_weaselx64.dll")) "otoha_weaselx64.dll"
+Copy-Required @((Join-Path $WeaselOut "otoha_weasel.dll"), (Join-Path $WeaselOut "weasel.dll")) "otoha_weasel.dll"
+Copy-Required @((Join-Path $WeaselOut "otoha_weaselx64.dll"), (Join-Path $WeaselOut "weaselx64.dll")) "otoha_weaselx64.dll"
 Copy-Required @((Join-Path $WeaselOut "OtohaWeaselServer.exe"), (Join-Path $WeaselOut "WeaselServer.exe")) "OtohaWeaselServer.exe"
 Copy-Required @((Join-Path $WeaselOut "OtohaWeaselDeployer.exe"), (Join-Path $WeaselOut "WeaselDeployer.exe")) "OtohaWeaselDeployer.exe"
 Copy-Required @((Join-Path $WeaselOut "OtohaWeaselSetup.exe"), (Join-Path $WeaselOut "WeaselSetup.exe")) "OtohaWeaselSetup.exe"
