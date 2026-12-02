@@ -3,11 +3,20 @@
 //! 许可证：GPL-3.0-or-later
 
 pub mod ipc;
+pub mod updater;
 
+use crate::updater::{
+    UpdaterService,
+    platform::{launch_windows_uninstaller as platform_launch_uninstaller, open_https_url},
+    types::{
+        ConsentSubmission, HeartbeatPayload, UpdateProgressEvent, UpdaterSettingsPatch,
+        UpdaterStateSnapshot,
+    },
+};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command, sync::Arc, time::Duration};
 use tauri::{
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, Manager, State,
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -120,6 +129,25 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)>
 
     let status_item = MenuItem::with_id(app, "status_line", &status_label, false, None::<&str>)?;
     let open_item = MenuItem::with_id(app, "open", "打开 Otoha Studio", true, None::<&str>)?;
+    let update_banner_item = app
+        .try_state::<Arc<UpdaterService>>()
+        .and_then(|u| {
+            let snap = u.snapshot();
+            if snap.app_update_available {
+                snap.preferred_app_release.map(|rel| {
+                    let suffix = if snap.staged_app_update.as_ref().is_some_and(|s| s.version == rel.version) {
+                        "（已就绪，点击升级）"
+                    } else {
+                        "（点击查看）"
+                    };
+                    format!("发现新版本 v{}{suffix}", rel.version)
+                })
+            } else {
+                None
+            }
+        })
+        .map(|label| MenuItem::with_id(app, "open_updates", &label, true, None::<&str>))
+        .transpose()?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let toggle_enabled = CheckMenuItem::with_id(
         app,
@@ -201,21 +229,21 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)>
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出托盘", true, None::<&str>)?;
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &status_item,
-            &open_item,
-            &sep1,
-            &toggle_enabled,
-            &toggle_partial,
-            &toggle_trad,
-            &scheme_submenu,
-            &model_submenu,
-            &sep2,
-            &quit_item,
-        ],
-    )?;
+    let mut menu_items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&status_item, &open_item];
+    if let Some(ref upd_item) = update_banner_item {
+        menu_items.push(upd_item);
+    }
+    menu_items.extend_from_slice(&[
+        &sep1,
+        &toggle_enabled,
+        &toggle_partial,
+        &toggle_trad,
+        &scheme_submenu,
+        &model_submenu,
+        &sep2,
+        &quit_item,
+    ]);
+    let menu = Menu::with_items(app, &menu_items)?;
 
     let tooltip = if !online {
         "Otoha Studio · OtohaRuntime 离线".to_string()
@@ -297,12 +325,21 @@ async fn list_models() -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn switch_model(app: AppHandle, model_id: String) -> Result<Value, String> {
+async fn switch_model(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    model_id: String,
+) -> Result<Value, String> {
     let ep = endpoint();
+    let mid_for_pin = model_id.clone();
     let res = tauri::async_runtime::spawn_blocking(move || ipc::switch_model(&ep, &model_id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+    if res["ok"].as_bool().unwrap_or(false) {
+        updater.note_manual_model_switch(&mid_for_pin);
+        let _ = app.emit("otoha-updater-changed", ());
+    }
     let app_h = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_h)).await;
     Ok(res)
@@ -654,16 +691,505 @@ async fn refresh_tray(app: AppHandle) {
     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_h)).await;
 }
 
+/// 通过本地 IPC 探测当前活跃模型 ID 与运行时版本（离线时优雅降级为内置版本）。
+fn query_runtime_identity() -> (bool, String, String) {
+    let ep = endpoint();
+    match ipc::get_status(&ep) {
+        Ok(st) => {
+            let mid = st["model_id"].as_str().unwrap_or("").to_owned();
+            let rt_ver = st["runtime_version"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .to_owned();
+            (true, mid, rt_ver)
+        }
+        Err(_) => (false, String::new(), env!("CARGO_PKG_VERSION").to_owned()),
+    }
+}
+
+/// 执行一轮完整的更新检测、可选匿名心跳及自动模型热更新 / Windows 安装包预下载。
+async fn perform_update_cycle(
+    app: AppHandle,
+    updater: Arc<UpdaterService>,
+    force_manual: bool,
+) -> Result<UpdaterStateSnapshot, String> {
+    let (runtime_online, active_model_id, runtime_ver) =
+        tauri::async_runtime::spawn_blocking(query_runtime_identity)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let outcome = updater
+        .check_now(&active_model_id, &runtime_ver, force_manual)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit("otoha-updater-changed", ());
+    let app_for_tray = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_for_tray)).await;
+
+    // 1. 若命中可自动热更新的新模型且推理守护进程在线，执行后台静默下载、校验并原子切换
+    if runtime_online
+        && let Some(model) = outcome.auto_model_target
+    {
+        let model_id = model.model_id.clone();
+        let app_prog = app.clone();
+        match updater
+            .download_model_to_cache(&model_id, &runtime_ver, move |ev| {
+                let _ = app_prog.emit("otoha-update-progress", ev);
+            })
+            .await
+        {
+            Ok((_entry, omp_path, busy_guard)) => {
+                let _ = app.emit(
+                    "otoha-update-progress",
+                    UpdateProgressEvent {
+                        kind: "model".to_owned(),
+                        target_id: model_id.clone(),
+                        stage: "importing".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: model.size_bytes,
+                        total_bytes: model.size_bytes,
+                        percent: 100.0,
+                        message: format!("正在解包并热切换模型 {model_id}..."),
+                    },
+                );
+                let ep = endpoint();
+                let omp_str = omp_path.to_string_lossy().to_string();
+                let mid_c = model_id.clone();
+                let swap_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                    let imp = ipc::import_model(&ep, &omp_str).map_err(|e| e.to_string())?;
+                    if !imp["ok"].as_bool().unwrap_or(false) {
+                        return Err(imp["error"]
+                            .as_str()
+                            .unwrap_or("导入模型失败")
+                            .to_owned());
+                    }
+                    let sw = ipc::switch_model(&ep, &mid_c).map_err(|e| e.to_string())?;
+                    if !sw["ok"].as_bool().unwrap_or(false) {
+                        return Err(sw["error"]
+                            .as_str()
+                            .unwrap_or("热切换模型失败")
+                            .to_owned());
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+                let _ = fs::remove_file(&omp_path);
+                drop(busy_guard);
+                match swap_res {
+                    Ok(()) => {
+                        updater.record_auto_model_swap(
+                            (!active_model_id.is_empty()).then_some(active_model_id.clone()),
+                            &model_id,
+                        );
+                        let _ = app.emit(
+                            "otoha-update-progress",
+                            UpdateProgressEvent {
+                                kind: "model".to_owned(),
+                                target_id: model_id.clone(),
+                                stage: "done".to_owned(),
+                                mirror_name: String::new(),
+                                downloaded_bytes: model.size_bytes,
+                                total_bytes: model.size_bytes,
+                                percent: 100.0,
+                                message: format!("已自动热更新至模型 {model_id}"),
+                            },
+                        );
+                        let _ = app.emit("otoha-state-changed", ());
+                        let _ = app.emit("otoha-updater-changed", ());
+                        let app_t = app.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+                    }
+                    Err(e) => {
+                        updater.record_auto_model_failure(&model_id, &e);
+                        let _ = app.emit(
+                            "otoha-update-progress",
+                            UpdateProgressEvent {
+                                kind: "model".to_owned(),
+                                target_id: model_id.clone(),
+                                stage: "error".to_owned(),
+                                mirror_name: String::new(),
+                                downloaded_bytes: 0,
+                                total_bytes: model.size_bytes,
+                                percent: 0.0,
+                                message: format!("自动更新模型 {model_id} 失败：{e}"),
+                            },
+                        );
+                        let _ = app.emit("otoha-updater-changed", ());
+                    }
+                }
+            }
+            Err(e) => {
+                updater.record_auto_model_failure(&model_id, &e.to_string());
+                let _ = app.emit(
+                    "otoha-update-progress",
+                    UpdateProgressEvent {
+                        kind: "model".to_owned(),
+                        target_id: model_id.clone(),
+                        stage: "error".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: 0,
+                        total_bytes: model.size_bytes,
+                        percent: 0.0,
+                        message: format!("自动下载模型 {model_id} 失败：{e}"),
+                    },
+                );
+                let _ = app.emit("otoha-updater-changed", ());
+            }
+        }
+    }
+
+    // 2. Windows 端若允许后台预下载程序安装包，静默下载并校验，待用户确认后提权安装
+    if let Some((rel, asset)) = outcome.auto_app_target {
+        let app_prog = app.clone();
+        match updater
+            .download_app_installer(&rel.version, move |ev| {
+                let _ = app_prog.emit("otoha-update-progress", ev);
+            })
+            .await
+        {
+            Ok(_) => {
+                let _ = app.emit(
+                    "otoha-update-progress",
+                    UpdateProgressEvent {
+                        kind: "app".to_owned(),
+                        target_id: rel.version.clone(),
+                        stage: "done".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: asset.size_bytes,
+                        total_bytes: asset.size_bytes,
+                        percent: 100.0,
+                        message: format!("v{} 安装包已下载并校验就绪", rel.version),
+                    },
+                );
+                let _ = app.emit("otoha-updater-changed", ());
+                let app_t = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+            }
+            Err(e) => {
+                let _ = app.emit(
+                    "otoha-update-progress",
+                    UpdateProgressEvent {
+                        kind: "app".to_owned(),
+                        target_id: rel.version.clone(),
+                        stage: "error".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: 0,
+                        total_bytes: asset.size_bytes,
+                        percent: 0.0,
+                        message: format!("预下载 v{} 安装包失败：{e}", rel.version),
+                    },
+                );
+                let _ = app.emit("otoha-updater-changed", ());
+            }
+        }
+    }
+
+    Ok(updater.snapshot())
+}
+
+#[tauri::command]
+async fn get_updater_state(
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<UpdaterStateSnapshot, String> {
+    Ok(updater.snapshot())
+}
+
+#[tauri::command]
+async fn submit_network_consent(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    consent: ConsentSubmission,
+) -> Result<UpdaterStateSnapshot, String> {
+    let snap = updater.submit_consent(consent).map_err(|e| e.to_string())?;
+    let _ = app.emit("otoha-updater-changed", ());
+    if snap.settings.update_check_enabled && snap.endpoint_configured {
+        let app_c = app.clone();
+        let upd_c = Arc::clone(&updater);
+        tauri::async_runtime::spawn(async move {
+            let _ = perform_update_cycle(app_c, upd_c, false).await;
+        });
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn update_updater_settings(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    patch: UpdaterSettingsPatch,
+) -> Result<UpdaterStateSnapshot, String> {
+    let snap = updater.update_settings(patch).map_err(|e| e.to_string())?;
+    let _ = app.emit("otoha-updater-changed", ());
+    let app_t = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn reset_telemetry_id(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<UpdaterStateSnapshot, String> {
+    let snap = updater.reset_telemetry_id().map_err(|e| e.to_string())?;
+    let _ = app.emit("otoha-updater-changed", ());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn preview_telemetry_payload(
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<HeartbeatPayload, String> {
+    let (_online, active_model_id, _rt) =
+        tauri::async_runtime::spawn_blocking(query_runtime_identity)
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(updater.preview_telemetry_payload(&active_model_id))
+}
+
+#[tauri::command]
+async fn check_updates_now(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<UpdaterStateSnapshot, String> {
+    perform_update_cycle(app, Arc::clone(&updater), true).await
+}
+
+#[tauri::command]
+async fn download_and_install_model(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    model_id: String,
+    auto_switch: bool,
+) -> Result<UpdaterStateSnapshot, String> {
+    let (online, _active_mid, runtime_ver) =
+        tauri::async_runtime::spawn_blocking(query_runtime_identity)
+            .await
+            .map_err(|e| e.to_string())?;
+    if !online {
+        return Err("OtohaRuntime 后台离线，请先启动或重启后台服务后再安装模型".to_owned());
+    }
+
+    let app_prog = app.clone();
+    let (entry, omp_path, busy_guard) = updater
+        .download_model_to_cache(&model_id, &runtime_ver, move |ev| {
+            let _ = app_prog.emit("otoha-update-progress", ev);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "otoha-update-progress",
+        UpdateProgressEvent {
+            kind: "model".to_owned(),
+            target_id: model_id.clone(),
+            stage: "importing".to_owned(),
+            mirror_name: String::new(),
+            downloaded_bytes: entry.size_bytes,
+            total_bytes: entry.size_bytes,
+            percent: 100.0,
+            message: format!("正在解包并校验 {}...", entry.display_name),
+        },
+    );
+
+    let ep = endpoint();
+    let omp_str = omp_path.to_string_lossy().to_string();
+    let mid_c = model_id.clone();
+    let join_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let imp = ipc::import_model(&ep, &omp_str).map_err(|e| e.to_string())?;
+        if !imp["ok"].as_bool().unwrap_or(false) {
+            return Err(imp["error"].as_str().unwrap_or("导入模型失败").to_owned());
+        }
+        if auto_switch {
+            let sw = ipc::switch_model(&ep, &mid_c).map_err(|e| e.to_string())?;
+            if !sw["ok"].as_bool().unwrap_or(false) {
+                return Err(sw["error"].as_str().unwrap_or("启用模型失败").to_owned());
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    let _ = fs::remove_file(&omp_path);
+    drop(busy_guard);
+    join_res.map_err(|e| e.to_string())??;
+
+    if auto_switch {
+        updater.note_manual_model_switch(&model_id);
+    }
+    let _ = app.emit(
+        "otoha-update-progress",
+        UpdateProgressEvent {
+            kind: "model".to_owned(),
+            target_id: model_id.clone(),
+            stage: "done".to_owned(),
+            mirror_name: String::new(),
+            downloaded_bytes: entry.size_bytes,
+            total_bytes: entry.size_bytes,
+            percent: 100.0,
+            message: if auto_switch {
+                format!("模型 {} 已安装并热激活", entry.display_name)
+            } else {
+                format!("模型 {} 已安装至本地仓库", entry.display_name)
+            },
+        },
+    );
+    let _ = app.emit("otoha-state-changed", ());
+    let _ = app.emit("otoha-updater-changed", ());
+    let app_t = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+    Ok(updater.snapshot())
+}
+
+#[tauri::command]
+async fn rollback_previous_model(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<UpdaterStateSnapshot, String> {
+    let prev = updater
+        .snapshot()
+        .settings
+        .previous_model_id
+        .ok_or_else(|| "没有可回滚的上一版本模型记录".to_owned())?;
+    let ep = endpoint();
+    let prev_c = prev.clone();
+    let sw = tauri::async_runtime::spawn_blocking(move || ipc::switch_model(&ep, &prev_c))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if !sw["ok"].as_bool().unwrap_or(false) {
+        return Err(sw["error"].as_str().unwrap_or("回滚模型失败").to_owned());
+    }
+    updater.note_manual_model_switch(&prev);
+    let _ = app.emit("otoha-state-changed", ());
+    let _ = app.emit("otoha-updater-changed", ());
+    let app_t = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+    Ok(updater.snapshot())
+}
+
+#[tauri::command]
+async fn unpin_model(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+) -> Result<UpdaterStateSnapshot, String> {
+    let snap = updater.unpin_model().map_err(|e| e.to_string())?;
+    let _ = app.emit("otoha-updater-changed", ());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn download_app_update(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    version: String,
+) -> Result<UpdaterStateSnapshot, String> {
+    let app_prog = app.clone();
+    let staged = updater
+        .download_app_installer(&version, move |ev| {
+            let _ = app_prog.emit("otoha-update-progress", ev);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "otoha-update-progress",
+        UpdateProgressEvent {
+            kind: "app".to_owned(),
+            target_id: staged.version.clone(),
+            stage: "done".to_owned(),
+            mirror_name: String::new(),
+            downloaded_bytes: staged.size_bytes,
+            total_bytes: staged.size_bytes,
+            percent: 100.0,
+            message: format!("v{} 安装包已下载并完成校验", staged.version),
+        },
+    );
+    let _ = app.emit("otoha-updater-changed", ());
+    let app_t = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_t)).await;
+    Ok(updater.snapshot())
+}
+
+#[tauri::command]
+async fn apply_windows_app_update(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    version: String,
+) -> Result<Value, String> {
+    updater
+        .apply_staged_windows_update(&version)
+        .map_err(|e| e.to_string())?;
+    // 升级程序拉起后主动退出 Studio，避免安装包等待强杀文件句柄
+    let app_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app_exit.exit(0);
+    });
+    Ok(json!({"ok": true, "message": "已启动 Windows 安装升级程序"}))
+}
+
+#[tauri::command]
+async fn launch_windows_uninstaller(app: AppHandle) -> Result<Value, String> {
+    platform_launch_uninstaller().map_err(|e| e.to_string())?;
+    let app_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app_exit.exit(0);
+    });
+    Ok(json!({"ok": true, "message": "已拉起 Otoha Windows 卸载程序"}))
+}
+
+#[tauri::command]
+async fn dismiss_announcement(
+    app: AppHandle,
+    updater: State<'_, Arc<UpdaterService>>,
+    id: String,
+) -> Result<UpdaterStateSnapshot, String> {
+    let snap = updater
+        .dismiss_announcement(&id)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("otoha-updater-changed", ());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<Value, String> {
+    open_https_url(&url).map_err(|e| e.to_string())?;
+    Ok(json!({"ok": true}))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
 
+    let updater = Arc::new(UpdaterService::new().expect("初始化 Otoha 更新服务失败"));
+
     tauri::Builder::default()
+        .manage(updater.clone())
         .setup(move |app| {
             if start_minimized
                 && let Some(win) = app.get_webview_window("main")
             {
                 let _ = win.hide();
+            }
+
+            // 后台周期性更新检测循环：启动 30 秒后首检，其后每 12 小时检测一次；未获用户同意前零网络请求。
+            {
+                let app_bg = app.handle().clone();
+                let upd_bg = updater.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    loop {
+                        if upd_bg.is_update_check_allowed() {
+                            let _ = perform_update_cycle(app_bg.clone(), upd_bg.clone(), false).await;
+                        }
+                        tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                    }
+                });
             }
 
             let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
@@ -701,6 +1227,10 @@ pub fn run() {
                     let id = event.id().as_ref().to_owned();
                     match id.as_str() {
                         "open" => show_main_window(app),
+                        "open_updates" => {
+                            show_main_window(app);
+                            let _ = app.emit("otoha-open-tab", "updates");
+                        }
                         "quit" => app.exit(0),
                         "toggle_enabled" => {
                             let handle = app.clone();
@@ -758,9 +1288,16 @@ pub fn run() {
                         other if other.starts_with(MODEL_PREFIX) => {
                             let mid = other[MODEL_PREFIX.len()..].to_owned();
                             let handle = app.clone();
+                            let upd_opt = app.try_state::<Arc<UpdaterService>>().map(|s| Arc::clone(&s));
                             tauri::async_runtime::spawn_blocking(move || {
                                 let ep = endpoint();
-                                let _ = ipc::switch_model(&ep, &mid);
+                                if let Ok(res) = ipc::switch_model(&ep, &mid)
+                                    && res["ok"].as_bool().unwrap_or(false)
+                                    && let Some(upd) = upd_opt
+                                {
+                                    upd.note_manual_model_switch(&mid);
+                                    let _ = handle.emit("otoha-updater-changed", ());
+                                }
                                 sync_tray(&handle);
                                 let _ = handle.emit("otoha-state-changed", ());
                             });
@@ -800,6 +1337,20 @@ pub fn run() {
             load_studio_ui_prefs,
             save_studio_ui_prefs,
             refresh_tray,
+            get_updater_state,
+            submit_network_consent,
+            update_updater_settings,
+            reset_telemetry_id,
+            preview_telemetry_payload,
+            check_updates_now,
+            download_and_install_model,
+            rollback_previous_model,
+            unpin_model,
+            download_app_update,
+            apply_windows_app_update,
+            launch_windows_uninstaller,
+            dismiss_announcement,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Otoha Studio 桌面应用失败");

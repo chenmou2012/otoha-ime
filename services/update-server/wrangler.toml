@@ -1,0 +1,27 @@
+# Otoha 更新、公告与匿名活跃度服务（Cloudflare Workers + D1）
+# 许可证：GPL-3.0-or-later
+# 部署前请执行 `wrangler d1 create otoha-updates` 并填入真实 database_id，
+# 再通过 `wrangler secret put ADMIN_API_TOKEN` 设置管理员密钥。
+
+name = "otoha-update-server"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[triggers]
+# 每日 UTC 01:00 预聚合前一日 DAU/WAU/MAU、留存率并滚动清理 95 天前的原始活跃明细
+crons = ["0 1 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "otoha-updates"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+# 受信任的 Ed25519 公钥映射（key_id -> 标准 Base64 32 字节原始公钥），与客户端内置公钥一致。
+# 请用 `node tools/sign-catalog.mjs keygen` 生成线上密钥后替换此处占位公钥。
+TRUSTED_PUBLIC_KEYS_JSON = "{}"
+# 受信任的 OpenPGP (GPG) 主密钥 40 位十六进制指纹列表（建议同时填入常用主钥与冷备应急钥）。
+# 可通过 `node tools/sign-catalog.mjs export-gpg-pub --local-user <指纹>` 导出并同步配置客户端公钥。
+TRUSTED_PGP_FINGERPRINTS_JSON = "[]"
+CATALOG_CACHE_MAX_AGE = "300"

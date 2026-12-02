@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   Activity,
+  Bell,
   BookOpen,
   Cpu,
   Keyboard,
@@ -21,12 +22,15 @@ import { api, isTauriEnv } from "./composables/useApi";
 import { useTheme } from "./composables/useTheme";
 import { useDashboardLayout } from "./composables/useDashboardLayout";
 import CommandPalette, { type PaletteCommand } from "./components/ui/CommandPalette.vue";
+import ConsentDialog from "./components/ui/ConsentDialog.vue";
+import AnnouncementBanner from "./components/ui/AnnouncementBanner.vue";
 import DashboardView from "./views/DashboardView.vue";
 import InputSchemesView from "./views/InputSchemesView.vue";
 import LexiconView from "./views/LexiconView.vue";
 import ModelsView from "./views/ModelsView.vue";
 import PreferencesView from "./views/PreferencesView.vue";
 import DiagnosticsView from "./views/DiagnosticsView.vue";
+import UpdatesView from "./views/UpdatesView.vue";
 import type {
   DiagnosticsReport,
   DoublePinyinDef,
@@ -40,6 +44,13 @@ import type {
   ToolsConfig,
   UserPhrase,
 } from "./types/runtime";
+import type {
+  ConsentSubmission,
+  HeartbeatPayload,
+  UpdateProgressEvent,
+  UpdaterSettingsPatch,
+  UpdaterStateSnapshot,
+} from "./types/updater";
 
 type NavTab =
   | "dashboard"
@@ -47,7 +58,8 @@ type NavTab =
   | "lexicon"
   | "models"
   | "preferences"
-  | "diagnostics";
+  | "diagnostics"
+  | "updates";
 
 interface NavItem {
   id: NavTab;
@@ -77,6 +89,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: "运行运维",
     items: [
       { id: "diagnostics", label: "系统诊断", code: "diag", group: "运行运维", icon: Activity },
+      { id: "updates", label: "更新与公告", code: "upd", group: "运行运维", icon: Bell },
     ],
   },
 ];
@@ -112,6 +125,10 @@ const activeModelId = ref("");
 const statsRange = ref<StatsRange>("7d");
 const statsReport = ref<StatsReport | null>(null);
 const diagnostics = ref<DiagnosticsReport | null>(null);
+const updaterState = ref<UpdaterStateSnapshot | null>(null);
+const updateProgress = ref<UpdateProgressEvent | null>(null);
+const telemetryPreview = ref<HeartbeatPayload | null>(null);
+const checkingUpdates = ref(false);
 
 const loadingStats = ref(false);
 const loadingModels = ref(false);
@@ -123,6 +140,15 @@ const toastMessage = ref<string | null>(null);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let unlistenState: UnlistenFn | null = null;
+let unlistenUpdater: UnlistenFn | null = null;
+let unlistenProgress: UnlistenFn | null = null;
+let unlistenOpenTab: UnlistenFn | null = null;
+
+const hasUpdatesBadge = computed(
+  () =>
+    Boolean(updaterState.value?.app_update_available) ||
+    (updaterState.value?.active_announcements.length ?? 0) > 0,
+);
 
 function notify(msg: string) {
   toastMessage.value = msg;
@@ -231,6 +257,18 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     hint: "daemon",
     keywords: "restart daemon worker service 重启 服务",
     run: () => void handleRestartWorker(),
+  });
+
+  cmds.push({
+    id: "sys:check-updates",
+    group: "系统",
+    label: "立即检查程序与模型更新",
+    hint: "update",
+    keywords: "update upgrade catalog model announcement 更新 公告",
+    run: () => {
+      handleSelectTab("updates");
+      void handleCheckUpdates();
+    },
   });
 
   return cmds;
@@ -518,8 +556,173 @@ function handleSelectTab(tab: NavTab) {
   if (tab === "dashboard") void refreshStats();
   else if (tab === "schemes") void refreshSchemes();
   else if (tab === "lexicon") void refreshPhrases();
-  else if (tab === "models") void refreshModels();
-  else if (tab === "diagnostics") void refreshDiagnostics();
+  else if (tab === "models") {
+    void refreshModels();
+    void refreshUpdater();
+  } else if (tab === "diagnostics") void refreshDiagnostics();
+  else if (tab === "updates") void refreshUpdater();
+}
+
+async function refreshUpdater() {
+  if (!isTauriEnv()) return;
+  try {
+    updaterState.value = await api.getUpdaterState();
+    telemetryPreview.value = await api.previewTelemetryPayload();
+  } catch {
+    // 静默忽略非桌面预览环境的更新器加载
+  }
+}
+
+async function handleSubmitConsent(payload: ConsentSubmission) {
+  saving.value = true;
+  try {
+    updaterState.value = await api.submitNetworkConsent(payload);
+    telemetryPreview.value = await api.previewTelemetryPayload();
+    notify(payload.update_check_enabled ? "已保存更新检测授权设置" : "已设为完全离线模式");
+  } catch (e) {
+    notify(`保存授权失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handlePatchUpdaterSettings(patch: UpdaterSettingsPatch) {
+  saving.value = true;
+  try {
+    updaterState.value = await api.updateUpdaterSettings(patch);
+    telemetryPreview.value = await api.previewTelemetryPayload();
+    notify("更新与遥测设置已保存");
+  } catch (e) {
+    notify(`保存失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleResetTelemetryId() {
+  saving.value = true;
+  try {
+    updaterState.value = await api.resetTelemetryId();
+    telemetryPreview.value = await api.previewTelemetryPayload();
+    notify("已重置本地匿名 UUID");
+  } catch (e) {
+    notify(`重置失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleCheckUpdates() {
+  checkingUpdates.value = true;
+  try {
+    updaterState.value = await api.checkUpdatesNow();
+    telemetryPreview.value = await api.previewTelemetryPayload();
+    if (updaterState.value.last_error) {
+      notify(updaterState.value.last_error);
+    } else if (updaterState.value.app_update_available && updaterState.value.preferred_app_release) {
+      notify(`发现新版本 v${updaterState.value.preferred_app_release.version}`);
+    } else {
+      notify("更新目录检查完成");
+    }
+  } catch (e) {
+    notify(`检查更新失败：${String(e)}`);
+  } finally {
+    checkingUpdates.value = false;
+  }
+}
+
+async function handleDownloadOnlineModel(modelId: string) {
+  saving.value = true;
+  try {
+    updaterState.value = await api.downloadAndInstallModel(modelId, true);
+    await refreshModels();
+    await refreshCore();
+    notify(`模型 ${modelId} 已下载验签并热激活`);
+  } catch (e) {
+    notify(`下载安装模型失败：${String(e)}`);
+  } finally {
+    updateProgress.value = null;
+    saving.value = false;
+  }
+}
+
+async function handleRollbackModel() {
+  saving.value = true;
+  try {
+    updaterState.value = await api.rollbackPreviousModel();
+    await refreshModels();
+    await refreshCore();
+    notify("已回滚至上一版本模型并锁定");
+  } catch (e) {
+    notify(`回滚失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleUnpinModel() {
+  saving.value = true;
+  try {
+    updaterState.value = await api.unpinModel();
+    notify("已解除锁定，恢复自动跟随官方首选模型");
+  } catch (e) {
+    notify(`解除锁定失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleDownloadAppUpdate(version: string) {
+  saving.value = true;
+  try {
+    updaterState.value = await api.downloadAppUpdate(version);
+    notify(`v${version} 安装包已下载并完成 SHA-256 校验`);
+  } catch (e) {
+    notify(`下载安装包失败：${String(e)}`);
+  } finally {
+    updateProgress.value = null;
+    saving.value = false;
+  }
+}
+
+async function handleApplyWindowsUpdate(version: string) {
+  saving.value = true;
+  try {
+    const res = await api.applyWindowsAppUpdate(version);
+    notify(res.message || "正在启动升级向导...");
+  } catch (e) {
+    notify(`启动升级失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleLaunchWindowsUninstall() {
+  saving.value = true;
+  try {
+    const res = await api.launchWindowsUninstaller();
+    notify(res.message || "正在启动卸载向导...");
+  } catch (e) {
+    notify(`启动卸载失败：${String(e)}`);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleDismissAnnouncement(id: string) {
+  try {
+    updaterState.value = await api.dismissAnnouncement(id);
+  } catch (e) {
+    notify(`关闭公告失败：${String(e)}`);
+  }
+}
+
+async function handleOpenExternalUrl(url: string) {
+  try {
+    await api.openExternalUrl(url);
+  } catch (e) {
+    notify(`打开链接失败：${String(e)}`);
+  }
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
@@ -537,10 +740,29 @@ onMounted(async () => {
   window.addEventListener("keydown", handleGlobalKeydown);
   await hydrateFromDisk();
   await refreshAll();
+  await refreshUpdater();
 
   if (isTauriEnv()) {
     unlistenState = await listen("otoha-state-changed", () => {
       void refreshAll();
+    });
+    unlistenUpdater = await listen("otoha-updater-changed", () => {
+      void refreshUpdater();
+    });
+    unlistenProgress = await listen<UpdateProgressEvent>("otoha-update-progress", (ev) => {
+      if (ev.payload.stage === "done" || ev.payload.stage === "error") {
+        updateProgress.value = null;
+        if (ev.payload.stage === "error" && ev.payload.message) {
+          notify(ev.payload.message);
+        }
+      } else {
+        updateProgress.value = ev.payload;
+      }
+    });
+    unlistenOpenTab = await listen<string>("otoha-open-tab", (ev) => {
+      if (ev.payload === "updates") {
+        handleSelectTab("updates");
+      }
     });
   }
 
@@ -554,6 +776,9 @@ onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer);
   if (toastTimer) clearTimeout(toastTimer);
   if (unlistenState) unlistenState();
+  if (unlistenUpdater) unlistenUpdater();
+  if (unlistenProgress) unlistenProgress();
+  if (unlistenOpenTab) unlistenOpenTab();
 });
 </script>
 
@@ -615,6 +840,10 @@ onBeforeUnmount(() => {
               <span class="flex min-w-0 items-center gap-2">
                 <component :is="item.icon" class="h-3.5 w-3.5 shrink-0" />
                 <span v-if="!sidebarCollapsed" class="truncate">{{ item.label }}</span>
+                <span
+                  v-if="item.id === 'updates' && hasUpdatesBadge"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+                />
               </span>
               <span
                 v-if="!sidebarCollapsed"
@@ -775,6 +1004,14 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
+      <!-- 全局官方公告横幅 -->
+      <AnnouncementBanner
+        v-if="updaterState && updaterState.active_announcements.length > 0"
+        :announcements="updaterState.active_announcements"
+        @dismiss="handleDismissAnnouncement"
+        @open-url="handleOpenExternalUrl"
+      />
+
       <!-- 主内容滚动区 -->
       <main class="flex-1 overflow-y-auto px-5 py-4">
         <div class="mx-auto max-w-[1280px]">
@@ -830,7 +1067,10 @@ onBeforeUnmount(() => {
             :models="models"
             :active-model-id="activeModelId"
             :model-ready="modelReady"
+            :runtime-version="status?.runtime_version ?? '0.4.0'"
             :config="config"
+            :updater-state="updaterState"
+            :update-progress="updateProgress"
             :loading="loadingModels"
             :saving="saving"
             :online="online"
@@ -838,6 +1078,10 @@ onBeforeUnmount(() => {
             @switch-model="handleSwitchModel"
             @import-model="handleImportModel"
             @patch-config="(p) => patchConfig(p, '解码参数已实时生效')"
+            @download-model="handleDownloadOnlineModel"
+            @rollback-model="handleRollbackModel"
+            @unpin-model="handleUnpinModel"
+            @check-updates="handleCheckUpdates"
           />
 
           <PreferencesView
@@ -846,6 +1090,23 @@ onBeforeUnmount(() => {
             :saving="saving"
             :online="online"
             @patch-config="(p) => patchConfig(p, '偏好设置已保存')"
+          />
+
+          <UpdatesView
+            v-else-if="activeTab === 'updates'"
+            :state="updaterState"
+            :progress="updateProgress"
+            :telemetry-preview="telemetryPreview"
+            :checking="checkingUpdates"
+            :saving="saving"
+            @check-now="handleCheckUpdates"
+            @patch-settings="handlePatchUpdaterSettings"
+            @reset-telemetry-id="handleResetTelemetryId"
+            @download-app="handleDownloadAppUpdate"
+            @apply-windows-update="handleApplyWindowsUpdate"
+            @launch-windows-uninstall="handleLaunchWindowsUninstall"
+            @open-url="handleOpenExternalUrl"
+            @notify="notify"
           />
 
           <DiagnosticsView
@@ -916,6 +1177,14 @@ onBeforeUnmount(() => {
       :open="paletteOpen"
       :commands="paletteCommands"
       @close="paletteOpen = false"
+    />
+
+    <!-- 首次启动联网与遥测显式授权弹窗 -->
+    <ConsentDialog
+      :open="Boolean(updaterState && !updaterState.settings.consent_decided)"
+      :saving="saving"
+      :can-auto-update-app="updaterState?.can_auto_update_app ?? false"
+      @submit="handleSubmitConsent"
     />
 
     <!-- 轻量终端提示条 -->

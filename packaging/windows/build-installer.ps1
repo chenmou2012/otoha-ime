@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Windows 10/11 一键构建 Otoha 音羽输入法 (over Rime + Weasel) 安装包（不含模型权重）。
 
@@ -34,18 +34,50 @@ $WorkDir = Join-Path $ScriptDir "work"
 $StageDir = Join-Path $WorkDir "installer-stage"
 $DistDir = Join-Path $RepoRoot "packaging\dist"
 
+if (Test-Path $StageDir) {
+  Remove-Item -Recurse -Force $StageDir
+}
 New-Item -ItemType Directory -Force -Path $WorkDir, $StageDir, $DistDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "bin"), (Join-Path $StageDir "weasel"), (Join-Path $StageDir "licenses") | Out-Null
 
-# 1. 编译或复用预构建 otoha-runtime.exe
-if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and (Test-Path (Join-Path $PrebuiltBinDir "otoha-runtime.exe"))) {
-  Write-Host "==> [1/5] 复用预构建 otoha-runtime.exe：$PrebuiltBinDir"
+# 1 & 3. 编译或复用预构建 otoha-runtime.exe 与 otoha-studio.exe（从源码构建时合并为单次 workspace 编译，避免共享依赖编译两遍）
+$HasPrebuiltRust = (
+  -not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and
+  (Test-Path (Join-Path $PrebuiltBinDir "otoha-runtime.exe")) -and
+  (Test-Path (Join-Path $PrebuiltBinDir "otoha-studio.exe"))
+)
+if ($HasPrebuiltRust) {
+  Write-Host "==> [1/5] 复用预构建 otoha-runtime.exe 与 otoha-studio.exe：$PrebuiltBinDir"
   Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-runtime.exe") (Join-Path $StageDir "bin\otoha-runtime.exe")
+  Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
+  $PrebuiltWv2 = Join-Path $PrebuiltBinDir "WebView2Loader.dll"
+  if (Test-Path $PrebuiltWv2) {
+    Copy-Item -Force $PrebuiltWv2 (Join-Path $StageDir "bin\WebView2Loader.dll")
+  }
 } else {
-  Write-Host "==> [1/5] 编译 otoha-runtime.exe..."
-  & cargo build --release --locked --bin otoha-runtime --manifest-path (Join-Path $RepoRoot "Cargo.toml")
-  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime.exe 失败" }
+  Write-Host "==> [1/5] 构建 Otoha Studio Vue 前端并合并编译 Rust 运行时与控制面板..."
+  Push-Location (Join-Path $RepoRoot "studio")
+  try {
+    & pnpm install --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "pnpm install 失败" }
+    & pnpm build
+    if ($LASTEXITCODE -ne 0) { throw "pnpm build 失败" }
+  } finally {
+    Pop-Location
+  }
+  & cargo build --release --locked -p otoha-runtime -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
+  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime.exe / otoha-studio.exe 失败" }
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-runtime.exe") (Join-Path $StageDir "bin\otoha-runtime.exe")
+  Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
+  $BuiltWv2 = Join-Path $RepoRoot "target\release\WebView2Loader.dll"
+  if (Test-Path $BuiltWv2) {
+    Copy-Item -Force $BuiltWv2 (Join-Path $StageDir "bin\WebView2Loader.dll")
+  }
+}
+
+$UninstallPs1 = Join-Path $ScriptDir "uninstall.ps1"
+if (Test-Path $UninstallPs1) {
+  Copy-Item -Force $UninstallPs1 (Join-Path $StageDir "bin\uninstall.ps1")
 }
 
 # 2. 获取微软官方 ONNX Runtime 1.24.4 win-x64 动态库与 MIT 许可证（通过 NuGet 官方源，避免 GitHub 仓库下线 404）
@@ -86,33 +118,7 @@ if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and (Test-Path (Join-Pat
   }
 }
 
-# 3. 编译或复用预构建 Otoha Studio（Vue 3 + Tauri 2）
-if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and (Test-Path (Join-Path $PrebuiltBinDir "otoha-studio.exe"))) {
-  Write-Host "==> [3/5] 复用预构建 otoha-studio.exe：$PrebuiltBinDir"
-  Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
-  $PrebuiltWv2 = Join-Path $PrebuiltBinDir "WebView2Loader.dll"
-  if (Test-Path $PrebuiltWv2) {
-    Copy-Item -Force $PrebuiltWv2 (Join-Path $StageDir "bin\WebView2Loader.dll")
-  }
-} else {
-  Write-Host "==> [3/5] 编译 Otoha Studio (Vue 3 + Tauri 2)..."
-  Push-Location (Join-Path $RepoRoot "studio")
-  try {
-    & pnpm install --frozen-lockfile
-    if ($LASTEXITCODE -ne 0) { throw "pnpm install 失败" }
-    & pnpm build
-    if ($LASTEXITCODE -ne 0) { throw "pnpm build 失败" }
-  } finally {
-    Pop-Location
-  }
-  & cargo build --release --locked --features custom-protocol -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
-  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-studio.exe 失败" }
-  Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
-  $BuiltWv2 = Join-Path $RepoRoot "target\release\WebView2Loader.dll"
-  if (Test-Path $BuiltWv2) {
-    Copy-Item -Force $BuiltWv2 (Join-Path $StageDir "bin\WebView2Loader.dll")
-  }
-}
+Write-Host "==> [3/5] Rust 运行时与 Otoha Studio 二进制已归集完毕"
 
 # 4. 编译或复用独立零冲突版 Rime + Weasel 0.17.4
 Write-Host "==> [4/5] 准备独立零冲突定制版 Rime + Weasel..."

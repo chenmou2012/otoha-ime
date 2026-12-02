@@ -7,7 +7,7 @@ on:
 
 jobs:
   rust-runtime-linux:
-    name: Rust Runtime Tests & Clippy (Linux)
+    name: Rust Runtime Tests, Clippy & Zero-Network Audit (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,10 +15,17 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Audit otoha-runtime zero network dependencies
+        run: |
+          if cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|isahc|pgp)\b'; then
+            echo "错误：otoha-runtime 禁止引入任何 HTTP/网络依赖！"
+            exit 1
+          fi
+          echo "OK: otoha-runtime 保持 100% 物理零网络依赖"
       - name: Run unit & integration tests
         run: cargo test --locked -p otoha-protocol -p otoha-runtime
       - name: Run clippy
-        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime
+        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -- -D warnings
 
   studio-frontend-and-rust:
     name: Otoha Studio Frontend & Tauri Tests (Linux)
@@ -38,14 +45,38 @@ jobs:
           cache: pnpm
           cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build Vue 3 frontend
         working-directory: studio
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-      - name: Run Tauri Rust tests
-        run: cargo test --locked -p otoha-studio
+      - name: Run Tauri Rust tests & clippy
+        run: |
+          cargo test --locked -p otoha-studio
+          cargo clippy --locked --all-targets -p otoha-studio -- -D warnings
+
+  update-server-tests:
+    name: Update & Telemetry Worker Tests (Cloudflare Workers + D1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: services/update-server/pnpm-lock.yaml
+      - name: Typecheck & test update-server
+        working-directory: services/update-server
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
 
   fcitx5-otoha-arch:
     name: Native fcitx5-otoha Build & Headless Fcitx5 Test (Arch)
@@ -68,7 +99,10 @@ jobs:
 
   windows-compile-check:
     name: Windows Runtime & Studio Compile Check
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      # 关闭 Debug 调试符号写入以显著降低 Windows NTFS PDB 磁盘 I/O 与编译耗时
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -80,15 +114,25 @@ jobs:
           cache: pnpm
           cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Build & test otoha-runtime (Windows)
+        with:
+          shared-key: win-2022-ci-debug
+      - name: Build Vue 3 frontend (for Tauri embed check)
+        working-directory: studio
+        shell: pwsh
         run: |
-          cargo test --locked -p otoha-protocol -p otoha-runtime
-          cargo build --release --locked -p otoha-runtime
-      - name: Build otoha-studio (Windows)
-        run: |
-          cd studio
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm install --frozen-lockfile
           pnpm build
-          cd ..
-          cargo build --release --locked --features custom-protocol -p otoha-studio
+      - name: Run full workspace tests on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --workspace
+      - name: Run full workspace Clippy on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo clippy --locked --all-targets --workspace -- -D warnings

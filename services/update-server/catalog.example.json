@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "catalog_seq": 1,
+  "published_at": "2026-12-02T10:30:00Z",
+  "apps": {
+    "preferred_version": "0.4.0",
+    "preferred_by_channel": {
+      "stable": "0.4.0"
+    },
+    "releases": [
+      {
+        "version": "0.4.0",
+        "channel": "stable",
+        "preferred": true,
+        "published_at": "2026-12-02T10:30:00Z",
+        "yanked": false,
+        "security_fix": false,
+        "notes_md": "OMP v1.0 单文件自包含模型包、跨平台 Otoha Studio 控制面板与 Windows 零冲突定制小狼毫前端。",
+        "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.0",
+        "linux_hint": "yay -Syu otoha",
+        "assets": {
+          "windows-x86_64": {
+            "filename": "Otoha-Setup-0.4.0-x64.exe",
+            "size_bytes": 11468076,
+            "sha256": "9c0de926f2b1854f12dcfce4bcc3025841bd289ab1718a6583ef4a882bb5a9e2",
+            "mirrors": [
+              {
+                "name": "Cloudflare R2",
+                "url": "https://dl.otoha.example/releases/v0.4.0/Otoha-Setup-0.4.0-x64.exe",
+                "priority": 1,
+                "region": "global"
+              },
+              {
+                "name": "GitHub Releases",
+                "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.0/Otoha-Setup-0.4.0-x64.exe",
+                "priority": 2,
+                "region": "global"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "models": {
+    "preferred_model_id": "otoha-20261202y",
+    "preferred_by_track": {
+      "flagship": "otoha-20261202y",
+      "lite": "otoha-20261129a-pro"
+    },
+    "releases": [
+      {
+        "model_id": "otoha-20261202y",
+        "display_name": "Otoha 2026.12 DPO 旗舰版 (INT8)",
+        "version": "2026.12.02-y",
+        "track": "flagship",
+        "preferred": true,
+        "recommended_for_track": true,
+        "published_at": "2026-12-02T10:00:00Z",
+        "min_runtime_version": "0.4.0",
+        "max_runtime_version": null,
+        "required_capabilities": [
+          "onnx_v2",
+          "lm_head_f32",
+          "decoder_engram_dual_modal",
+          "encoder_engram",
+          "olex_v1"
+        ],
+        "deprecated": false,
+        "superseded_by": null,
+        "license": "Apache-2.0 AND GPL-3.0-or-later",
+        "summary": "双端双模态记忆表 + 三阶段 DPO 融合，高难挑战集 82.0%，单核 P50 5.57 ms。",
+        "metrics": {
+          "ob_challenge_p1": 82.0,
+          "ob_natural_p1": 84.67,
+          "pd_p1": 82.6,
+          "tp_p1": 63.75,
+          "p50_ms": 5.57
+        },
+        "filename": "otoha-20261202y.omp",
+        "size_bytes": 61525541,
+        "sha256": "47c1913c05bc11010221b159acec0053d248e32227d680008ab07b5dcfcde256",
+        "mirrors": [
+          {
+            "name": "Cloudflare R2",
+            "url": "https://dl.otoha.example/models/otoha-20261202y.omp",
+            "priority": 1,
+            "region": "global"
+          },
+          {
+            "name": "GitHub Releases",
+            "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261202y/otoha-20261202y.omp",
+            "priority": 2,
+            "region": "global"
+          }
+        ]
+      },
+      {
+        "model_id": "otoha-20261202a",
+        "display_name": "Otoha 2026.12 退火稳健版 (INT8)",
+        "version": "2026.12.02-a",
+        "track": "flagship",
+        "preferred": false,
+        "recommended_for_track": false,
+        "published_at": "2026-12-02T03:00:00Z",
+        "min_runtime_version": "0.4.0",
+        "max_runtime_version": null,
+        "required_capabilities": [
+          "onnx_v2",
+          "lm_head_f32",
+          "decoder_engram_dual_modal",
+          "encoder_engram",
+          "olex_v1"
+        ],
+        "deprecated": false,
+        "superseded_by": "otoha-20261202y",
+        "license": "Apache-2.0 AND GPL-3.0-or-later",
+        "summary": "二阶段退火定版，适合作为 DPO 旗舰版的对比回滚版本。",
+        "metrics": {
+          "ob_challenge_p1": 76.75,
+          "ob_natural_p1": 82.67,
+          "pd_p1": 82.35,
+          "tp_p1": 64.1,
+          "p50_ms": 6.62
+        },
+        "filename": "otoha-20261202a.omp",
+        "size_bytes": 61524589,
+        "sha256": "5e6c4444a890b536cc94599b13775d0ac37948bc10ebd1f72f7ba7f17cb2b127",
+        "mirrors": [
+          {
+            "name": "Cloudflare R2",
+            "url": "https://dl.otoha.example/models/otoha-20261202a.omp",
+            "priority": 1,
+            "region": "global"
+          },
+          {
+            "name": "GitHub Releases",
+            "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261202a/otoha-20261202a.omp",
+            "priority": 2,
+            "region": "global"
+          }
+        ]
+      },
+      {
+        "model_id": "otoha-20261129a-pro",
+        "display_name": "Otoha 2026.11 轻量经典版 (INT8)",
+        "version": "2026.11.29-pro",
+        "track": "lite",
+        "preferred": false,
+        "recommended_for_track": true,
+        "published_at": "2026-11-29T18:00:00Z",
+        "min_runtime_version": "0.4.0",
+        "max_runtime_version": null,
+        "required_capabilities": [
+          "onnx_v2",
+          "lm_head_f32",
+          "decoder_engram_hanzi",
+          "olex_v1"
+        ],
+        "deprecated": false,
+        "superseded_by": null,
+        "license": "Apache-2.0 AND GPL-3.0-or-later",
+        "summary": "约 30 MiB 紧凑体积与更低内存占用，适合轻薄本与低配置设备。",
+        "metrics": {
+          "ob_challenge_p1": 74.5,
+          "ob_natural_p1": 81.33,
+          "pd_p1": 81.25,
+          "tp_p1": 62.75,
+          "p50_ms": 5.3
+        },
+        "filename": "otoha-20261129a-pro.omp",
+        "size_bytes": 31641183,
+        "sha256": "11463a3e72811be61aebc76e955ac299c6a56709406caf6ca089865dd6df42e8",
+        "mirrors": [
+          {
+            "name": "Cloudflare R2",
+            "url": "https://dl.otoha.example/models/otoha-20261129a-pro.omp",
+            "priority": 1,
+            "region": "global"
+          },
+          {
+            "name": "GitHub Releases",
+            "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261129a-pro/otoha-20261129a-pro.omp",
+            "priority": 2,
+            "region": "global"
+          }
+        ]
+      }
+    ]
+  },
+  "announcements": [
+    {
+      "id": "ann-20261202-dpo",
+      "level": "info",
+      "title": "Otoha 2026.12 DPO 旗舰模型已设为默认首选",
+      "body": "高难对抗句准确率提升 5.25 个百分点，同时单核延迟降至 5.57 ms；轻量 30 MiB 轨道同步保留，可在本地模型页自由切换。",
+      "action_label": "查看发布说明",
+      "action_url": "https://github.com/sakura-madoromi/otoha-ime/releases",
+      "target_os": null,
+      "min_app_version": null,
+      "max_app_version": null,
+      "starts_at": "2026-12-02T00:00:00Z",
+      "expires_at": "2027-01-01T00:00:00Z",
+      "dismissible": true
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   构建独立零冲突定制版 Rime + Weasel 0.17.4（Otoha 音羽输入法 over Rime + Weasel）。
 
@@ -54,7 +54,8 @@ function Find-VsDevCmd {
 function Invoke-InVsEnv {
   param([string]$WorkingDirectory, [string]$Command)
   $vsDevCmd = Find-VsDevCmd
-  $wrapped = "call `"$vsDevCmd`" -arch=x64 -host_arch=x64 && cd /d `"$WorkingDirectory`" && $Command"
+  # 启用 MSVC 多核并行编译并禁用 MSBuild 后台节点驻留（cmd.exe 中必须使用引号包裹 set "K=V"，防止末尾空格污染变量值）
+  $wrapped = "call `"$vsDevCmd`" -arch=x64 -host_arch=x64 && set `"CL=/MP`" && set `"CMAKE_BUILD_PARALLEL_LEVEL=%NUMBER_OF_PROCESSORS%`" && set `"MSBUILDDISABLENODEREUSE=1`" && cd /d `"$WorkingDirectory`" && $Command"
   Write-Host ">>> [MSVC] $Command"
   & cmd.exe /c $wrapped
   if ($LASTEXITCODE -ne 0) {

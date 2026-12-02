@@ -20,18 +20,12 @@ permissions:
   contents: write
 
 jobs:
-  build-windows-installer:
-    name: Build Windows Installer (Otoha over Rime + Weasel)
+  # 并行任务 1：编译 Rust 运行时 + Otoha Studio（Vue 3 + Tauri 2）并缓存 ONNX Runtime
+  build-windows-rust:
+    name: Build Windows Rust Runtime & Studio
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - id: ver
-        shell: pwsh
-        run: |
-          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
-          $ver = $tag.TrimStart('v')
-          "version=$ver" >> $env:GITHUB_OUTPUT
-          Write-Host "Release Version: $ver"
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -42,31 +36,149 @@ jobs:
           cache-dependency-path: studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Restore Boost 1.84.0 cache for Weasel/librime
+        with:
+          shared-key: win-2022-release
+      - name: Cache ONNX Runtime 1.24.4 (win-x64)
+        id: cache-ort
+        uses: actions/cache@v4
+        with:
+          path: packaging/windows/work/deps/onnxruntime-win-x64-1.24.4
+          key: win-ort-1.24.4-v1
+      - name: Download ONNX Runtime 1.24.4 (on cache miss)
+        if: steps.cache-ort.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $OrtVer = "1.24.4"
+          $OrtCache = "packaging\windows\work\deps\onnxruntime-win-x64-$OrtVer"
+          $OrtNupkg = "packaging\windows\work\deps\microsoft.ml.onnxruntime.$OrtVer.zip"
+          New-Item -ItemType Directory -Force -Path $OrtCache | Out-Null
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$OrtVer/microsoft.ml.onnxruntime.$OrtVer.nupkg" -OutFile $OrtNupkg
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $OrtNupkg).Path)
+          try {
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry("runtimes/win-x64/native/onnxruntime.dll"), (Join-Path (Resolve-Path $OrtCache).Path "onnxruntime.dll"), $true)
+            $lic = $zip.GetEntry("LICENSE")
+            if (-not $lic) { $lic = $zip.GetEntry("LICENSE.txt") }
+            if ($lic) {
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($lic, (Join-Path (Resolve-Path $OrtCache).Path "LICENSE"), $true)
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Remove-Item -Force $OrtNupkg -ErrorAction SilentlyContinue
+      - name: Build Studio Frontend & Unified Rust Workspace (Release)
+        shell: pwsh
+        env:
+          OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
+          OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location studio
+          try {
+            pnpm install --frozen-lockfile
+            pnpm build
+          } finally {
+            Pop-Location
+          }
+          cargo build --release --locked -p otoha-runtime -p otoha-studio
+      - name: Stage Rust & ORT binaries
+        shell: pwsh
+        run: |
+          $Out = "packaging\windows\work\prebuilt-rust"
+          New-Item -ItemType Directory -Force -Path $Out, (Join-Path $Out "licenses") | Out-Null
+          Copy-Item -Force "target\release\otoha-runtime.exe" (Join-Path $Out "otoha-runtime.exe")
+          Copy-Item -Force "target\release\otoha-studio.exe" (Join-Path $Out "otoha-studio.exe")
+          if (Test-Path "target\release\WebView2Loader.dll") {
+            Copy-Item -Force "target\release\WebView2Loader.dll" (Join-Path $Out "WebView2Loader.dll")
+          }
+          Copy-Item -Force "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\onnxruntime.dll" (Join-Path $Out "onnxruntime.dll")
+          if (Test-Path "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\LICENSE") {
+            Copy-Item -Force "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\LICENSE" (Join-Path $Out "licenses\LICENSE-ONNXRUNTIME-MIT.txt")
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-rust-bins
+          path: packaging/windows/work/prebuilt-rust
+          retention-days: 1
+
+  # 并行任务 2：编译隔离版 Rime + Weasel（一级成品内容哈希缓存命中时仅需约 15 秒）
+  build-windows-weasel:
+    name: Build Windows Isolated Rime + Weasel
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache compiled Weasel + librime-otoha stage
+        id: cache-weasel
+        uses: actions/cache@v4
+        with:
+          path: packaging/windows/work/weasel-stage
+          key: win-weasel-stage-0.17.4-v143-${{ hashFiles('packaging/windows/weasel-otoha.patch', 'packaging/windows/build-weasel-otoha.ps1', 'packaging/windows/data/**', 'rime/**', 'common/**') }}
+      - name: Restore Boost 1.84.0 cache (on Weasel cache miss)
+        if: steps.cache-weasel.outputs.cache-hit != 'true'
         id: cache-boost
         uses: actions/cache/restore@v4
         with:
           path: packaging/windows/work/deps/boost_1_84_0
           key: win-boost-1.84.0-v143
+      - name: Build isolated Rime + Weasel (on cache miss)
+        if: steps.cache-weasel.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          & packaging\windows\build-weasel-otoha.ps1
+      - name: Save Boost 1.84.0 cache
+        if: always() && steps.cache-weasel.outputs.cache-hit != 'true' && steps.cache-boost.outputs.cache-hit != 'true' && hashFiles('packaging/windows/work/deps/boost_1_84_0/stage/lib/*') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: packaging/windows/work/deps/boost_1_84_0
+          key: win-boost-1.84.0-v143
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-weasel-stage
+          path: packaging/windows/work/weasel-stage
+          retention-days: 1
+
+  # 汇聚打包任务：仅执行 Inno Setup 6 封装与 SHA-256 生成（约 30 秒）
+  package-windows-installer:
+    name: Package Windows Installer (Inno Setup 6)
+    needs: [build-windows-rust, build-windows-weasel]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Release Version: $ver"
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-rust-bins
+          path: packaging/windows/work/prebuilt-rust
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-weasel-stage
+          path: packaging/windows/work/weasel-stage
       - name: Ensure Inno Setup 6
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
             choco install innosetup -y --no-progress
           } else {
             Write-Host "Inno Setup 6 已就绪"
           }
-      - name: Build Otoha Windows Installer
+      - name: Assemble Otoha Windows Installer
         shell: pwsh
         run: |
+          $PrebuiltAbs = (Resolve-Path "packaging\windows\work\prebuilt-rust").Path
+          $WeaselAbs = (Resolve-Path "packaging\windows\work\weasel-stage").Path
           & packaging\windows\build-installer.ps1 `
-            -Version "${{ steps.ver.outputs.version }}"
-      - name: Save Boost 1.84.0 cache
-        if: always() && steps.cache-boost.outputs.cache-hit != 'true' && hashFiles('packaging/windows/work/deps/boost_1_84_0/stage/lib/*') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: packaging/windows/work/deps/boost_1_84_0
-          key: win-boost-1.84.0-v143
+            -Version "${{ steps.ver.outputs.version }}" `
+            -PrebuiltBinDir $PrebuiltAbs `
+            -WeaselStageDir $WeaselAbs `
+            -SkipWeaselBuild
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
@@ -77,13 +189,13 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' || inputs.publish_release == true
-    needs: [build-windows-installer]
+    needs: [package-windows-installer]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: windows-installer
           path: release-artifacts
-          merge-multiple: true
       - name: Generate SHA256SUMS.txt
         working-directory: release-artifacts
         run: |

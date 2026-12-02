@@ -13,6 +13,12 @@ import type {
   UserPhrase,
 } from "../types/runtime";
 import type { StudioUiPrefs } from "../types/dashboard";
+import type {
+  ConsentSubmission,
+  HeartbeatPayload,
+  UpdaterSettingsPatch,
+  UpdaterStateSnapshot,
+} from "../types/updater";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -74,4 +80,26 @@ export const api = {
   saveStudioUiPrefs: (prefs: StudioUiPrefs) =>
     call<{ ok: boolean }>("save_studio_ui_prefs", { prefs }),
   refreshTray: () => call<void>("refresh_tray"),
+  getUpdaterState: () => call<UpdaterStateSnapshot>("get_updater_state"),
+  submitNetworkConsent: (consent: ConsentSubmission) =>
+    call<UpdaterStateSnapshot>("submit_network_consent", { consent }),
+  updateUpdaterSettings: (patch: UpdaterSettingsPatch) =>
+    call<UpdaterStateSnapshot>("update_updater_settings", { patch }),
+  resetTelemetryId: () => call<UpdaterStateSnapshot>("reset_telemetry_id"),
+  previewTelemetryPayload: () => call<HeartbeatPayload>("preview_telemetry_payload"),
+  checkUpdatesNow: () => call<UpdaterStateSnapshot>("check_updates_now"),
+  downloadAndInstallModel: (modelId: string, autoSwitch = true) =>
+    call<UpdaterStateSnapshot>("download_and_install_model", { modelId, autoSwitch }),
+  rollbackPreviousModel: () => call<UpdaterStateSnapshot>("rollback_previous_model"),
+  unpinModel: () => call<UpdaterStateSnapshot>("unpin_model"),
+  downloadAppUpdate: (version: string) =>
+    call<UpdaterStateSnapshot>("download_app_update", { version }),
+  applyWindowsAppUpdate: (version: string) =>
+    call<{ ok: boolean; message?: string }>("apply_windows_app_update", { version }),
+  launchWindowsUninstaller: () =>
+    call<{ ok: boolean; message?: string }>("launch_windows_uninstaller"),
+  dismissAnnouncement: (id: string) =>
+    call<UpdaterStateSnapshot>("dismiss_announcement", { id }),
+  openExternalUrl: (url: string) =>
+    call<{ ok: boolean }>("open_external_url", { url }),
 };

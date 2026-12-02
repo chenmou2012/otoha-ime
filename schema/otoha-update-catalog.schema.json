@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sakura-madoromi/otoha-ime/blob/main/schema/otoha-update-catalog.schema.json",
+  "title": "Otoha Update Catalog Envelope & Payload (v1)",
+  "description": "Otoha 音羽输入法更新检测、多版本目录与公告下发协议（签名信封与目录载荷规范）。",
+  "type": "object",
+  "required": ["key_id", "signature", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "sig_format": {
+      "type": "string",
+      "enum": ["ed25519", "openpgp"],
+      "default": "ed25519",
+      "description": "签名体系：ed25519（裸 64 字节 Base64 签名）或 openpgp（GPG ASCII Armored 分离签名）。"
+    },
+    "key_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "ed25519 模式为公钥短标识；openpgp 模式为 40 位十六进制主密钥指纹。"
+    },
+    "signature": {
+      "type": "string",
+      "description": "ed25519 模式为对 payload 原文 UTF-8 字节签名的标准 Base64；openpgp 模式为 gpg --armor --detach-sign 生成的 ASCII Armored 签名块。",
+      "minLength": 80,
+      "maxLength": 16384
+    },
+    "payload": {
+      "type": "string",
+      "description": "规范化 JSON 字符串，解析后必须符合 $defs.catalogPayload。",
+      "minLength": 2
+    }
+  },
+  "$defs": {
+    "mirrorUrl": {
+      "type": "object",
+      "required": ["name", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "url": {
+          "type": "string",
+          "pattern": "^https://",
+          "maxLength": 1024
+        },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "region": { "type": "string", "maxLength": 32 }
+      }
+    },
+    "binaryAsset": {
+      "type": "object",
+      "required": ["filename", "size_bytes", "sha256", "mirrors"],
+      "additionalProperties": false,
+      "properties": {
+        "filename": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "maxLength": 160
+        },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "mirrors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/mirrorUrl" }
+        }
+      }
+    },
+    "appRelease": {
+      "type": "object",
+      "required": ["version", "channel", "preferred", "published_at", "notes_md"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "channel": { "type": "string", "enum": ["stable", "beta"] },
+        "preferred": { "type": "boolean" },
+        "published_at": { "type": "string", "format": "date-time" },
+        "min_upgrade_from": {
+          "type": ["string", "null"],
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "yanked": { "type": "boolean" },
+        "security_fix": { "type": "boolean" },
+        "notes_md": { "type": "string", "maxLength": 8192 },
+        "release_page_url": {
+          "type": ["string", "null"],
+          "pattern": "^https://",
+          "maxLength": 512
+        },
+        "linux_hint": { "type": ["string", "null"], "maxLength": 256 },
+        "assets": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/binaryAsset" }
+        }
+      }
+    },
+    "modelMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ob_challenge_p1": { "type": ["number", "null"] },
+        "ob_natural_p1": { "type": ["number", "null"] },
+        "pd_p1": { "type": ["number", "null"] },
+        "tp_p1": { "type": ["number", "null"] },
+        "p50_ms": { "type": ["number", "null"] }
+      }
+    },
+    "modelRelease": {
+      "type": "object",
+      "required": [
+        "model_id",
+        "display_name",
+        "version",
+        "track",
+        "preferred",
+        "published_at",
+        "min_runtime_version",
+        "license",
+        "filename",
+        "size_bytes",
+        "sha256",
+        "mirrors"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "track": { "type": "string", "enum": ["flagship", "lite", "beta"] },
+        "preferred": { "type": "boolean" },
+        "recommended_for_track": { "type": "boolean" },
+        "published_at": { "type": "string", "format": "date-time" },
+        "min_runtime_version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "max_runtime_version": {
+          "type": ["string", "null"],
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "deprecated": { "type": "boolean" },
+        "superseded_by": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "license": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 512 },
+        "notes_md": { "type": "string", "maxLength": 4096 },
+        "metrics": {
+          "anyOf": [
+            { "$ref": "#/$defs/modelMetrics" },
+            { "type": "null" }
+          ]
+        },
+        "filename": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+\\.omp$",
+          "maxLength": 160
+        },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "mirrors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/mirrorUrl" }
+        }
+      }
+    },
+    "announcement": {
+      "type": "object",
+      "required": ["id", "level", "title", "body", "starts_at", "dismissible"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "level": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "action_label": { "type": ["string", "null"], "maxLength": 48 },
+        "action_url": {
+          "type": ["string", "null"],
+          "pattern": "^https://",
+          "maxLength": 512
+        },
+        "target_os": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "enum": ["windows", "linux"] }
+        },
+        "min_app_version": {
+          "type": ["string", "null"],
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "max_app_version": {
+          "type": ["string", "null"],
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+        },
+        "starts_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": ["string", "null"], "format": "date-time" },
+        "dismissible": { "type": "boolean" }
+      }
+    },
+    "catalogPayload": {
+      "type": "object",
+      "required": ["schema_version", "catalog_seq", "published_at", "apps", "models", "announcements"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "type": "integer", "const": 1 },
+        "catalog_seq": { "type": "integer", "minimum": 1 },
+        "published_at": { "type": "string", "format": "date-time" },
+        "apps": {
+          "type": "object",
+          "required": ["preferred_version", "releases"],
+          "additionalProperties": false,
+          "properties": {
+            "preferred_version": {
+              "type": "string",
+              "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+            },
+            "preferred_by_channel": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?$"
+              }
+            },
+            "releases": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/appRelease" }
+            }
+          }
+        },
+        "models": {
+          "type": "object",
+          "required": ["preferred_model_id", "releases"],
+          "additionalProperties": false,
+          "properties": {
+            "preferred_model_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+            },
+            "preferred_by_track": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              }
+            },
+            "releases": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/modelRelease" }
+            }
+          }
+        },
+        "announcements": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/announcement" }
+        }
+      }
+    }
+  }
+}

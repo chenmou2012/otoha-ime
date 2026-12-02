@@ -34,7 +34,7 @@ Otoha 在本地单核 CPU 上运行整句拼音转汉字神经模型，提供 Li
 - **完整拼音输入能力**：支持全拼、7 套主流双拼与自定义双拼、11 组模糊音、简全混拼、未完音节续写及 `Tab` 整句轮换。
 - **单文件 `.omp` 模型包**：神经网络权重与经典词库打包为单个 `.omp` 文件，可在 **Otoha Studio** 图形面板一键导入与热切换，无需重启。
 - **与既有输入法零冲突共存**：Linux 端为原生 Fcitx5 5.1+ 插件（不干扰 `fcitx5-rime`）；Windows 端与官方小狼毫完全隔离；关闭控制面板窗口不影响打字。
-- **离线零明文隐私**：不联网、不落盘任何用户输入的汉字、拼音或按键明文，本地仅保存纯数值聚合统计。安全边界详见 [SECURITY.md](SECURITY.md)。
+- **核心引擎物理断网与 Opt-in 验签更新**：推理进程 `otoha-runtime` 与输入法前端 100% 不含网络代码、不落盘任何键入明文；控制面板 **Otoha Studio** 经用户显式同意后支持多版本程序/模型更新检测（Ed25519 / OpenPGP 离线验签 + 多镜像回退）、Windows 一键升级与卸载、跨平台 `.omp` 模型热更新回滚，以及可选可重置匿名活跃统计（开源服务端位于 `services/update-server/`）。安全边界详见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
 
 ## 快速开始
 

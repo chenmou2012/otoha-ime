@@ -1,0 +1,24 @@
+{
+  "name": "otoha-update-server",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "description": "Otoha 音羽输入法开源更新目录、官方公告与匿名活跃度统计服务（Cloudflare Workers + D1）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply otoha-updates --local",
+    "db:migrate:remote": "wrangler d1 migrations apply otoha-updates --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sign": "node tools/sign-catalog.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250408.0",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.10.0"
+  }
+}

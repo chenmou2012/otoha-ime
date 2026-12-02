@@ -1,4 +1,4 @@
-﻿; =============================================================================
+; =============================================================================
 ; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 一键安装脚本（Inno Setup 6）
 ;
 ; 特性：
@@ -56,6 +56,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 MinVersion=10.0.17763
 DisableProgramGroupPage=yes
+Uninstallable=yes
+CreateUninstallRegKey=yes
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\bin\otoha-studio.exe
 CloseApplications=no
@@ -77,6 +79,7 @@ Source: "{#StageDir}\bin\otoha-runtime.exe"; DestDir: "{app}\bin"; Flags: ignore
 Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\otoha-studio.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\WebView2Loader.dll"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#StageDir}\bin\uninstall.ps1"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
 
 ; 2. 零冲突独立定制版 Rime + Weasel（内嵌 librime-otoha）
 Source: "{#StageDir}\weasel\otoha_weasel.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion
@@ -104,6 +107,8 @@ Name: "{autodesktop}\Otoha Studio"; Filename: "{app}\bin\otoha-studio.exe"; Task
 ; OtohaWeaselServer 启动时会静默无窗口拉起 otoha-runtime.exe，不依赖 Otoha Studio 驻留，避免开机弹出控制台黑框）
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OtohaStudio"; ValueData: """{app}\bin\otoha-studio.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OtohaWeaselServer"; ValueData: """{app}\weasel\OtohaWeaselServer.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+; 卸载时同步清理 Otoha 专属隔离注册表根（绝不触碰官方小狼毫 Software\Rime）
+Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 ; 1. 静默注册独立 CLSID 的 x86/x64 TSF 输入法（不覆盖官方小狼毫）
@@ -114,18 +119,54 @@ Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusM
 Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "serve --auto"; StatusMsg: "正在启动 OtohaRuntime 推理后台..."; Flags: runhidden nowait runasoriginaluser
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; StatusMsg: "正在启动 Otoha Weasel 前端服务..."; Flags: nowait runasoriginaluser
 Filename: "{app}\bin\otoha-studio.exe"; Description: "立即打开 Otoha Studio 控制面板（导入/管理模型与输入方案）"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; 4. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复驻留系统托盘（不加 postinstall 确保 /SILENT 稳定执行，skipifnotsilent 避免交互向导重复启动）
+Filename: "{app}\bin\otoha-studio.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunchStudio
 
 [UninstallRun]
-; 卸载前优雅停止全部 Otoha 专属进程（绝不触碰官方 WeaselServer.exe）
-Filename: "taskkill.exe"; Parameters: "/IM otoha-studio.exe /F"; Flags: runhidden; RunOnceId: "StopOtohaStudio"
-Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "shutdown"; Flags: runhidden; RunOnceId: "StopOtohaRuntime"
+; 卸载前按依赖顺序停止全部 Otoha 专属进程（先停 Studio 与 Weasel 避免重新拉起 runtime，绝不触碰官方 WeaselServer.exe）
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-studio.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaStudio"
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; Parameters: "/q"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaWeasel"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM OtohaWeaselServer.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaWeasel"
+Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "shutdown"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaRuntime"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-runtime.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaRuntime"
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/u"; Flags: runhidden waituntilterminated; RunOnceId: "UnregOtohaWeasel"
+
+[UninstallDelete]
+; 清理更新下载暂存缓存，保留用户模型/配置交由卸载末步弹窗确认
+Type: filesandordirs; Name: "{localappdata}\Otoha\updates"
 
 [Code]
 var
   DownloadPage: TDownloadWizardPage;
   ModelDownloadedOmp: String;
+
+function ShouldRelaunchStudio(): Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCHSTUDIO|0}') = '1';
+end;
+
+function HasInstalledModels(): Boolean;
+var
+  FindRec: TFindRec;
+  ModelsDir: String;
+begin
+  Result := False;
+  ModelsDir := ExpandConstant('{localappdata}\Otoha\models');
+  if DirExists(ModelsDir) and FindFirst(ModelsDir + '\*', FindRec) then begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
+           (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+           FileExists(ModelsDir + '\' + FindRec.Name + '\COMPLETE') then begin
+          Result := True;
+          Break;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
 
 function IsWebView2Installed(): Boolean;
 var
@@ -159,12 +200,14 @@ var
   Rc: Integer;
 begin
   Result := '';
-  // 升级安装前优雅停止已有 Otoha 进程，避免 DLL/EXE 文件占用
-  if FileExists(ExpandConstant('{app}\bin\otoha-runtime.exe')) then
-    Exec(ExpandConstant('{app}\bin\otoha-runtime.exe'), 'shutdown', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  // 升级安装前按依赖顺序停止已有 Otoha 进程，避免 DLL/EXE 文件占用
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otoha-studio.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
   if FileExists(ExpandConstant('{app}\weasel\OtohaWeaselServer.exe')) then
     Exec(ExpandConstant('{app}\weasel\OtohaWeaselServer.exe'), '/q', '', SW_HIDE, ewWaitUntilTerminated, Rc);
-  Exec('taskkill.exe', '/IM otoha-studio.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM OtohaWeaselServer.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  if FileExists(ExpandConstant('{app}\bin\otoha-runtime.exe')) then
+    Exec(ExpandConstant('{app}\bin\otoha-runtime.exe'), 'shutdown', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otoha-runtime.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -174,14 +217,14 @@ var
 begin
   Result := True;
   if CurPageID = wpReady then begin
-    if not IsWebView2Installed() then begin
+    if (not WizardSilent) and (not IsWebView2Installed()) then begin
       MsgBox(
         '未检测到 Microsoft Edge WebView2 运行时。Otoha Studio 图形控制面板需要 WebView2 支持（输入法核心仍可正常运行）。安装完成后建议前往微软官网安装 Evergreen WebView2 Runtime。',
         mbInformation, MB_OK
       );
     end;
 
-    if WizardIsTaskSelected('downloadmodel') then begin
+    if (not WizardSilent) and (not HasInstalledModels()) and WizardIsTaskSelected('downloadmodel') then begin
       Url := '{#DefaultModelUrl}';
       Sha := '{#DefaultModelSha256}';
       if (Pos('PLACEHOLDER_', Sha) = 1) or (Pos('PLACEHOLDER_', Url) > 0) then begin
@@ -244,10 +287,10 @@ begin
     OtohaConfig := ExpandConstant('{userappdata}\Otoha');
     RimeData := ExpandConstant('{userappdata}\OtohaRime');
     if DirExists(OtohaData) or DirExists(OtohaConfig) or DirExists(RimeData) then begin
-      if MsgBox(
+      if SuppressibleMsgBox(
         '是否同时删除 Otoha 的本地用户数据（包含已下载/导入的模型包、配置、自定义短语、统计记录与独立 Rime 配置）？' + #13#10 +
         '（注：不会触碰您原有官方小狼毫 %APPDATA%\Rime 目录）',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO
       ) = IDYES then begin
         DelTree(OtohaData, True, True, True);
         DelTree(OtohaConfig, True, True, True);
