@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Windows 10/11 一键构建 Otoha 音羽输入法 (over Rime + Weasel) 安装包（不含模型权重）。
 

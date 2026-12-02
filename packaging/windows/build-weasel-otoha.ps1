@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   构建独立零冲突定制版 Rime + Weasel 0.17.4（Otoha 音羽输入法 over Rime + Weasel）。
 
