@@ -2,18 +2,21 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use otoha_runtime::{
-    inference::{list_models_multi, ort_dylib_candidates},
-    transport::client_roundtrip,
-};
+use otoha_runtime::inference::{list_models_multi, ort_dylib_candidates};
+#[cfg(unix)]
+use otoha_runtime::transport::client_roundtrip;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::{
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn unique_tmp_dir(tag: &str) -> PathBuf {

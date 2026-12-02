@@ -1,4 +1,5 @@
-//! Real worker/socket tests with a separate temporary runtime directory.
+//! Unix 域套接字真实守护进程集成测试（使用独立临时运行时目录）。
+#![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
     fs,

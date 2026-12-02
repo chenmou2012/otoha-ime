@@ -1,6 +1,7 @@
 //! 端到端 Compose IPC、热切方案、模糊音、简繁切换、自定义短语与自适应剪枝集成测试。
 //!
 //! 许可证：GPL-3.0-or-later
+#![cfg(unix)]
 
 use serde_json::{Value, json};
 use std::{
