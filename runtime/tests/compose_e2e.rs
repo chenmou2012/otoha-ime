@@ -25,7 +25,7 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     let model = std::env::var_os("OTOHA_TEST_OMP_MODEL")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("packaging/dist/otoha-20261129a-pro.omp"));
+        .unwrap_or_else(|| root.join("packaging/dist/otoha-20261202a.omp"));
     let ort = match std::env::var_os("ORT_DYLIB_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -62,7 +62,8 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
         .spawn()
         .unwrap();
 
-    for _ in 0..80 {
+    // debug 构建下纯 Rust zstd 解包与 SHA-256 校验较大 .omp 模型耗时数秒，预留充足轮询窗口
+    for _ in 0..400 {
         if sock.exists() {
             break;
         }

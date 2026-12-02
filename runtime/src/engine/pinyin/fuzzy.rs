@@ -2,8 +2,18 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use super::split_initial_final;
+use super::{ParsedSyllable, split_initial_final};
 use crate::{engine::lexicon::Lexicon, storage::config::FuzzyPinyinConfig};
+
+/// 单个音节发生模糊音替换时的对数先验惩罚（优先保留与用户原始键入一致的同频词条，
+/// 仅当模糊等价词组在词库中显著更常见时才纠偏至规范音节路径）。
+const FUZZY_SUBST_PENALTY: f64 = 1.5;
+
+/// 每个位置最多参与词库 Viterbi 组合的等价音节数，控制多组模糊音同时开启时的枚举规模。
+const MAX_FUZZY_ALTS_PER_POS: usize = 4;
+
+/// 单个 2–4 音节词组跨度内最多枚举的等价组合数。
+const MAX_SPAN_COMBOS: usize = 16;
 
 /// 根据开启的 11 组模糊音规则，将单个合法音节扩展为所有等价合法音节列表（首项恒为原音节）。
 pub fn expand_fuzzy_syllables(
@@ -107,5 +117,176 @@ pub fn expand_fuzzy_syllables(
         }
     }
     out
+}
+
+/// 基于 OLEX v1 词库对数概率执行模糊音路径 Viterbi 规范化。
+///
+/// 当模型包含编码端或跨模态拼音记忆表时，仅放宽输出汉字掩码会导致记忆表仍按原始模糊音节查表；
+/// 本函数为开启模糊音的完整切分路径寻找词库联合概率更优的规范音节序列，供神经编码器作为主路径推理。
+/// 若原始路径已最优或无任意位置命中模糊规则，返回 `None`。
+pub fn canonicalize_fuzzy_path(
+    path: &[ParsedSyllable],
+    fuzzy: &FuzzyPinyinConfig,
+    lex: &Lexicon,
+) -> Option<(Vec<ParsedSyllable>, f32)> {
+    let n = path.len();
+    if !fuzzy.is_active() || !(2..=64).contains(&n) {
+        return None;
+    }
+
+    let mut alts: Vec<Vec<(u16, bool)>> = Vec::with_capacity(n);
+    let mut has_any_alt = false;
+    for syl in path {
+        let expanded = expand_fuzzy_syllables(&syl.pinyin, fuzzy, lex);
+        let mut group: Vec<(u16, bool)> = Vec::with_capacity(expanded.len().min(MAX_FUZZY_ALTS_PER_POS));
+        group.push((syl.lex_id, true));
+        for cand in expanded.into_iter().skip(1) {
+            if group.len() >= MAX_FUZZY_ALTS_PER_POS {
+                break;
+            }
+            if let Some(id) = lex.syllable_id(&cand)
+                && id != syl.lex_id
+                && !group.iter().any(|&(eid, _)| eid == id)
+            {
+                group.push((id, false));
+            }
+        }
+        if group.len() > 1 {
+            has_any_alt = true;
+        }
+        alts.push(group);
+    }
+    if !has_any_alt {
+        return None;
+    }
+
+    let log_z_single = lex.log_z_single();
+    let log_z_phrase = lex.log_z_phrase();
+
+    // 运行两遍同构 Viterbi：一遍放开模糊等价音节，一遍锁定原始音节作为对照基线。
+    let (best_score, best_ids) = run_fuzzy_viterbi(&alts, false, log_z_single, log_z_phrase, lex)?;
+    let (orig_score, _) = run_fuzzy_viterbi(&alts, true, log_z_single, log_z_phrase, lex)?;
+
+    let changed = best_ids
+        .iter()
+        .zip(path.iter())
+        .any(|(&bid, orig)| bid != orig.lex_id);
+    if !changed || best_score <= orig_score {
+        return None;
+    }
+
+    let canon: Vec<ParsedSyllable> = best_ids
+        .into_iter()
+        .zip(path.iter())
+        .map(|(lex_id, orig)| ParsedSyllable {
+            pinyin: lex.syllable_str(lex_id).to_owned(),
+            lex_id,
+            start: orig.start,
+            end: orig.end,
+        })
+        .collect();
+    Some((canon, (best_score - orig_score) as f32))
+}
+
+fn run_fuzzy_viterbi(
+    alts: &[Vec<(u16, bool)>],
+    exact_only: bool,
+    log_z_single: f64,
+    log_z_phrase: f64,
+    lex: &Lexicon,
+) -> Option<(f64, Vec<u16>)> {
+    let n = alts.len();
+    #[derive(Clone, Copy)]
+    struct Node {
+        score: f64,
+        prev: usize,
+        ids: [u16; 4],
+        span: usize,
+    }
+    let mut dp: Vec<Option<Node>> = vec![None; n + 1];
+    dp[0] = Some(Node {
+        score: 0.0,
+        prev: 0,
+        ids: [0; 4],
+        span: 0,
+    });
+
+    for i in 0..n {
+        let Some(cur) = dp[i] else {
+            continue;
+        };
+
+        // 1. 单音节转移边
+        let single_iter_len = if exact_only { 1 } else { alts[i].len() };
+        for &(sid, is_exact) in &alts[i][..single_iter_len] {
+            let w = lex.top_single_weight(sid).max(1) as f64;
+            let penalty = if is_exact { 0.0 } else { FUZZY_SUBST_PENALTY };
+            let cand_score = cur.score + w.ln() - log_z_single - 2.0 - penalty;
+            if dp[i + 1].is_none_or(|old| cand_score > old.score) {
+                dp[i + 1] = Some(Node {
+                    score: cand_score,
+                    prev: i,
+                    ids: [sid, 0, 0, 0],
+                    span: 1,
+                });
+            }
+        }
+
+        // 2. 2–4 音节词组转移边
+        let max_span = 4.min(n - i);
+        for span in 2..=max_span {
+            let mut combos: Vec<([u16; 4], usize)> = vec![([0; 4], 0)];
+            for k in 0..span {
+                let lim = if exact_only { 1 } else { alts[i + k].len() };
+                let mut next_combos = Vec::new();
+                'outer: for (ids, subst) in &combos {
+                    for &(sid, is_exact) in &alts[i + k][..lim] {
+                        let mut nids = *ids;
+                        nids[k] = sid;
+                        let nsubst = *subst + usize::from(!is_exact);
+                        next_combos.push((nids, nsubst));
+                        if next_combos.len() >= MAX_SPAN_COMBOS {
+                            break 'outer;
+                        }
+                    }
+                }
+                combos = next_combos;
+            }
+            for (ids, subst) in combos {
+                let hits = lex.query_phrases(&ids[..span], 1);
+                let Some(top) = hits.first() else {
+                    continue;
+                };
+                if top.weight == 0 {
+                    continue;
+                }
+                let cand_score = cur.score
+                    + (top.weight as f64).ln()
+                    - log_z_phrase
+                    - FUZZY_SUBST_PENALTY * (subst as f64);
+                if dp[i + span].is_none_or(|old| cand_score > old.score) {
+                    dp[i + span] = Some(Node {
+                        score: cand_score,
+                        prev: i,
+                        ids,
+                        span,
+                    });
+                }
+            }
+        }
+    }
+
+    let end = dp[n]?;
+    let mut rev: Vec<u16> = Vec::with_capacity(n);
+    let mut pos = n;
+    while pos > 0 {
+        let node = dp[pos]?;
+        for k in (0..node.span).rev() {
+            rev.push(node.ids[k]);
+        }
+        pos = node.prev;
+    }
+    rev.reverse();
+    Some((end.score, rev))
 }
 

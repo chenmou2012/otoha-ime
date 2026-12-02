@@ -7,7 +7,7 @@ mod fuzzy;
 mod lattice;
 mod schemes;
 
-pub use fuzzy::expand_fuzzy_syllables;
+pub use fuzzy::{canonicalize_fuzzy_path, expand_fuzzy_syllables};
 pub use lattice::{find_single_split_index, path_signature};
 pub use schemes::{
     DoublePinyinDef, KeyCapMeta, SchemeMeta, ZeroInitialMode, builtin_double_pinyin_defs,
@@ -737,6 +737,30 @@ mod tests {
         assert!(exp.contains(&"zhong".to_owned()));
         let exp2 = expand_fuzzy_syllables("zan", &fuzzy, &lex);
         assert!(exp2.contains(&"zhan".to_owned()) && exp2.contains(&"zhang".to_owned()));
+
+        // 模糊音 Viterbi 路径规范化：低频模糊拼写纠偏至高频词，同频真词保留原拼写
+        let zongguo = engine.parse_paths("full_pinyin", "zongguo", 0, 3, &lex);
+        let (canon_zg, gain_zg) = canonicalize_fuzzy_path(&zongguo[0], &fuzzy, &lex)
+            .expect("zongguo 开启 z/zh 应规范化至 zhong'guo");
+        assert_eq!(path_signature(&canon_zg), "zhong'guo");
+        assert!(gain_zg > 0.0);
+
+        let zongjie = engine.parse_paths("full_pinyin", "zongjie", 0, 3, &lex);
+        assert!(
+            canonicalize_fuzzy_path(&zongjie[0], &fuzzy, &lex).is_none(),
+            "同频真词 zongjie（总结）应保留原拼写不被误改"
+        );
+
+        let fuzzy_sz = FuzzyPinyinConfig {
+            enabled: true,
+            z_zh: true,
+            s_sh: true,
+            ..Default::default()
+        };
+        let sjzg = engine.parse_paths("full_pinyin", "sijianzongguoren", 0, 3, &lex);
+        let (canon_sjzg, _) = canonicalize_fuzzy_path(&sjzg[0], &fuzzy_sz, &lex)
+            .expect("sijianzongguoren 开启 z/zh + s/sh 应规范化至 shi'jian'zhong'guo'ren");
+        assert_eq!(path_signature(&canon_sjzg), "shi'jian'zhong'guo'ren");
 
         // 全拼单声母 `m`/`n` 不应被当作完整音节截断前缀；单音节 + 未完声母须正常产出 partial
         assert!(engine.parse_paths("full_pinyin", "n", 0, 3, &lex).is_empty());

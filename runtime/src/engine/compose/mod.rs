@@ -14,7 +14,9 @@ use crate::{
     engine::{
         lexicon::Lexicon,
         neural::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
-        pinyin::{ParsedSyllable, PinyinEngine, expand_fuzzy_syllables},
+        pinyin::{
+            ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path, expand_fuzzy_syllables,
+        },
         tools::evaluate_tools,
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
@@ -214,8 +216,24 @@ pub fn run_compose(
     // 6. 完整多音节神经推理路径（含 Tab 轮换零推理快路径、前缀续写切片、多路径合并与模糊音掩码）
     let parsed_restored = parsed.restored;
     let parsed_raw_tokens = parsed.raw_tokens;
-    let parsed_prior_deltas = parsed.path_prior_deltas;
-    let active_paths = parsed.paths;
+    let mut parsed_prior_deltas = parsed.path_prior_deltas;
+    let mut active_paths = parsed.paths;
+    let mut use_prior_fusion = parsed_restored;
+    if !parsed_restored
+        && cfg.fuzzy_pinyin.is_active()
+        && let Some(primary) = active_paths.first()
+        && let Some((canon_path, prior_gain)) =
+            canonicalize_fuzzy_path(primary, &cfg.fuzzy_pinyin, lex)
+    {
+        // 将词库 Viterbi 规范化后的模糊音路径置为主路径，原路径保留为备选参与贝叶斯融合，
+        // 使编码端与跨模态记忆表也能按目标规范音节命中，同时保留原拼写候选。
+        active_paths.insert(0, canon_path);
+        parsed_prior_deltas = vec![0.0; active_paths.len()];
+        if parsed_prior_deltas.len() > 1 {
+            parsed_prior_deltas[1] = -prior_gain;
+        }
+        use_prior_fusion = true;
+    }
     let fuzzy_mask = fuzzy_config_mask(cfg);
     let max_model_len = model.manifest.config.max_length;
 
@@ -359,7 +377,13 @@ pub fn run_compose(
                 let primary_len = active_paths[0].len();
                 let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
                 let mut merged_paths = vec![(0usize, primary_len, primary)];
-                let alt_budget = Duration::from_millis(35);
+                // 为多路径简拼还音预留合理备选预算，避免单路径耗时轻微波动导致跳过后续候选路径；
+                // 快速连续击键时仍由 is_cancelled() 即时抢占退出，不影响跟手性。
+                let alt_budget = if cfg!(debug_assertions) {
+                    Duration::from_millis(300)
+                } else {
+                    Duration::from_millis(65)
+                };
                 for (idx, alt) in active_paths.iter().skip(1).take(max_extra).enumerate() {
                     if alt.len() > primary_len && primary_score >= MULTIPATH_PRIMARY_SCORE_THRESHOLD {
                         continue;
@@ -384,7 +408,7 @@ pub fn run_compose(
                         // 简码/混拼多路径合并时引入阶段一词图对数先验差（贝叶斯联合打分）：
                         // - 2–3 字短词缺少句内语境，较高先验权重防止低熵罕见音节凭条件概率反超高频词（如 我们/文明）；
                         // - 4 字及以上长句保留更温和的先验权重，让神经整句语义优先纠正局部词图误切（如 我今天去 vs 为今天去）
-                        if parsed_restored {
+                        if use_prior_fusion {
                             let (prior_w, alt_margin) = if primary_len <= 3 {
                                 (0.7f32, 0.5f32)
                             } else {
