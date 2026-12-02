@@ -14,11 +14,14 @@ final class OtohaSharedEngine {
 
     let ipc = OtohaIPCClient()
     let panel = CandidatePanelController()
+    let modeToast = ModeToastController()
 
     var config = LiveConfig()
     var configVersion: UInt64 = 0
     var connectedSynced = false
     var lastConfigPollTime: TimeInterval = 0
+    /// 全局共享的中英文模式标志（跨窗口保持一致；macOS 遵循系统输入法习惯，不使用裸 Shift 触发切换）。
+    var asciiMode = false
 
     private var nextWireId: UInt64 = 1
     private var nextRequestId: UInt64 = 1
@@ -128,12 +131,9 @@ final class OtohaInputController: IMKInputController {
     private var hintGeneration: UInt64 = 0
 
     // 模式与按键辅助状态
-    private var asciiMode: Bool = false
     private var lastKeyWasDigit: Bool = false
     private var doubleQuoteOpen: Bool = false
     private var singleQuoteOpen: Bool = false
-    private var shiftPressedAlone: Bool = false
-    private var shiftPressTime: TimeInterval = 0
 
     // 隐私同步与零明文计数
     private var privacySynced: Bool = false
@@ -175,7 +175,6 @@ final class OtohaInputController: IMKInputController {
 
     override func deactivateServer(_ sender: Any!) {
         let client = (sender as? (any IMKTextInput)) ?? activeClient
-        shiftPressedAlone = false
         clearSession(client: client, sendClear: true)
         super.deactivateServer(sender)
     }
@@ -193,7 +192,7 @@ final class OtohaInputController: IMKInputController {
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+        Int(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
     // MARK: - 菜单栏扩展
@@ -201,7 +200,9 @@ final class OtohaInputController: IMKInputController {
     override func menu() -> NSMenu! {
         let menu = NSMenu(title: "Otoha 音羽")
 
-        let modeTitle = asciiMode ? "切换为中文输入（当前：英文）" : "切换为英文输入（当前：\(OtohaText.schemeDisplayName(shared.config.inputScheme))）"
+        let modeTitle = shared.asciiMode
+            ? "切换为中文输入（当前：英文）"
+            : "切换为英文输入（当前：\(OtohaText.schemeDisplayName(shared.config.inputScheme))）"
         let modeItem = NSMenuItem(title: modeTitle, action: #selector(toggleAsciiModeMenu(_:)), keyEquivalent: "")
         modeItem.target = self
         menu.addItem(modeItem)
@@ -220,11 +221,18 @@ final class OtohaInputController: IMKInputController {
     }
 
     @objc private func toggleAsciiModeMenu(_ sender: Any?) {
-        asciiMode.toggle()
-        lastKeyWasDigit = false
+        let client = activeClient ?? self.client()
         if !raw.isEmpty {
-            commitComposition(activeClient)
+            commitComposition(client)
         }
+        shared.asciiMode.toggle()
+        lastKeyWasDigit = false
+        let anchor = queryAnchorRect(client: client)
+        shared.modeToast.show(
+            label: shared.asciiMode ? "英" : "中",
+            isChinese: !shared.asciiMode,
+            anchorRect: anchor
+        )
     }
 
     @objc private func openStudioMenu(_ sender: Any?) {
@@ -254,16 +262,9 @@ final class OtohaInputController: IMKInputController {
             return false
         }
 
-        // 2. 裸 Shift 短按切换中英文模式（<= 500ms 且未叠加其他修饰键）
-        if event.type == .flagsChanged {
-            return handleFlagsChanged(event, client: client)
-        }
         guard event.type == .keyDown else { return false }
 
-        // 按下任何普通键即打断裸 Shift 判定
-        shiftPressedAlone = false
-
-        if asciiMode {
+        if shared.asciiMode {
             lastKeyWasDigit = false
             return false
         }
@@ -516,37 +517,6 @@ final class OtohaInputController: IMKInputController {
     }
 
     // MARK: - 内部核心逻辑
-
-    private func handleFlagsChanged(_ event: NSEvent, client: (any IMKTextInput)?) -> Bool {
-        let isShiftKey = (event.keyCode == 56 || event.keyCode == 60)
-        guard isShiftKey else {
-            shiftPressedAlone = false
-            return false
-        }
-        let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
-        if mods == [.shift] {
-            shiftPressedAlone = true
-            shiftPressTime = ProcessInfo.processInfo.systemUptime
-            return false
-        }
-        if mods.isEmpty && shiftPressedAlone {
-            shiftPressedAlone = false
-            if ProcessInfo.processInfo.systemUptime - shiftPressTime <= 0.5 {
-                if !raw.isEmpty {
-                    let tail = rawSuffix(from: segStart)
-                    let text = confirmed.isEmpty ? raw : (confirmed + tail)
-                    clearSession(client: client, sendClear: true)
-                    insertCommitted(text, client: client)
-                }
-                asciiMode.toggle()
-                lastKeyWasDigit = false
-                return true
-            }
-        } else {
-            shiftPressedAlone = false
-        }
-        return false
-    }
 
     private func matchCycleKey(keyCode: UInt16, chars: String, hasShift: Bool) -> Int {
         switch shared.config.sentenceCycleKey {
@@ -924,6 +894,7 @@ final class OtohaInputController: IMKInputController {
         )
 
         let anchorRect = queryAnchorRect(client: client)
+        shared.modeToast.hide()
         shared.panel.update(snapshot: snapshot, anchorRect: anchorRect)
     }
 

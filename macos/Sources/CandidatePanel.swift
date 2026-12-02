@@ -467,3 +467,129 @@ private final class CandidateContentView: NSView {
         }
     }
 }
+
+/// 模式切换轻提示悬浮气泡（`中` / `英`），无焦点展示并在短时间后自动淡出。
+final class ModeToastController {
+    private let panel: NSPanel
+    private let badgeView: ModeToastView
+    private var dismissTimer: Timer?
+
+    init() {
+        let size = NSSize(width: 44, height: 34)
+        let view = ModeToastView(frame: NSRect(origin: .zero, size: size))
+        self.badgeView = view
+
+        let p = NSPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.isFloatingPanel = true
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.contentView = view
+        self.panel = p
+    }
+
+    func show(label: String, isChinese: Bool, anchorRect: NSRect) {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+
+        badgeView.configure(label: label, isChinese: isChinese)
+        let size = badgeView.frame.size
+        let screens = NSScreen.screens
+        let screen = screens.first(where: { $0.frame.contains(anchorRect.origin) })
+            ?? NSScreen.main
+            ?? screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        var x: CGFloat
+        var y: CGFloat
+        if anchorRect == .zero {
+            x = visible.midX - size.width / 2
+            y = visible.midY - size.height / 2
+        } else {
+            x = anchorRect.minX
+            let belowY = anchorRect.minY - size.height - 6
+            y = (belowY >= visible.minY + 8) ? belowY : (anchorRect.maxY + 6)
+        }
+        x = min(max(x, visible.minX + 8), visible.maxX - size.width - 8)
+        y = min(max(y, visible.minY + 8), visible.maxY - size.height - 8)
+
+        panel.alphaValue = 1.0
+        panel.setFrame(NSRect(x: floor(x), y: floor(y), width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
+
+        dismissTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.2
+                self.panel.animator().alphaValue = 0.0
+            }, completionHandler: {
+                if self.panel.alphaValue <= 0.01 {
+                    self.panel.orderOut(nil)
+                }
+            })
+        }
+    }
+
+    func hide() {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        panel.orderOut(nil)
+    }
+}
+
+private final class ModeToastView: NSView {
+    private var label: String = "中"
+    private var isChinese: Bool = true
+
+    override var isFlipped: Bool { true }
+
+    private var isDarkMode: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    func configure(label: String, isChinese: Bool) {
+        self.label = label
+        self.isChinese = isChinese
+        self.needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
+        let bg = isDarkMode
+            ? NSColor(calibratedRed: 0.086, green: 0.102, blue: 0.133, alpha: 0.96)
+            : NSColor(calibratedRed: 0.988, green: 0.992, blue: 0.998, alpha: 0.97)
+        let border = isDarkMode
+            ? NSColor(calibratedRed: 0.220, green: 0.741, blue: 0.973, alpha: 0.34)
+            : NSColor(calibratedRed: 0.055, green: 0.647, blue: 0.914, alpha: 0.30)
+        bg.setFill()
+        path.fill()
+        border.setStroke()
+        path.lineWidth = 1.0
+        path.stroke()
+
+        let textColor: NSColor
+        if isChinese {
+            textColor = isDarkMode
+                ? NSColor(calibratedRed: 0.220, green: 0.741, blue: 0.973, alpha: 1.0)
+                : NSColor(calibratedRed: 0.012, green: 0.518, blue: 0.780, alpha: 1.0)
+        } else {
+            textColor = isDarkMode
+                ? NSColor(calibratedRed: 0.945, green: 0.961, blue: 0.976, alpha: 1.0)
+                : NSColor(calibratedRed: 0.071, green: 0.098, blue: 0.149, alpha: 1.0)
+        }
+        let font = NSFont.systemFont(ofSize: 15.0, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+        let tSize = (label as NSString).size(withAttributes: attrs)
+        let pt = NSPoint(x: (bounds.width - tSize.width) / 2, y: (bounds.height - tSize.height) / 2)
+        (label as NSString).draw(at: pt, withAttributes: attrs)
+    }
+}
