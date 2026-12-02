@@ -108,10 +108,18 @@ pub(super) fn try_dispatch(args: &[String]) -> Result<bool> {
             Ok(true)
         }
         "switch-model" => {
-            ensure!(args.len() == 4, "用法: otoha-runtime switch-model ENDPOINT MODEL_ID");
+            ensure!(
+                args.len() == 3 || args.len() == 4,
+                "用法: otoha-runtime switch-model [ENDPOINT] MODEL_ID"
+            );
+            let (ep, model_id) = if args.len() == 3 {
+                (transport::default_endpoint(), args[2].as_str())
+            } else {
+                (args[2].clone(), args[3].as_str())
+            };
             let res = transport::client_roundtrip(
-                &args[2],
-                &json!({"type":"switch_model","model_id":args[3]}),
+                &ep,
+                &json!({"type":"switch_model","model_id":model_id}),
                 Duration::from_secs(10),
             )?;
             println!("{res}");
