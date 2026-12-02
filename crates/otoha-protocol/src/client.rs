@@ -314,7 +314,7 @@ mod windows_impl {
             out.ends_with(b"\n"),
             "OtohaRuntime 响应体未完整结束"
         );
-        Ok(String::from_utf8(out).context("OtohaRuntime 返回了非法 UTF-8 响应")?)
+        String::from_utf8(out).context("OtohaRuntime 返回了非法 UTF-8 响应")
     }
 
     pub fn roundtrip_overlapped(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
