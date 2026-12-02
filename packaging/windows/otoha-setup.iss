@@ -1,4 +1,4 @@
-﻿; =============================================================================
+; =============================================================================
 ; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 一键安装脚本（Inno Setup 6）
 ;
 ; 特性：
@@ -65,7 +65,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "downloadmodel"; Description: "立即在线下载默认自包含模型包（.omp，约 31 MiB，含神经权重与经典词库；离线可在 Otoha Studio 导入）"; GroupDescription: "OMP v1.0 自包含模型包："
+Name: "downloadmodel"; Description: "立即在线下载默认自包含模型包（.omp，约 59 MiB，含神经权重与经典词库；离线可在 Otoha Studio 导入）"; GroupDescription: "OMP v1.0 自包含模型包："
 Name: "autostart"; Description: "开机登录时自动驻留 Otoha Studio 系统托盘与输入法服务"; GroupDescription: "启动选项："
 Name: "desktopicon"; Description: "创建 Otoha Studio 桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 

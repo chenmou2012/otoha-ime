@@ -37,6 +37,12 @@
 #define XK_ISO_Left_Tab 0xfe20
 #endif
 
+#ifdef _WIN32
+#define OTOHA_RIME_EXPORT extern "C" __declspec(dllexport)
+#else
+#define OTOHA_RIME_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
 using J = nlohmann::json;
 
 namespace {
@@ -92,10 +98,15 @@ struct ContextState {
   bool privacy_synced = false;
   bool last_sensitive = false;
   bool last_excluded = false;
+  bool last_key_was_digit = false;
 
-  // 当前候选渲染缓存（供下划线查询与 Tab 整句轮换复用）
+  // 当前候选渲染缓存（供下划线查询、按音节退格与 Tab 整句轮换复用）
   std::vector<RenderedItem> last_items;
   size_t last_underline_count = 0;
+  size_t last_prev_syllable_cut = 0;
+  bool has_prev_syllable_cut = false;
+  size_t last_cut_seg_start = 0;
+  std::string last_cut_raw;
   std::string cycle_raw;
   std::string cycle_confirmed;
   size_t cycle_seg_start = 0;
@@ -140,6 +151,11 @@ struct ContextState {
     for (auto& it : last_items) otoha::zeroize_string(it.text);
     last_items.clear();
     last_underline_count = 0;
+    last_key_was_digit = false;
+    last_prev_syllable_cut = 0;
+    has_prev_syllable_cut = false;
+    last_cut_seg_start = 0;
+    otoha::zeroize_string(last_cut_raw);
     otoha::zeroize_string(cycle_raw);
     otoha::zeroize_string(cycle_confirmed);
     reset_cycle();
@@ -429,16 +445,48 @@ class OtohaProcessor : public rime::Processor {
     std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
     auto* ctx = engine_->context();
     tracked_ctx_ = ctx;
-    if (ctx->get_option("ascii_mode")) return rime::kNoop;
     auto& st = get_context_state(ctx, engine_);
+    if (ctx->get_option("ascii_mode")) {
+      st.last_key_was_digit = false;
+      return rime::kNoop;
+    }
     const std::string raw = ctx->input();
 
-    // 在每次起句前尝试轻刷新配置，确保方案热切（尤其分号键位）立刻生效
+    // 在每次起句前尝试轻刷新配置，确保方案热切（尤其分号键位、每页候选数与数字后半角标点）立刻生效
     if (raw.empty()) {
-      (void)g_rt.ensure_synced(true);
+      if (g_rt.ensure_synced(true)) {
+        // 与 Linux fcitx5-otoha 对齐：Windows 侧无 set_privacy 回调，直接在起句前热同步 page_size。
+        const int desired = std::clamp(g_rt.cfg.candidate_page_size, 3, 9);
+        if (auto* sc = engine_->schema(); sc && sc->config() && sc->page_size() != desired) {
+          const bool was_ascii = ctx->get_option("ascii_mode");
+          const bool was_full = ctx->get_option("full_shape");
+          const bool was_apunct = ctx->get_option("ascii_punct");
+          sc->config()->SetInt("menu/page_size", desired);
+          engine_->ApplySchema(new rime::Schema(sc->schema_id()));
+          ctx->set_option("ascii_mode", was_ascii);
+          ctx->set_option("full_shape", was_full);
+          ctx->set_option("ascii_punct", was_apunct);
+        }
+      }
       st.reset_cycle();
       st.reset_telemetry();
       if (!key_event.ctrl() && !key_event.alt() && !key_event.super()) {
+        const bool is_digit = !key_event.shift() && ((kc >= '0' && kc <= '9') ||
+                                                     (kc >= XK_KP_0 && kc <= XK_KP_9));
+        if (is_digit) {
+          st.last_key_was_digit = true;
+          return rime::kNoop;
+        }
+        if (!ctx->get_option("ascii_punct") && st.last_key_was_digit && (kc == '.' || kc == ':')) {
+          st.last_key_was_digit = false;
+          if (g_rt.cfg.smart_number_punct) {
+            engine_->CommitText(kc == '.' ? "." : ":");
+          } else {
+            engine_->CommitText(kc == '.' ? "。" : "：");
+          }
+          return rime::kAccepted;
+        }
+        st.last_key_was_digit = false;
         // 计算器触发：`=` 在空输入且启用计算器时进入表达式模式
         if (kc == '=' && g_rt.cfg.tools_calculator) {
           ctx->PushInput('=');
@@ -447,6 +495,8 @@ class OtohaProcessor : public rime::Processor {
         if (kc >= 'a' && kc <= 'z') {
           ++st.keystrokes;
         }
+      } else {
+        st.last_key_was_digit = false;
       }
       return rime::kNoop;
     }
@@ -462,10 +512,45 @@ class OtohaProcessor : public rime::Processor {
       }
     }
 
-    // 统计纯数字按键遥测（退格 / Esc 放弃 / 有效编码键）
+    // 统计纯数字按键遥测（含 Ctrl+BackSpace 按音节退格 / Enter 保留已锁定前缀 / Esc 放弃）
     if (kc == XK_BackSpace) {
       ++st.backspaces;
+      if (key_event.ctrl() && !key_event.alt() && !key_event.super()) {
+        size_t pop_bytes = 1;
+        if (ctx->caret_pos() == raw.size() && st.has_prev_syllable_cut && st.last_cut_raw == raw) {
+          const size_t seg_start = std::min(st.last_cut_seg_start, raw.size());
+          const size_t tail_len = raw.size() - seg_start;
+          if (tail_len > 0 && st.last_prev_syllable_cut < tail_len) {
+            pop_bytes = tail_len - st.last_prev_syllable_cut;
+          }
+        }
+        ctx->PopInput(pop_bytes);
+        return rime::kAccepted;
+      }
       return rime::kNoop;
+    }
+    if ((kc == XK_Return || kc == XK_KP_Enter) && !key_event.ctrl() && !key_event.alt() &&
+        !key_event.super() && !ctx->composition().empty()) {
+      // 若前段已有锁定汉字（如先选词组后又键入英文尾段），与 Linux 一致输出「已锁定汉字 + 英文尾段」。
+      std::string confirmed_prefix;
+      size_t confirmed_end = 0;
+      for (const auto& s : ctx->composition()) {
+        if (s.status >= rime::Segment::kSelected) {
+          if (auto c = s.GetSelectedCandidate()) {
+            confirmed_prefix += c->text();
+            confirmed_end = std::max(confirmed_end, s.end);
+          }
+        }
+      }
+      if (!confirmed_prefix.empty()) {
+        const std::string tail = raw.substr(std::min(confirmed_end, raw.size()));
+        const std::string final_text = confirmed_prefix + tail;
+        ctx->Clear();
+        g_rt.notify_session_clear(st.wire_id);
+        st.clear_all();
+        engine_->CommitText(final_text);
+        return rime::kAccepted;
+      }
     }
     if (kc == XK_Escape) {
       const std::string app = ctx->get_property("client_app");
@@ -540,11 +625,12 @@ class OtohaProcessor : public rime::Processor {
       return rime::kAccepted;
     }
 
-    // 6. 横排方向键选词（vertical 模式放行给 Rime navigator 移动光标）
+    // 6. 横排方向键选词（对齐 Linux fcitx5-otoha：横排时左右与上下键均可逐项切换候选；vertical 模式交由 Rime 处理）
     if (!key_event.ctrl() && !key_event.alt() && !key_event.super() &&
         g_rt.cfg.candidate_nav_mode == "horizontal" &&
-        (kc == XK_Left || kc == XK_KP_Left || kc == XK_Right || kc == XK_KP_Right)) {
-      if (kc == XK_Left || kc == XK_KP_Left) {
+        (kc == XK_Left || kc == XK_KP_Left || kc == XK_Up || kc == XK_KP_Up ||
+         kc == XK_Right || kc == XK_KP_Right || kc == XK_Down || kc == XK_KP_Down)) {
+      if (kc == XK_Left || kc == XK_KP_Left || kc == XK_Up || kc == XK_KP_Up) {
         if (seg.selected_index > 0) {
           --seg.selected_index;
           ctx->update_notifier()(ctx);
@@ -595,6 +681,19 @@ class OtohaProcessor : public rime::Processor {
         }
         st.pending_punct_auto_commit = true;
         return rime::kNoop;
+      }
+    }
+
+    // 8.5 组句中途输入大写字母 A–Z 或数字 0 时自动上屏当前高亮候选并直出该字符，防止被静默吞掉
+    if (!key_event.ctrl() && !key_event.alt() && !key_event.super() &&
+        ((kc >= 'A' && kc <= 'Z') || kc == '0')) {
+      if (auto sel = ctx->GetSelectedCandidate()) {
+        if (!is_readonly_notice_type(rime::Candidate::GetGenuineCandidate(sel)->type())) {
+          ctx->Commit();
+          engine_->CommitText(std::string(1, static_cast<char>(kc)));
+          st.last_key_was_digit = (kc == '0');
+          return rime::kAccepted;
+        }
       }
     }
 
@@ -796,6 +895,31 @@ class OtohaTranslator : public rime::Translator {
         st.reset_cycle();
       }
 
+      const std::string display_preedit =
+          (res.contains("display_preedit") && res["display_preedit"].is_string() &&
+           !res["display_preedit"].get_ref<const std::string&>().empty())
+              ? res["display_preedit"].get<std::string>()
+              : input;
+
+      if (res.contains("prev_syllable_cut") && res["prev_syllable_cut"].is_number_unsigned()) {
+        st.last_prev_syllable_cut = res["prev_syllable_cut"].get<size_t>();
+        st.has_prev_syllable_cut = true;
+        st.last_cut_seg_start = segment.start;
+        st.last_cut_raw = full_raw;
+      } else {
+        st.last_prev_syllable_cut = 0;
+        st.has_prev_syllable_cut = false;
+        st.last_cut_seg_start = 0;
+        otoha::zeroize_string(st.last_cut_raw);
+      }
+
+      // 悬浮窗编码行统一使用 display_preedit（全拼切分原串、双拼展示全拼展开），清空分段 prompt。
+      for (auto& seg_mut : ctx->composition()) {
+        if (seg_mut.start == segment.start && seg_mut.end == segment.end) {
+          seg_mut.prompt.clear();
+        }
+      }
+
       std::vector<rime::an<rime::Candidate>> cands;
       if (res.contains("candidates") && res["candidates"].is_array()) {
         const auto& arr = res["candidates"];
@@ -806,13 +930,12 @@ class OtohaTranslator : public rime::Translator {
           std::string text = item.value("text", "");
           if (text.empty()) continue;
           std::string comment = item.value("comment", "");
-          std::string preedit = item.value("preedit", input);
           std::string source = item.value("source", "otoha_lex");
           const size_t c_start = item.value("start", segment.start);
           const size_t c_end = item.value("end", segment.end);
           const size_t ul_bytes = item.value("underline_bytes", size_t(0));
           auto cand = rime::New<rime::SimpleCandidate>(source, c_start, c_end, text, comment);
-          cand->set_preedit(preedit);
+          cand->set_preedit(display_preedit);
           cand->set_quality(quality);
           quality -= 1.0;
           cands.push_back(std::move(cand));
@@ -850,7 +973,7 @@ class OtohaTranslator : public rime::Translator {
 };
 
 size_t lookup_underline_bytes(const ContextState& st, const rime::an<rime::Candidate>& cand) {
-  if (!cand) return 0;
+  if (!cand || !g_rt.cfg.candidate_underline) return 0;
   const auto genuine = rime::Candidate::GetGenuineCandidate(cand);
   if (!genuine || !is_otoha_neural_source(genuine->type())) return 0;
   const std::string& text = cand->text();
@@ -862,6 +985,33 @@ size_t lookup_underline_bytes(const ContextState& st, const rime::an<rime::Candi
     }
   }
   return text.size();
+}
+
+/// 将 UTF-8 字符串前 `byte_len` 字节转换为 UTF-16 码元个数（供 Windows DirectWrite SetUnderline 精准定位）。
+size_t utf8_prefix_to_utf16_len(const std::string& s, size_t byte_len) {
+  const size_t limit = std::min(byte_len, s.size());
+  size_t i = 0;
+  size_t u16 = 0;
+  while (i < limit) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      i += 1;
+      u16 += 1;
+    } else if ((c & 0xE0) == 0xC0) {
+      i += 2;
+      u16 += 1;
+    } else if ((c & 0xF0) == 0xE0) {
+      i += 3;
+      u16 += 1;
+    } else if ((c & 0xF8) == 0xF0) {
+      i += 4;
+      u16 += 2;
+    } else {
+      i += 1;
+      u16 += 1;
+    }
+  }
+  return u16;
 }
 
 }  // namespace
@@ -896,7 +1046,60 @@ static void rime_otoha_finalize() {
 
 RIME_REGISTER_MODULE(otoha)
 
-extern "C" const char* otoha_rime_call(uintptr_t id, const char* message) noexcept {
+/// 轻量 C ABI 导出：供 Windows Weasel 直接查询当前候选页每项的神经下划线 UTF-16 长度（零 JSON 解析）。
+OTOHA_RIME_EXPORT size_t otoha_rime_page_underlines_utf16(uintptr_t id, size_t offset, size_t count,
+                                                          size_t* out_utf16_lens) noexcept {
+  if (!out_utf16_lens || count == 0) return 0;
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    const size_t n = std::min<size_t>(count, 64);
+    for (size_t i = 0; i < n; ++i) out_utf16_lens[i] = 0;
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session) return 0;
+    auto* sc = session->schema();
+    if (!is_otoha_schema(sc)) return 0;
+    bool underline_enabled = true;
+    if (sc && sc->config()) {
+      sc->config()->GetBool("otoha/underline_candidates", &underline_enabled);
+    }
+    if (!underline_enabled || !g_rt.cfg.candidate_underline) return n;
+    auto* ctx = session->context();
+    if (!ctx || ctx->composition().empty()) return n;
+    auto menu = ctx->composition().back().menu;
+    if (!menu) return n;
+    auto& st = get_context_state(ctx, nullptr);
+    for (size_t i = 0; i < n; ++i) {
+      if (auto c = menu->GetCandidateAt(offset + i)) {
+        const size_t ul_bytes = lookup_underline_bytes(st, c);
+        if (ul_bytes > 0) {
+          out_utf16_lens[i] = utf8_prefix_to_utf16_len(c->text(), ul_bytes);
+        }
+      }
+    }
+    return n;
+  } catch (...) {
+    return 0;
+  }
+}
+
+/// 轻量 C ABI 导出：窗口失焦时清理会话缓存与数字后标点状态，保持与 Linux 端一致的零残留行为。
+OTOHA_RIME_EXPORT void otoha_rime_focus_out(uintptr_t id) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session) return;
+    auto* ctx = session->context();
+    if (!ctx) return;
+    auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
+    if (it != g_rt.contexts.end()) {
+      g_rt.notify_session_clear(it->second.wire_id);
+      it->second.clear_all();
+    }
+  } catch (...) {
+  }
+}
+
+OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message) noexcept {
   static thread_local std::string reply;
   try {
     std::lock_guard<std::recursive_mutex> lk(g_rt.mu);

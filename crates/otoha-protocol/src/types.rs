@@ -174,6 +174,9 @@ pub struct RuntimeConfig {
     /// 允许一键顶屏的 ASCII 标点集合
     #[serde(default = "default_punct_auto_commit_keys")]
     pub punct_auto_commit_keys: Vec<String>,
+    /// 数字 0–9 后紧跟 `.` 或 `:` 时是否自动输出半角标点（如 `3.14`、`12:30`，默认开启）
+    #[serde(default = "default_true")]
+    pub smart_number_punct: bool,
     /// 是否保留 `,`/`.` 作为候选翻页键（关闭时由 `-`/`=` 翻页，释放 `,`/`.` 顶屏）
     #[serde(default)]
     pub comma_period_paging: bool,
@@ -186,6 +189,12 @@ pub struct RuntimeConfig {
     /// 候选栏每页显示的候选词个数（范围 `3..=9`，默认 `7`）
     #[serde(default = "default_candidate_page_size")]
     pub candidate_page_size: usize,
+    /// 是否在宿主文本框内显示行内预编辑（关闭时固定在悬浮候选窗内展示，候选框不随打字移动）
+    #[serde(default)]
+    pub inline_preedit: bool,
+    /// 是否为神经预测候选词绘制底线下划线标识（默认开启）
+    #[serde(default = "default_true")]
+    pub candidate_underline: bool,
     #[serde(default)]
     pub tools_enabled: ToolsConfig,
     #[serde(default = "default_true")]
@@ -218,10 +227,13 @@ impl Default for RuntimeConfig {
             traditional_chinese: false,
             punct_auto_commit: true,
             punct_auto_commit_keys: default_punct_auto_commit_keys(),
+            smart_number_punct: true,
             comma_period_paging: false,
             select_char_brackets: true,
             candidate_nav_mode: default_candidate_nav_mode(),
             candidate_page_size: default_candidate_page_size(),
+            inline_preedit: false,
+            candidate_underline: true,
             tools_enabled: ToolsConfig::default(),
             stats_enabled: true,
             excluded_apps: Vec::new(),
@@ -321,10 +333,13 @@ pub struct ConfigPatch {
     pub traditional_chinese: Option<bool>,
     pub punct_auto_commit: Option<bool>,
     pub punct_auto_commit_keys: Option<Vec<String>>,
+    pub smart_number_punct: Option<bool>,
     pub comma_period_paging: Option<bool>,
     pub select_char_brackets: Option<bool>,
     pub candidate_nav_mode: Option<String>,
     pub candidate_page_size: Option<usize>,
+    pub inline_preedit: Option<bool>,
+    pub candidate_underline: Option<bool>,
     pub tools_enabled: Option<ToolsConfig>,
     pub stats_enabled: Option<bool>,
     pub excluded_apps: Option<Vec<String>>,

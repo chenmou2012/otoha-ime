@@ -1,5 +1,7 @@
 # Otoha 音羽输入法（over Rime + Weasel）默认候选面板外观配置
 # 许可证：GPL-3.0-or-later
+# 与 Linux Fcitx5 原生 otoha-light / otoha-dark 逐色对齐：
+# 默认关闭行内预编辑以固定悬浮候选框位置，极光青蓝三层视觉主次、弱化无点序号、柔和 4px 阴影与浅青首选胶囊。
 
 config_version: "0.3.0"
 
@@ -7,60 +9,74 @@ style:
   color_scheme: otoha_light
   color_scheme_dark: otoha_dark
   font_face: "Microsoft YaHei UI"
-  label_font_face: "Consolas"
+  label_font_face: "Microsoft YaHei UI"
   comment_font_face: "Microsoft YaHei UI"
   font_point: 13
   label_font_point: 11
-  comment_font_point: 11
-  inline_preedit: true
+  comment_font_point: 10
+  label_format: "%s"
+  inline_preedit: false
   horizontal: true
   fullscreen: false
   display_tray_icon: true
   layout:
-    min_width: 140
+    min_width: 180
     min_height: 0
     border_width: 1
-    margin_x: 10
-    margin_y: 8
+    margin_x: 12
+    margin_y: 9
     spacing: 8
     candidate_spacing: 14
-    hilite_spacing: 6
-    hilite_padding: 5
-    round_corner: 4
-    corner_radius: 6
+    hilite_spacing: 5
+    hilite_padding_x: 7
+    hilite_padding_y: 4
+    round_corner: 6
+    corner_radius: 9
+    shadow_radius: 4
+    shadow_offset_x: 0
+    shadow_offset_y: 2
 
 preset_color_schemes:
+  # 注意：Weasel 配色默认采用 0xBBGGRR（含透明度为 0xAABBGGRR）小端格式，以下与 Linux otoha-light / otoha-dark 严格同色
   otoha_light:
-    name: "Otoha 晴空（浅色）"
+    name: "Otoha 极光浅色"
     author: "Otoha Project"
-    back_color: 0xFFFFFF
-    border_color: 0xE2DDD6
-    text_color: 0x262626
-    hilited_text_color: 0x1A1A1A
-    hilited_back_color: 0xF3F0EB
-    hilited_candidate_text_color: 0xFFFFFF
-    hilited_candidate_back_color: 0xB85500
-    hilited_candidate_label_color: 0xF0E6DC
-    hilited_comment_text_color: 0xF0E6DC
-    candidate_text_color: 0x262626
-    label_color: 0x7A7A7A
-    comment_text_color: 0x7A7A7A
+    back_color: 0xFFFFFF                # #FFFFFF
+    border_color: 0xE6E2DC              # #DCE2E6
+    shadow_color: 0x1C2A170F            # rgba(15, 23, 42, 0.11)
+    text_color: 0x37291F                # #1F2937
+    hilited_text_color: 0x2A170F        # #0F172A
+    hilited_back_color: 0xFFFFFF        # #FFFFFF（编码行无重色底框）
+    hilited_candidate_text_color: 0x88940D    # #0D9488
+    hilited_candidate_back_color: 0xF8FAEC    # #ECFAF8
+    hilited_candidate_border_color: 0xF1FBCC  # #CCFBF1
+    hilited_label_color: 0x88940D             # #0D9488
+    hilited_comment_text_color: 0x989E5E      # #5E9E98
+    candidate_text_color: 0x37291F            # #1F2937
+    label_color: 0xAFA39C                     # #9CA3AF
+    comment_text_color: 0xA0958C              # #8C95A0
+    prevpage_color: 0xB8A394                  # #94A3B8
+    nextpage_color: 0xB8A394                  # #94A3B8
 
   otoha_dark:
-    name: "Otoha 墨韵（深色）"
+    name: "Otoha 极光深色"
     author: "Otoha Project"
-    back_color: 0x1E1E1E
-    border_color: 0x3A3A3A
-    text_color: 0xE5E5E5
-    hilited_text_color: 0xFFFFFF
-    hilited_back_color: 0x2B2B2B
-    hilited_candidate_text_color: 0xFFFFFF
-    hilited_candidate_back_color: 0xD46B08
-    hilited_candidate_label_color: 0xFCE8D5
-    hilited_comment_text_color: 0xFCE8D5
-    candidate_text_color: 0xE0E0E0
-    label_color: 0x9A9A9A
-    comment_text_color: 0x9A9A9A
+    back_color: 0x1D160E                # #0E161D
+    border_color: 0x403321              # #213340
+    shadow_color: 0x60000000            # rgba(0, 0, 0, 0.38)
+    text_color: 0xF0EBE5                # #E5EBF0
+    hilited_text_color: 0xFFFFFF        # #FFFFFF
+    hilited_back_color: 0x1D160E        # #0E161D（编码行无重色底框）
+    hilited_candidate_text_color: 0xBFD42D    # #2DD4BF
+    hilited_candidate_back_color: 0x3B3011    # #11303B
+    hilited_candidate_border_color: 0x5A4E1A  # #1A4E5A
+    hilited_label_color: 0xBFD42D             # #2DD4BF
+    hilited_comment_text_color: 0xB0B867      # #67B8B0
+    candidate_text_color: 0xF0EBE5            # #E5EBF0
+    label_color: 0x8C7B6B                     # #6B7B8C
+    comment_text_color: 0x978A7C              # #7C8A97
+    prevpage_color: 0x8B7464                  # #64748B
+    nextpage_color: 0x8B7464                  # #64748B
 
 app_options:
   cmd.exe:

@@ -88,6 +88,10 @@ class MockRuntimeServer {
   }
 
   void setStandby(bool standby) { standby_.store(standby); }
+  void setSmartNumberPunct(bool enabled) {
+    smart_number_punct_.store(enabled);
+    config_version_.fetch_add(1);
+  }
 
  private:
   void serveLoop() {
@@ -120,25 +124,30 @@ class MockRuntimeServer {
           continue;
         }
         const std::string type = req.value("type", "");
+        auto make_config = [&]() -> J {
+          return J{{"enabled", true},
+                   {"input_scheme", "full_pinyin"},
+                   {"scheme_uses_semicolon", false},
+                   {"sentence_cycle_key", "tab"},
+                   {"sentence_cycle_hint_delay_ms", 400},
+                   {"punct_auto_commit", true},
+                   {"punct_auto_commit_keys", {",", ".", ";", ":", "!", "?", "\\", "^"}},
+                   {"smart_number_punct", smart_number_punct_.load()},
+                   {"comma_period_paging", false},
+                   {"select_char_brackets", true},
+                   {"candidate_nav_mode", "horizontal"},
+                   {"candidate_page_size", 5},
+                   {"inline_preedit", false},
+                   {"candidate_underline", true},
+                   {"tools_enabled", {{"calculator", true}, {"unicode", true}}},
+                   {"stats_enabled", true},
+                   {"excluded_apps", J::array()}};
+        };
         if (type == "get_config") {
           J rep = {
               {"type", "config"},
-              {"config_version", 1},
-              {"config",
-               {{"enabled", true},
-                {"input_scheme", "full_pinyin"},
-                {"scheme_uses_semicolon", false},
-                {"sentence_cycle_key", "tab"},
-                {"sentence_cycle_hint_delay_ms", 400},
-                {"punct_auto_commit", true},
-                {"punct_auto_commit_keys", {",", ".", ";", ":", "!", "?", "\\", "^"}},
-                {"comma_period_paging", false},
-                {"select_char_brackets", true},
-                {"candidate_nav_mode", "horizontal"},
-                {"candidate_page_size", 5},
-                {"tools_enabled", {{"calculator", true}, {"unicode", true}}},
-                {"stats_enabled", true},
-                {"excluded_apps", J::array()}}},
+              {"config_version", config_version_.load()},
+              {"config", make_config()},
           };
           sendLine(fd, rep.dump());
         } else if (type == "compose") {
@@ -146,6 +155,8 @@ class MockRuntimeServer {
           const size_t cycle = req.value("cycle_index", size_t(0));
           const uint64_t sid = req.value("session", uint64_t(0));
           const uint64_t rid = req.value("request", uint64_t(0));
+          const uint64_t cur_ver = config_version_.load();
+          const uint64_t cli_ver = req.value("client_config_version", uint64_t(0));
           if (standby_.load()) {
             J rep = {{"version", 1},
                      {"session", sid},
@@ -157,7 +168,7 @@ class MockRuntimeServer {
                      {"is_partial", false},
                      {"elapsed_ms", 0.5},
                      {"error", "no_model"},
-                     {"config_version", 1}};
+                     {"config_version", cur_ver}};
             sendLine(fd, rep.dump());
           } else {
             const std::string first_text = (cycle == 0) ? "我是中国人" : "我市中规人";
@@ -178,17 +189,34 @@ class MockRuntimeServer {
                  {"source", "otoha_word"},
                  {"underline_bytes", std::string("我是").size()}},
             });
+            std::string disp_pre = raw;
+            size_t prev_cut = raw.empty() ? 0 : (raw.size() - 1);
+            if (raw == "wshizgr") {
+              disp_pre = "w'shi'z'g'r";
+              prev_cut = 6;
+            } else if (raw == "jbtm") {
+              disp_pre = "jin'tian";
+              prev_cut = 2;
+            } else if (raw == "jb") {
+              disp_pre = "jin";
+              prev_cut = 0;
+            }
             J rep = {{"version", 1},
                      {"session", sid},
                      {"request", rid},
                      {"candidates", cands},
+                     {"display_preedit", disp_pre},
+                     {"prev_syllable_cut", prev_cut},
                      {"sentence_count", 2},
                      {"hint_eligible", false},
                      {"hint_delay_ms", 400},
                      {"is_partial", false},
                      {"elapsed_ms", 1.0},
                      {"error", nullptr},
-                     {"config_version", 1}};
+                     {"config_version", cur_ver}};
+            if (cli_ver != cur_ver) {
+              rep["config"] = make_config();
+            }
             sendLine(fd, rep.dump());
           }
         }
@@ -211,6 +239,8 @@ class MockRuntimeServer {
   std::atomic<int> active_client_fd_{-1};
   std::atomic<bool> running_{false};
   std::atomic<bool> standby_{false};
+  std::atomic<bool> smart_number_punct_{true};
+  std::atomic<uint64_t> config_version_{1};
   std::thread thread_;
 };
 
@@ -284,13 +314,18 @@ int main() {
     ic->focusIn();
     OTOHA_CHECK(instance.inputMethod(ic) == "otoha");
 
-    // 1. 正常键入 wshizgr → 校验神经下划线、页大小=5 与 Tab 整句轮换
+    // 1. 即使应用声明支持 Preedit，默认关闭行内预编辑以固定候选框位置；全拼显示 `'` 分隔原串不补全，保留神经下划线
+    ic->setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
     for (char ch : std::string("wshizgr")) {
       testfrontend->call<fcitx::ITestFrontend::keyEvent>(
           uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
     }
+    OTOHA_CHECK(ic->inputPanel().clientPreedit().empty());
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "w'shi'z'g'r");
+    OTOHA_CHECK(ic->inputPanel().auxUp().empty());
     auto clist = ic->inputPanel().candidateList();
     OTOHA_CHECK(clist && !clist->empty());
+    OTOHA_CHECK(clist->label(0).toString() == "1 ");
     OTOHA_CHECK(clist->candidate(0).text().toString() == "我是中国人");
     OTOHA_CHECK(clist->candidate(0).text().formatAt(0).test(fcitx::TextFormatFlag::Underline));
 
@@ -303,6 +338,68 @@ int main() {
     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我市中规人");
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
     OTOHA_CHECK(ic->inputPanel().empty());
+
+    // 1.5 双拼预编辑 + Ctrl+BackSpace 按音节退格校验
+    for (char ch : std::string("jbtm")) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
+    }
+    OTOHA_CHECK(ic->inputPanel().clientPreedit().empty());
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin'tian");
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 8);
+    OTOHA_CHECK(ic->inputPanel().auxUp().empty());
+    // 第一次 Ctrl+BackSpace 删掉整个 `tm`（保留 `jb` -> `jin`），第二次删掉 `jb` 清空面板
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_BackSpace, fcitx::KeyState::Ctrl), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_BackSpace, fcitx::KeyState::Ctrl), false);
+    OTOHA_CHECK(ic->inputPanel().empty());
+    ic->setCapabilityFlags(fcitx::CapabilityFlags{});
+
+    // 1.6 数字后智能半角标点（默认开启：`3` + `.` -> `.`，`2` + Shift + `:` -> `:`；非数字后 `.` -> `。`）
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_3), false));
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>(".");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_2), false));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>(":");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_colon, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("。");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
+
+    // 1.7 组句中途输入英文符号 `@` / 大写字母 `A` / 数字 `0` 不再被吞掉，直接顶屏上字
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人@");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_at, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人A");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_A, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人0");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_0), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>(".");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
+
+    // 1.8 关闭 `smart_number_punct` 开关后，数字后 `.` 恢复输出中文句号 `。`
+    server.setSmartNumberPunct(false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_3), false));
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("。");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
+    server.setSmartNumberPunct(true);
 
     // 2. `[` 以词定字：键入 wo，按 `[` 上屏首字「我」
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);

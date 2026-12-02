@@ -68,6 +68,7 @@ class OtohaState : public fcitx::InputContextProperty {
   fcitx::KeySym shift_sym_ = FcitxKey_None;
   bool quote_double_open_ = false;
   bool quote_single_open_ = false;
+  bool last_key_was_digit_ = false;
 
   bool privacy_synced_ = false;
   bool last_sensitive_ = false;
@@ -76,6 +77,9 @@ class OtohaState : public fcitx::InputContextProperty {
   std::string raw_;
   size_t seg_start_ = 0;
   std::string confirmed_;
+  std::string display_preedit_;
+  size_t prev_syllable_cut_ = 0;
+  bool has_prev_syllable_cut_ = false;
   std::vector<ConfirmedPiece> confirmed_pieces_;
   std::vector<ComposedItem> candidates_;
   bool readonly_notice_ = false;

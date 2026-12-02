@@ -1,8 +1,37 @@
 diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
-index 3f4e59d..ec5941a 100644
+index 3f4e59d..55c940e 100644
 --- a/RimeWithWeasel/RimeWithWeasel.cpp
 +++ b/RimeWithWeasel/RimeWithWeasel.cpp
-@@ -46,7 +46,7 @@ static void CleanOldLogs() {
+@@ -41,12 +41,36 @@ int expand_ibus_modifier(int m) {
+   return (m & 0xff) | ((m & 0xff00) << 16);
+ }
+ 
++// 动态解析内嵌在 rime.dll 中的 Otoha C ABI 导出（神经下划线 UTF-16 长度与失焦清理）
++using OtohaPageUnderlinesFn = size_t (*)(uintptr_t, size_t, size_t, size_t*);
++using OtohaFocusOutFn = void (*)(uintptr_t);
++
++static OtohaPageUnderlinesFn GetOtohaUnderlinesFn() {
++  static OtohaPageUnderlinesFn fn = []() -> OtohaPageUnderlinesFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaPageUnderlinesFn>(
++                     ::GetProcAddress(mod, "otoha_rime_page_underlines_utf16"))
++               : nullptr;
++  }();
++  return fn;
++}
++
++static OtohaFocusOutFn GetOtohaFocusOutFn() {
++  static OtohaFocusOutFn fn = []() -> OtohaFocusOutFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaFocusOutFn>(
++                     ::GetProcAddress(mod, "otoha_rime_focus_out"))
++               : nullptr;
++  }();
++  return fn;
++}
++
+ static void CleanOldLogs() {
+   char ymd[12] = {0};
    time_t now = time(NULL);
    strftime(ymd, sizeof(ymd), ".%Y%m%d", localtime(&now));
    std::string today(ymd);
@@ -11,7 +40,7 @@ index 3f4e59d..ec5941a 100644
    std::string dir = WeaselLogPath().string();
    if (!fs::exists(fs::path(dir)))
      return;
-@@ -137,7 +137,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -137,7 +161,7 @@ void RimeWithWeaselHandler::_Setup() {
    weasel_traits.distribution_name = distribution_name.c_str();
    weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
    weasel_traits.distribution_version = WEASEL_VERSION;
@@ -20,7 +49,54 @@ index 3f4e59d..ec5941a 100644
    std::string log_dir = WeaselLogPath().u8string();
    weasel_traits.log_dir = log_dir.c_str();
    rime_api->setup(&weasel_traits);
-@@ -555,7 +555,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -396,6 +420,13 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+ 
+ void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
+   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
++  if (ipc_id) {
++    if (auto fn = GetOtohaFocusOutFn()) {
++      auto it = m_session_status_map.find(ipc_id);
++      if (it != m_session_status_map.end() && it->second.session_id)
++        fn(static_cast<uintptr_t>(it->second.session_id));
++    }
++  }
+   if (m_ui)
+     m_ui->Hide();
+   m_active_session = 0;
+@@ -496,7 +527,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
+ }
+ 
+ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
+-                                              RimeContext& ctx) {
++                                              RimeContext& ctx,
++                                              RimeSessionId session_id) {
+   cinfo.candies.resize(ctx.menu.num_candidates);
+   cinfo.comments.resize(ctx.menu.num_candidates);
+   cinfo.labels.resize(ctx.menu.num_candidates);
+@@ -515,6 +547,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
+       cinfo.labels[i].str = std::to_wstring((i + 1) % 10);
+     }
+   }
++  if (session_id && ctx.menu.num_candidates > 0) {
++    if (auto fn = GetOtohaUnderlinesFn()) {
++      const size_t n = static_cast<size_t>(ctx.menu.num_candidates);
++      const size_t offset = static_cast<size_t>(ctx.menu.page_no) *
++                            static_cast<size_t>(ctx.menu.page_size);
++      std::vector<size_t> ul_lens(n, 0);
++      if (fn(static_cast<uintptr_t>(session_id), offset, n, ul_lens.data()) > 0) {
++        for (size_t i = 0; i < n; ++i) {
++          if (ul_lens[i] > 0) {
++            cinfo.candies[i].attributes.emplace_back(
++                0, static_cast<int>(ul_lens[i]), weasel::HIGHLIGHTED);
++          }
++        }
++      }
++    }
++  }
+   cinfo.highlighted = ctx.menu.highlighted_candidate_index;
+   cinfo.currentPage = ctx.menu.page_no;
+   cinfo.is_last_page = ctx.menu.is_last_page;
+@@ -555,7 +603,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
  }
  
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -29,7 +105,7 @@ index 3f4e59d..ec5941a 100644
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -738,14 +738,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -738,14 +786,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -47,6 +123,33 @@ index 3f4e59d..ec5941a 100644
      }
    } else if (m_message_type == "schema") {
      tips = /*L"【" + */ status.schema_name /* + L"】"*/;
+@@ -866,7 +914,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+           break;
+         case UIStyle::PREVIEW_ALL:
+           CandidateInfo cinfo;
+-          _GetCandidateInfo(cinfo, ctx);
++          _GetCandidateInfo(cinfo, ctx, session_id);
+           std::string topush = std::string("ctx.preedit=") +
+                                escape_string<char>(ctx.composition.preedit) +
+                                "  [";
+@@ -910,7 +958,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+       CandidateInfo cinfo;
+       std::wstringstream ss;
+       boost::archive::text_woarchive oa(ss);
+-      _GetCandidateInfo(cinfo, ctx);
++      _GetCandidateInfo(cinfo, ctx, session_id);
+ 
+       oa << cinfo;
+ 
+@@ -1471,7 +1519,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
+     }
+     if (ctx.menu.num_candidates) {
+       CandidateInfo& cinfo(weasel_context.cinfo);
+-      _GetCandidateInfo(cinfo, ctx);
++      _GetCandidateInfo(cinfo, ctx, session_id);
+     }
+     rime_api->free_context(&ctx);
+   }
 diff --git a/RimeWithWeasel/WeaselUtility.cpp b/RimeWithWeasel/WeaselUtility.cpp
 index 9a07343..0e130bc 100644
 --- a/RimeWithWeasel/WeaselUtility.cpp
@@ -820,6 +923,78 @@ index e13d9be..987b8c8 100644
 +    os.cp(path.join(target:targetdir(), "otoha_weasel*.dll"), "$(projectdir)/output")
 +    os.cp(path.join(target:targetdir(), "otoha_weasel*.pdb"), "$(projectdir)/output")
    end)
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+index 18964a0..9d5ba27 100644
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -884,8 +884,14 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
+         rect = m_layout->GetCandidateTextRect((int)i);
+         if (m_istorepos)
+           rect.OffsetRect(0, m_offsetys[i]);
++        UINT32 ul_len = 0;
++        if (!candidates.at(i).attributes.empty()) {
++          const auto& attr = candidates.at(i).attributes.front();
++          if (attr.range.end > attr.range.start)
++            ul_len = static_cast<UINT32>(attr.range.end - attr.range.start);
++        }
+         _TextOut(rect, text.c_str(), text.length(), candidate_text_color,
+-                 txtFormat.Get());
++                 txtFormat.Get(), ul_len);
+       }
+       // Draw comment
+       std::wstring comment = comments.at(i).str;
+@@ -1226,7 +1232,8 @@ void WeaselPanel::_TextOut(const CRect& rc,
+                            const std::wstring& psz,
+                            const size_t& cch,
+                            const int& inColor,
+-                           IDWriteTextFormat1* const pTextFormat) {
++                           IDWriteTextFormat1* const pTextFormat,
++                           UINT32 underlineLen) {
+   if (pTextFormat == NULL)
+     return;
+   float r = (float)(GetRValue(inColor)) / 255.0f;
+@@ -1241,6 +1248,12 @@ void WeaselPanel::_TextOut(const CRect& rc,
+ 
+   HR(pDWR->CreateTextLayout(psz.c_str(), (int)cch, pTextFormat,
+                             (float)rc.Width(), (float)rc.Height()));
++  if (underlineLen > 0 && pDWR->pTextLayout != NULL) {
++    const UINT32 clamped =
++        underlineLen < static_cast<UINT32>(cch) ? underlineLen : static_cast<UINT32>(cch);
++    DWRITE_TEXT_RANGE ulRange = {0, clamped};
++    pDWR->pTextLayout->SetUnderline(TRUE, ulRange);
++  }
+   if (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT) {
+     DWRITE_FLOW_DIRECTION flow = m_style.vertical_text_left_to_right
+                                      ? DWRITE_FLOW_DIRECTION_LEFT_TO_RIGHT
+diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
+index 478e798..064ee42 100644
+--- a/WeaselUI/WeaselPanel.h
++++ b/WeaselUI/WeaselPanel.h
+@@ -99,7 +99,8 @@ class WeaselPanel
+                 const std::wstring& psz,
+                 const size_t& cch,
+                 const int& inColor,
+-                IDWriteTextFormat1* const pTextFormat = NULL);
++                IDWriteTextFormat1* const pTextFormat = NULL,
++                UINT32 underlineLen = 0);
+ 
+   void _LayerUpdate(const CRect& rc, CDCHandle dc);
+ 
+diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
+index 6fb0a4c..70fb155 100644
+--- a/include/RimeWithWeasel.h
++++ b/include/RimeWithWeasel.h
+@@ -75,7 +75,9 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
+   bool _ShowMessage(weasel::Context& ctx, weasel::Status& status);
+   bool _Respond(WeaselSessionId ipc_id, EatLine eat);
+   void _ReadClientInfo(WeaselSessionId ipc_id, LPWSTR buffer);
+-  void _GetCandidateInfo(weasel::CandidateInfo& cinfo, RimeContext& ctx);
++  void _GetCandidateInfo(weasel::CandidateInfo& cinfo,
++                         RimeContext& ctx,
++                         RimeSessionId session_id = 0);
+   void _GetStatus(weasel::Status& stat,
+                   WeaselSessionId ipc_id,
+                   weasel::Context& ctx);
 diff --git a/include/WeaselConstants.h b/include/WeaselConstants.h
 index 09625e4..ca2c11d 100644
 --- a/include/WeaselConstants.h

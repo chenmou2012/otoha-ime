@@ -126,6 +126,7 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
       if (k.is_string()) cfg.punct_auto_commit_keys.insert(k.get<std::string>());
     }
   }
+  cfg.smart_number_punct = c.value("smart_number_punct", cfg.smart_number_punct);
   cfg.comma_period_paging = c.value("comma_period_paging", cfg.comma_period_paging);
   cfg.select_char_brackets = c.value("select_char_brackets", cfg.select_char_brackets);
   if (c.contains("candidate_nav_mode") && c["candidate_nav_mode"].is_string()) {
@@ -134,6 +135,8 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
   if (c.contains("candidate_page_size") && c["candidate_page_size"].is_number()) {
     cfg.candidate_page_size = std::clamp(c["candidate_page_size"].get<int>(), 3, 9);
   }
+  cfg.inline_preedit = c.value("inline_preedit", cfg.inline_preedit);
+  cfg.candidate_underline = c.value("candidate_underline", cfg.candidate_underline);
   if (c.contains("tools_enabled") && c["tools_enabled"].is_object()) {
     const auto& t = c["tools_enabled"];
     cfg.tools_calculator = t.value("calculator", cfg.tools_calculator);

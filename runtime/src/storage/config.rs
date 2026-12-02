@@ -117,6 +117,9 @@ impl ConfigStore {
         if let Some(v) = patch.punct_auto_commit_keys {
             next.punct_auto_commit_keys = v;
         }
+        if let Some(v) = patch.smart_number_punct {
+            next.smart_number_punct = v;
+        }
         if let Some(v) = patch.comma_period_paging {
             next.comma_period_paging = v;
         }
@@ -128,6 +131,12 @@ impl ConfigStore {
         }
         if let Some(v) = patch.candidate_page_size {
             next.candidate_page_size = v;
+        }
+        if let Some(v) = patch.inline_preedit {
+            next.inline_preedit = v;
+        }
+        if let Some(v) = patch.candidate_underline {
+            next.candidate_underline = v;
         }
         if let Some(v) = patch.tools_enabled {
             next.tools_enabled = v;

@@ -54,10 +54,13 @@ export interface RuntimeConfig {
   traditional_chinese: boolean;
   punct_auto_commit: boolean;
   punct_auto_commit_keys: string[];
+  smart_number_punct: boolean;
   comma_period_paging: boolean;
   select_char_brackets: boolean;
   candidate_nav_mode: "horizontal" | "vertical";
   candidate_page_size: number;
+  inline_preedit: boolean;
+  candidate_underline: boolean;
   tools_enabled: ToolsConfig;
   stats_enabled: boolean;
   excluded_apps: string[];

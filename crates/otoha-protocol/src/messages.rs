@@ -109,6 +109,12 @@ pub struct ComposeResult {
     pub session: u64,
     pub request: u64,
     pub candidates: Vec<ComposedCandidate>,
+    /// 悬浮窗主预编辑展示串（全拼按音节以 `'` 切分原始输入不补全；双拼按音节以 `'` 切分展示展开全拼）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_preedit: Option<String>,
+    /// 供前端 `Ctrl+BackSpace` 按音节退格使用：删除最后一个完整音节（或未完尾段）后当前段保留的字节数
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_syllable_cut: Option<usize>,
     pub sentence_count: usize,
     pub hint_eligible: bool,
     pub hint_delay_ms: u32,

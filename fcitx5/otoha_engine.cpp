@@ -71,8 +71,9 @@ fcitx::Text buildCandidateText(const std::string& text, size_t ul_bytes) {
 /// 支持神经下划线与鼠标点选的原生候选词条。
 class OtohaCandidateWord final : public fcitx::CandidateWord {
  public:
-  OtohaCandidateWord(OtohaEngine* engine, size_t index, const ComposedItem& item)
-      : fcitx::CandidateWord(buildCandidateText(item.text, item.underline_bytes)),
+  OtohaCandidateWord(OtohaEngine* engine, size_t index, const ComposedItem& item,
+                     bool show_underline)
+      : fcitx::CandidateWord(buildCandidateText(item.text, show_underline ? item.underline_bytes : 0)),
         engine_(engine),
         index_(index) {
     if (!item.comment.empty()) {
@@ -107,6 +108,7 @@ void OtohaState::clearComposition() {
   cancelHintTimer();
   otoha::zeroize_string(raw_);
   otoha::zeroize_string(confirmed_);
+  otoha::zeroize_string(display_preedit_);
   for (auto& p : confirmed_pieces_) otoha::zeroize_string(p.text);
   confirmed_pieces_.clear();
   for (auto& c : candidates_) {
@@ -115,6 +117,8 @@ void OtohaState::clearComposition() {
   }
   candidates_.clear();
   seg_start_ = 0;
+  prev_syllable_cut_ = 0;
+  has_prev_syllable_cut_ = false;
   readonly_notice_ = false;
   sentence_count_ = 0;
   cycle_index_ = 0;
@@ -256,6 +260,7 @@ void OtohaEngine::clearSession(fcitx::InputContext* ic, OtohaState* st, bool sen
   if (st) {
     const bool had_raw = !st->raw_.empty();
     st->clearComposition();
+    st->last_key_was_digit_ = false;
     if (send_clear && had_raw) {
       notifySessionClear(st->wire_id_);
     }
@@ -364,6 +369,9 @@ void OtohaEngine::showNotice(fcitx::InputContext* ic, OtohaState* st, const std:
   st->hint_eligible_ = false;
   st->hint_revealed_ = false;
   st->readonly_notice_ = true;
+  st->display_preedit_ = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
+  st->prev_syllable_cut_ = 0;
+  st->has_prev_syllable_cut_ = false;
 
   ComposedItem item;
   item.text = label;
@@ -415,19 +423,20 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
   }
 
   const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-  const std::string display_tail =
-      (!st->candidates_.empty() && !st->candidates_[0].preedit.empty())
-          ? st->candidates_[0].preedit
-          : tail;
+  const std::string& display_tail = st->display_preedit_.empty() ? tail : st->display_preedit_;
+  const bool use_inline =
+      cfg_.inline_preedit && ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
 
   fcitx::Text preedit;
   if (!st->confirmed_.empty()) {
     preedit.append(st->confirmed_, fcitx::TextFormatFlag::NoFlag);
   }
-  preedit.append(display_tail, fcitx::TextFormatFlag::Underline);
+  // 浮窗内固定展示时去除冗余整段下划线，仅在显式开启行内预编辑时保留下划线以区分正文。
+  preedit.append(display_tail,
+                 use_inline ? fcitx::TextFormatFlag::Underline : fcitx::TextFormatFlag::NoFlag);
   preedit.setCursor(static_cast<int>(preedit.textLength()));
 
-  if (ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) {
+  if (use_inline) {
     panel.setClientPreedit(preedit);
   } else {
     panel.setPreedit(preedit);
@@ -439,7 +448,7 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
   std::vector<std::string> labels;
   labels.reserve(static_cast<size_t>(page_size));
   for (int i = 1; i <= page_size; ++i) {
-    labels.push_back(std::to_string(i) + ".");
+    labels.push_back(std::to_string(i) + " ");
   }
   clist->setLabels(labels);
   clist->setLayoutHint(cfg_.candidate_nav_mode == "vertical"
@@ -452,7 +461,7 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
       clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
                                                      fcitx::Text(st->candidates_[i].comment));
     } else {
-      clist->append<OtohaCandidateWord>(this, i, st->candidates_[i]);
+      clist->append<OtohaCandidateWord>(this, i, st->candidates_[i], cfg_.candidate_underline);
     }
   }
   if (!clist->empty()) {
@@ -549,6 +558,16 @@ void OtohaEngine::composeAndRender(fcitx::InputContext* ic, OtohaState* st,
     }
 
     st->readonly_notice_ = false;
+    st->display_preedit_ = (res.contains("display_preedit") && res["display_preedit"].is_string())
+                               ? res["display_preedit"].get<std::string>()
+                               : tail;
+    if (res.contains("prev_syllable_cut") && res["prev_syllable_cut"].is_number_unsigned()) {
+      st->prev_syllable_cut_ = res["prev_syllable_cut"].get<size_t>();
+      st->has_prev_syllable_cut_ = true;
+    } else {
+      st->prev_syllable_cut_ = 0;
+      st->has_prev_syllable_cut_ = false;
+    }
     st->candidates_.clear();
     if (res.contains("candidates") && res["candidates"].is_array()) {
       const auto& arr = res["candidates"];
@@ -729,6 +748,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
           ic->commitString(raw_commit);
         }
         st->ascii_mode_ = !st->ascii_mode_;
+        st->last_key_was_digit_ = false;
         ic->updateProperty(&factory_);
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
         event.filterAndAccept();
@@ -744,22 +764,43 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     return;
   }
   if (st->ascii_mode_) {
+    st->last_key_was_digit_ = false;
     return;
   }
 
   const bool has_cas = key.states().testAny(
       fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
-  if (has_cas) {
+  const bool ctrl_only_bs =
+      !st->raw_.empty() && sym == FcitxKey_BackSpace && key.states().test(fcitx::KeyState::Ctrl) &&
+      !key.states().testAny(fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super});
+  if (has_cas && !ctrl_only_bs) {
+    st->last_key_was_digit_ = false;
     return;
   }
 
-  // 3. 空输入态：启动编码、计算器或直接映射中文标点
+  // 3. 空输入态：数字后智能半角标点、启动编码、计算器或直接映射中文标点
   if (st->raw_.empty()) {
     (void)ensureSynced(true);
     if (cfg_.excluded_apps.count(ic->program()) > 0) {
+      st->last_key_was_digit_ = false;
       syncPrivacy(*st, false, true);
       return;
     }
+    const bool is_digit = !key.states().test(fcitx::KeyState::Shift) &&
+                          ((sym >= FcitxKey_0 && sym <= FcitxKey_9) ||
+                           (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9));
+    if (is_digit) {
+      st->last_key_was_digit_ = true;
+      return;
+    }
+    if (cfg_.smart_number_punct && st->last_key_was_digit_ &&
+        (sym == FcitxKey_period || sym == FcitxKey_colon)) {
+      st->last_key_was_digit_ = false;
+      ic->commitString(sym == FcitxKey_period ? "." : ":");
+      event.filterAndAccept();
+      return;
+    }
+    st->last_key_was_digit_ = false;
     if (sym == FcitxKey_equal && !key.states().test(fcitx::KeyState::Shift) &&
         cfg_.tools_calculator) {
       st->raw_.push_back('=');
@@ -785,7 +826,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     return;
   }
 
-  // 4. 组句中：Escape 放弃 / BackSpace 退格 / Return 直出英文
+  // 4. 组句中：Escape 放弃 / BackSpace（含 Ctrl+BackSpace 按音节退格） / Return 直出英文
   if (sym == FcitxKey_Escape) {
     reportAbortTelemetry(ic, st);
     clearSession(ic, st, true);
@@ -795,8 +836,18 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
 
   if (sym == FcitxKey_BackSpace) {
     ++st->backspaces_;
-    if (st->seg_start_ < st->raw_.size()) {
-      st->raw_.pop_back();
+    const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
+    if (seg_start < st->raw_.size()) {
+      if (ctrl_only_bs) {
+        const size_t tail_len = st->raw_.size() - seg_start;
+        const size_t next_tail =
+            (st->has_prev_syllable_cut_ && st->prev_syllable_cut_ < tail_len)
+                ? st->prev_syllable_cut_
+                : (tail_len - 1);
+        st->raw_.resize(seg_start + next_tail);
+      } else {
+        st->raw_.pop_back();
+      }
       if (st->seg_start_ == st->raw_.size() && !st->confirmed_pieces_.empty()) {
         const auto last = st->confirmed_pieces_.back();
         st->confirmed_pieces_.pop_back();
@@ -979,7 +1030,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
 
-    // 标点一键顶屏控制
+    // 标点一键顶屏与未映射半角符号/大写字母自动顶屏（避免组句中途误吞按键）
     if (sym >= 0x20 && sym < 0x7f) {
       const char ch = static_cast<char>(sym);
       const std::string punct = mapPunctuation(st, ch);
@@ -1000,6 +1051,10 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
         event.filterAndAccept();
         return;
       }
+      selectCandidateByIndex(ic, static_cast<size_t>(cur_global), std::string(1, ch), false);
+      st->last_key_was_digit_ = (ch >= '0' && ch <= '9');
+      event.filterAndAccept();
+      return;
     }
   }
 

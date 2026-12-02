@@ -129,6 +129,11 @@ package_fcitx5-otoha() {
 
   cd "${srcdir}/${_repo}-${pkgver}"
   DESTDIR="${pkgdir}" cmake --install fcitx5/build
+  for theme in otoha-light otoha-dark; do
+    install -dm755 "${pkgdir}/usr/share/fcitx5/themes/${theme}"
+    install -Dm644 "packaging/fcitx5-themes/${theme}"/* \
+      "${pkgdir}/usr/share/fcitx5/themes/${theme}/"
+  done
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }
 

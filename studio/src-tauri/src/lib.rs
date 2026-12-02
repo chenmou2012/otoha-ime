@@ -263,10 +263,25 @@ async fn get_config() -> Result<Value, String> {
 #[tauri::command]
 async fn update_config(app: AppHandle, patch: Value) -> Result<Value, String> {
     let ep = endpoint();
+    #[cfg(windows)]
+    let should_sync_weasel = patch.get("inline_preedit").is_some()
+        || patch.get("candidate_nav_mode").is_some();
     let res = tauri::async_runtime::spawn_blocking(move || ipc::update_config(&ep, patch))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if should_sync_weasel {
+        let cfg_val = res.get("config").cloned();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(cfg) = cfg_val {
+                let inline_preedit = cfg["inline_preedit"].as_bool().unwrap_or(false);
+                let horizontal = cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal")
+                    != "vertical";
+                sync_windows_weasel_style(inline_preedit, horizontal);
+            }
+        });
+    }
     let app_h = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_h)).await;
     Ok(res)
@@ -396,6 +411,105 @@ async fn run_diagnostics() -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+
+#[cfg(any(windows, test))]
+fn upsert_weasel_custom_yaml(existing: &str, inline_preedit: bool, horizontal: bool) -> String {
+    let inline_line = format!("  \"style/inline_preedit\": {inline_preedit}");
+    let horiz_line = format!("  \"style/horizontal\": {horizontal}");
+
+    let is_key = |line: &str, key: &str| -> bool {
+        let t = line.trim_start();
+        t.starts_with(&format!("\"{key}\":"))
+            || t.starts_with(&format!("'{key}':"))
+            || t.starts_with(&format!("{key}:"))
+    };
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut saw_patch = false;
+    let mut updated_inline = false;
+    let mut updated_horiz = false;
+    let mut patch_idx: Option<usize> = None;
+
+    for raw_line in existing.trim_start_matches('\u{feff}').lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if !saw_patch && line.trim() == "patch:" {
+            saw_patch = true;
+            patch_idx = Some(out_lines.len());
+            out_lines.push(line.to_owned());
+            continue;
+        }
+        if saw_patch && is_key(line, "style/inline_preedit") {
+            if !updated_inline {
+                out_lines.push(inline_line.clone());
+                updated_inline = true;
+            }
+            continue;
+        }
+        if saw_patch && is_key(line, "style/horizontal") {
+            if !updated_horiz {
+                out_lines.push(horiz_line.clone());
+                updated_horiz = true;
+            }
+            continue;
+        }
+        out_lines.push(line.to_owned());
+    }
+
+    if let Some(idx) = patch_idx {
+        let mut insert_pos = idx + 1;
+        if !updated_inline {
+            out_lines.insert(insert_pos, inline_line);
+            insert_pos += 1;
+        }
+        if !updated_horiz {
+            out_lines.insert(insert_pos, horiz_line);
+        }
+        let mut joined = out_lines.join("\n");
+        joined.push('\n');
+        joined
+    } else {
+        format!(
+            "# 由 Otoha Studio 自动同步（与偏好设置中的「行内预编辑」「候选栏方向」保持一致）\npatch:\n{inline_line}\n{horiz_line}\n"
+        )
+    }
+}
+
+#[cfg(windows)]
+fn sync_windows_weasel_style(inline_preedit: bool, horizontal: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return;
+    };
+    if appdata.is_empty() {
+        return;
+    }
+    let rime_dir = PathBuf::from(appdata).join("OtohaRime");
+    if fs::create_dir_all(&rime_dir).is_err() {
+        return;
+    }
+    let custom_path = rime_dir.join("weasel.custom.yaml");
+    let existing = fs::read_to_string(&custom_path).unwrap_or_default();
+    let updated = upsert_weasel_custom_yaml(&existing, inline_preedit, horizontal);
+    let tmp = rime_dir.join("weasel.custom.yaml.new");
+    if fs::write(&tmp, updated.as_bytes()).is_ok() {
+        let _ = fs::rename(&tmp, &custom_path);
+    }
+
+    // 静默触发独立版 OtohaWeaselDeployer.exe /deploy，使小狼毫立即热加载新样式
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(app_root) = exe.parent().and_then(|p| p.parent())
+    {
+        let deployer = app_root.join("weasel").join("OtohaWeaselDeployer.exe");
+        if deployer.is_file() {
+            let _ = Command::new(&deployer)
+                .arg("/deploy")
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -669,4 +783,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("启动 Otoha Studio 桌面应用失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upsert_weasel_custom_yaml;
+
+    #[test]
+    fn upserts_weasel_custom_yaml_from_empty_and_preserves_other_keys() {
+        let created = upsert_weasel_custom_yaml("", false, true);
+        assert!(created.contains("patch:\n"));
+        assert!(created.contains("  \"style/inline_preedit\": false\n"));
+        assert!(created.contains("  \"style/horizontal\": true\n"));
+
+        let custom = "patch:\n  style/font_point: 15\n  style/inline_preedit: false\n";
+        let merged = upsert_weasel_custom_yaml(custom, true, false);
+        assert!(merged.contains("  style/font_point: 15\n"));
+        assert!(merged.contains("  \"style/inline_preedit\": true\n"));
+        assert!(merged.contains("  \"style/horizontal\": false\n"));
+        assert_eq!(merged.matches("style/inline_preedit").count(), 1);
+    }
 }

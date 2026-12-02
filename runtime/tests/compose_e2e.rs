@@ -84,6 +84,8 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     }));
     assert_eq!(r1["candidates"][0]["text"], "我爱写代码");
     assert_eq!(r1["candidates"][0]["source"], "otoha");
+    assert_eq!(r1["display_preedit"], "wo'ai'xie'dai'ma");
+    assert_eq!(r1["prev_syllable_cut"], 10);
 
     // 2. 热切小鹤双拼（零重启、零重新部署），并验证逐键（含第 3 键仅声母与误敲尾键）绝不空窗
     let u1 = call(json!({"type": "update_config", "patch": {"input_scheme": "flypy"}}));
@@ -102,6 +104,16 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
         assert!(!arr.is_empty(), "小鹤双拼逐键输入 `{raw}` 不应出现空候选");
         if *raw == "jbt" || *raw == "jbtm" {
             assert_eq!(arr[0]["text"], "今天", "小鹤 `{raw}` 首位应为「今天」");
+        }
+        if *raw == "jbt" {
+            assert_eq!(r["display_preedit"], "jin't");
+            assert_eq!(r["prev_syllable_cut"], 2);
+            assert!(r.get("display_aux").is_none());
+        }
+        if *raw == "jbtm" {
+            assert_eq!(r["display_preedit"], "jin'tian");
+            assert_eq!(r["prev_syllable_cut"], 2);
+            assert!(r.get("display_aux").is_none());
         }
     }
     let r2 = call(json!({
@@ -173,6 +185,9 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
         );
         if raw == "wshizgr" {
             assert_eq!(arr[0]["preedit"], "wo shi zhong guo ren");
+            assert_eq!(r["display_preedit"], "w'shi'z'g'r");
+            assert_eq!(r["prev_syllable_cut"], 6);
+            assert!(r.get("display_aux").is_none());
         }
     }
 
@@ -244,6 +259,7 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
         "cycle_index": 0, "allow_hint": false, "client_config_version": 0
     }));
     assert_eq!(r4["candidates"][0]["text"], "中国");
+    assert_eq!(r4["display_preedit"], "zong'guo");
 
     // 5. 繁体中文实时输出
     let _ = call(json!({"type": "update_config", "patch": {"traditional_chinese": true}}));

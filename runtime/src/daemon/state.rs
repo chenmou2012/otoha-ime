@@ -307,6 +307,8 @@ pub fn reply_superseded(job: &Job, shared: &RuntimeState) {
                     session: req.session,
                     request: req.request,
                     candidates: vec![],
+                    display_preedit: None,
+                    prev_syllable_cut: None,
                     sentence_count: 0,
                     hint_eligible: false,
                     hint_delay_ms: cfg_now.sentence_cycle_hint_delay_ms,

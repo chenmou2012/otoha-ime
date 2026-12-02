@@ -37,10 +37,13 @@ struct LiveConfig {
   bool punct_auto_commit = true;
   std::unordered_set<std::string> punct_auto_commit_keys = {",", ".", ";", ":",
                                                             "!", "?", "\\", "^"};
+  bool smart_number_punct = true;
   bool comma_period_paging = false;
   bool select_char_brackets = true;
   std::string candidate_nav_mode = "horizontal";
   int candidate_page_size = 7;
+  bool inline_preedit = false;
+  bool candidate_underline = true;
   bool tools_calculator = true;
   bool tools_unicode = true;
   bool stats_enabled = true;

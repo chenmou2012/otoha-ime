@@ -127,6 +127,8 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                             session: request.session,
                             request: request.request,
                             candidates: vec![],
+                            display_preedit: None,
+                            prev_syllable_cut: None,
                             sentence_count: 0,
                             hint_eligible: false,
                             hint_delay_ms: cfg.sentence_cycle_hint_delay_ms,

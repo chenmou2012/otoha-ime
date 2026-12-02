@@ -6,9 +6,11 @@
 
 mod cache;
 mod partial;
+mod preedit;
 mod ranker;
 
 pub use cache::{ComposeLruCache, SessionComposeState, fuzzy_config_mask};
+use preedit::format_preedit_display;
 
 use crate::{
     engine::{
@@ -39,6 +41,8 @@ use std::{
 /// 组句执行输出及伴随的神经遥测信息。
 pub struct ComposeOutcome {
     pub candidates: Vec<ComposedCandidate>,
+    pub display_preedit: Option<String>,
+    pub prev_syllable_cut: Option<usize>,
     pub sentence_count: usize,
     pub hint_eligible: bool,
     pub hint_delay_ms: u32,
@@ -80,6 +84,8 @@ pub fn run_compose(
 
     let mut out = ComposeOutcome {
         candidates: Vec::new(),
+        display_preedit: None,
+        prev_syllable_cut: None,
         sentence_count: 0,
         hint_eligible: false,
         hint_delay_ms: cfg.sentence_cycle_hint_delay_ms,
@@ -117,6 +123,7 @@ pub fn run_compose(
                 underline_bytes: 0,
             });
         }
+        out.display_preedit = Some(req.raw.clone());
         out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
         return out;
     }
@@ -150,6 +157,8 @@ pub fn run_compose(
         lex,
     );
 
+    let is_double_pinyin = pinyin.is_double_pinyin(&active_scheme);
+
     // 若连 1 个完整音节都尚未构成且未命中还音（如刚敲单声母 `n`/`zh`/双拼首键、关闭简码后的连续声母或误敲首双键），
     // 提供前缀单字、工具/短语及兜底原串候选，确保候选栏始终稳定呈现
     if parsed.paths.is_empty() {
@@ -164,6 +173,8 @@ pub fn run_compose(
             start,
             &mut out,
         );
+        out.display_preedit = Some(req.raw.clone());
+        out.prev_syllable_cut = Some(0);
         return out;
     }
 
@@ -172,6 +183,13 @@ pub fn run_compose(
 
     // 4. 单音节完整输入：按模型策略默认走常驻词库单字表 + 提权规则 + 短语/工具，不触发神经解码
     if !parsed.partial && parsed.paths[0].len() < 2 && policy.single_syllable_classic_first {
+        let (dp, prev_cut) = format_preedit_display(
+            &req.raw,
+            req.seg_start,
+            is_double_pinyin,
+            &parsed.paths[0],
+            "",
+        );
         compose_single_syllable_classic(
             req,
             cfg,
@@ -185,11 +203,22 @@ pub fn run_compose(
             start,
             &mut out,
         );
+        out.display_preedit = Some(dp);
+        out.prev_syllable_cut = Some(prev_cut);
         return out;
     }
 
     // 5. 未完音节尾段路径：不触发 ONNX 推理，复用会话/LRU 缓存与词库补全
     if parsed.partial {
+        let prefix_len = parsed.partial_end.saturating_sub(req.seg_start).min(req.raw.len());
+        let tail_raw = &req.raw[prefix_len..];
+        let (dp, prev_cut) = format_preedit_display(
+            &req.raw,
+            req.seg_start,
+            is_double_pinyin,
+            &parsed.paths[0],
+            tail_raw,
+        );
         compose_partial_tail(
             req,
             cfg,
@@ -210,6 +239,8 @@ pub fn run_compose(
             start,
             &mut out,
         );
+        out.display_preedit = Some(dp);
+        out.prev_syllable_cut = Some(prev_cut);
         return out;
     }
 
@@ -645,6 +676,44 @@ pub fn run_compose(
             underline_bytes: 0,
         });
     }
+    // 按当前活跃路径格式化编码行主预编辑与双拼全拼对照（整句轮换时跟随活跃整句所在路径）
+    let active_display_path_idx = if !apply_hyps.is_empty() {
+        let mut seen_texts: HashSet<&str> = HashSet::new();
+        let mut unique_paths: Vec<usize> = Vec::new();
+        for h in &apply_hyps {
+            if !h.text.is_empty() && seen_texts.insert(h.text.as_str()) {
+                let pi = if h.path_index < final_paths.len() {
+                    h.path_index
+                } else {
+                    0
+                };
+                unique_paths.push(pi);
+            }
+        }
+        if unique_paths.is_empty() {
+            0
+        } else {
+            unique_paths[req.cycle_index % unique_paths.len()]
+        }
+    } else {
+        0
+    };
+    let tail_slice = if fallback_partial && final_end < target_end {
+        let rel = final_end.saturating_sub(req.seg_start).min(req.raw.len());
+        &req.raw[rel..]
+    } else {
+        ""
+    };
+    let (dp, prev_cut) = format_preedit_display(
+        &req.raw,
+        req.seg_start,
+        is_double_pinyin,
+        &final_paths[active_display_path_idx],
+        tail_slice,
+    );
+    out.display_preedit = Some(dp);
+    out.prev_syllable_cut = Some(prev_cut);
+
     apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
     out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
     out

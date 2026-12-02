@@ -131,13 +131,43 @@ function removeExcludedApp(app: string) {
               <div class="text-xs font-semibold text-text">
                 候选栏方向键导航 <span class="font-normal text-text-muted">candidate_nav_mode</span>
               </div>
-              <div class="text-[11px] text-text-muted">与 Fcitx5 主题的候选项排列方向保持一致</div>
+              <div class="text-[11px] text-text-muted">控制候选栏方向键导航与排列方向（Windows 自动同步至小狼毫，Linux 与 Fcitx5 保持一致）</div>
             </div>
             <SegmentedControl
               :model-value="config.candidate_nav_mode"
               :options="NAV_MODE_OPTIONS"
               :disabled="!online || saving"
               @update:model-value="(v) => emit('patch-config', { candidate_nav_mode: v })"
+            />
+          </div>
+
+          <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+            <div>
+              <div class="text-xs font-semibold text-text">
+                行内预编辑 <span class="font-normal text-text-muted">inline_preedit</span>
+              </div>
+              <div class="text-[11px] text-text-muted">默认关闭：编码固定显示在悬浮候选窗内，打字时候选框位置不移动</div>
+            </div>
+            <ToggleSwitch
+              :model-value="config.inline_preedit"
+              :disabled="!online || saving"
+              label="行内预编辑"
+              @update:model-value="(v) => emit('patch-config', { inline_preedit: v })"
+            />
+          </div>
+
+          <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+            <div>
+              <div class="text-xs font-semibold text-text">
+                神经候选下划线标记 <span class="font-normal text-text-muted">candidate_underline</span>
+              </div>
+              <div class="text-[11px] text-text-muted">为神经网络整句与拆词预测绘制底线下划线，直观区分神经与经典词库来源</div>
+            </div>
+            <ToggleSwitch
+              :model-value="config.candidate_underline"
+              :disabled="!online || saving"
+              label="神经候选下划线标记"
+              @update:model-value="(v) => emit('patch-config', { candidate_underline: v })"
             />
           </div>
 
@@ -177,6 +207,21 @@ function removeExcludedApp(app: string) {
                 {{ chip.key }} {{ chip.zh }}
               </button>
             </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+            <div>
+              <div class="text-xs font-semibold text-text">
+                数字后自动半角标点 <span class="font-normal text-text-muted">smart_number_punct</span>
+              </div>
+              <div class="text-[11px] text-text-muted">在数字 0–9 后紧跟输入 . 或 : 时自动输出半角（如 3.14、12:30），汉字后仍输出中文标点</div>
+            </div>
+            <ToggleSwitch
+              :model-value="config.smart_number_punct"
+              :disabled="!online || saving"
+              label="数字后自动半角标点"
+              @update:model-value="(v) => emit('patch-config', { smart_number_punct: v })"
+            />
           </div>
 
           <div class="flex items-center justify-between gap-4 px-3 py-2.5">
