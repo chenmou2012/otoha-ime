@@ -92,7 +92,7 @@ function handleImport() {
       <div class="space-y-0.5">
         <div class="font-semibold text-warning">[STANDBY] 当前未安装兼容的 OMP v1.0 模型包，守护进程处于待机状态</div>
         <div class="text-[11px] text-text-secondary">
-          请在下方直接输入 <code>.omp</code> 单文件模型包路径（或已解压的 OMP 模型目录），导入时将自动解包校验并热激活神经模型与内嵌词库；Arch Linux 用户亦可通过 AUR 安装 <code>otoha-model-pro</code>。
+          请在下方直接输入 <code>.omp</code> 单文件模型包路径（或已解压的 OMP 模型目录），导入时将自动解包校验并热激活神经模型与内嵌词库；Arch Linux 用户亦可通过 AUR 安装 <code>otoha-model</code>。
         </div>
       </div>
     </div>
@@ -203,7 +203,7 @@ function handleImport() {
         <input
           v-model="importPath"
           type="text"
-          placeholder="/path/to/otoha-20261129a-pro.omp 或 OMP 模型目录"
+          placeholder="/path/to/otoha-20261202a.omp 或 OMP 模型目录"
           class="min-w-[220px] flex-1 rounded-[3px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text placeholder:text-text-muted focus:border-primary"
           @keydown.enter.prevent="handleImport"
         />

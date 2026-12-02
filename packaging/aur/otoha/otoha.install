@@ -3,9 +3,9 @@ post_install() {
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
   1. 启动后台推理服务：
        systemctl --user enable --now otoha-worker.service
-  2. 安装模型权重（二选一）：
-       - 安装 AUR 独立模型包：otoha-model-pro（Apache-2.0）
-       - 或打开「Otoha Studio → 本地模型」导入已下载的模型目录（即刻热激活）
+  2. 安装自包含 `.omp` 模型包（二选一）：
+       - 安装 AUR 独立模型包：otoha-model（神经权重 Apache-2.0，内嵌词库 GPL-3.0-or-later）
+       - 或打开「Otoha Studio → 本地模型」导入已下载的 `.omp` 模型包（即刻热激活）
   3. 重启 Fcitx5（fcitx5 -r -d），在 fcitx5-configtool 中添加「Otoha 音羽」输入法。
      本插件与 fcitx5-rime 完全独立，可零冲突共存。
 EOF

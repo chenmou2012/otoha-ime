@@ -42,7 +42,7 @@ body:
     attributes:
       label: Otoha 版本与模型包 ID
       description: 可在 Otoha Studio「诊断」页或执行 `otoha-runtime status` 查看
-      placeholder: 例如：otoha 0.4.0 / otoha-20261202a-pro
+      placeholder: 例如：otoha 0.4.0 / otoha-20261202a
     validations:
       required: true
 

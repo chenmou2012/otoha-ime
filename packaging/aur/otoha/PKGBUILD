@@ -1,7 +1,7 @@
 # Maintainer: sakura-madoromi <https://github.com/sakura-madoromi/otoha-ime>
 # Otoha 音羽本地神经网络中文输入法 Arch Linux AUR Split Package
 # 一次源码构建同时产出：otoha-runtime / otoha-studio / fcitx5-otoha / otoha（全家桶元包）
-# 自包含模型包（含神经网络权重与 OLEX v1 经典词库）请安装 AUR `otoha-model-pro` 或在 Otoha Studio 导入 `.omp` 文件。
+# 自包含模型包（含神经网络权重与 OLEX v1 经典词库）请安装 AUR `otoha-model` 或在 Otoha Studio 导入 `.omp` 文件。
 
 pkgbase=otoha
 pkgname=('otoha-runtime' 'otoha-studio' 'fcitx5-otoha' 'otoha')
@@ -77,7 +77,7 @@ package_otoha-runtime() {
   pkgdesc='音羽本地神经网络输入法推理与编排守护进程（支持 OMP v1.0 自包含模型包）'
   depends=('glibc' 'libgcc' 'onnxruntime')
   optdepends=(
-    'otoha-model-pro: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）'
+    'otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）'
     'fcitx5-otoha: Fcitx5 原生直连输入法前端插件'
     'otoha-studio: 桌面托盘与精密控制面板'
   )
@@ -132,7 +132,7 @@ package_otoha() {
   pkgdesc='音羽本地神经网络中文输入法完整套件（运行时 + 控制面板 + Fcitx5 原生插件）'
   arch=('any')
   depends=('otoha-runtime' 'otoha-studio' 'fcitx5-otoha')
-  optdepends=('otoha-model-pro: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）')
+  optdepends=('otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）')
   install=otoha.install
 
   cd "${srcdir}/${_repo}-${pkgver}"

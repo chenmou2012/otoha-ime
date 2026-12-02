@@ -16,7 +16,7 @@
 | `rime/bridge.{h,cpp}`、`rime/upstream.patch` | `LGPL-2.1-or-later` | 基于上游 `fcitx5-rime` 的可选历史桥接补丁，严格延续上游许可证 |
 | 神经网络模型权重部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及上游 `.pt` 检查点） | `Apache-2.0` | 由独立训练仓库产出并公开发布的神经拼音转汉字模型权重；允许第三方开源或闭源项目按 `Apache-2.0` 独立集成与商用 |
 | `lexicon.olex`（内嵌于官方 `.omp` 的 `OLEX v1` 词库） | `GPL-3.0-or-later` | 基于 `rime-ice` 词频数据离线编译生成的单一内存词库文件，随官方一体化 `.omp` 分发，运行时不依赖外部 YAML 或 Lua 脚本 |
-| 官方一体化 `.omp` 模型包（如 `otoha-*-pro.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包携带 `Apache-2.0` 神经权重部件与 `GPL-3.0-or-later` 内嵌词库 `lexicon.olex`，归档内分别附带 `LICENSE-NEURAL.txt` 与 `LICENSE-LEXICON.txt` |
+| 官方一体化 `.omp` 模型包（如 `otoha-*.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包携带 `Apache-2.0` 神经权重部件与 `GPL-3.0-or-later` 内嵌词库 `lexicon.olex`，归档内分别附带 `LICENSE-NEURAL.txt` 与 `LICENSE-LEXICON.txt` |
 
 ---
 

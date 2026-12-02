@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # 零雾凇、全功能隔离端到端验收脚本（绝不触碰宿主机桌面配置或运行中的 fcitx5）。
 # 环境变量：
-#   OTOHA_TEST_OMP_MODEL : 指向 .omp 或 OMP v1.0 目录（默认 packaging/dist/otoha-20261129a-pro.omp）
+#   OTOHA_TEST_OMP_MODEL : 指向 .omp 或 OMP v1.0 目录（默认 packaging/dist/otoha-20261202a.omp）
 #   ORT_DYLIB_PATH       : 可选，指定 ONNX Runtime 动态库路径（未设时使用系统 libonnxruntime.so）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$PWD"
-omp_model="${OTOHA_TEST_OMP_MODEL:-$repo/packaging/dist/otoha-20261129a-pro.omp}"
+omp_model="${OTOHA_TEST_OMP_MODEL:-$repo/packaging/dist/otoha-20261202a.omp}"
 if [[ ! -e "$omp_model" ]]; then
   echo "错误：未找到测试模型包 $omp_model（请通过 OTOHA_TEST_OMP_MODEL 指定）" >&2
   exit 1

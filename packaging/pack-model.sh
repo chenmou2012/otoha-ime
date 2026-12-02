@@ -13,8 +13,8 @@ usage() {
     /path/to/exported-model-dir \
     ~/.local/share/otoha/otoha-lexicon.bin \
     packaging/dist \
-    --model-id otoha-20261129a-pro \
-    --display-name "Otoha 2026.11 Pro (INT8)"
+    --model-id otoha-20261202a \
+    --display-name "Otoha 2026.12 (INT8)"
 EOF
 }
 

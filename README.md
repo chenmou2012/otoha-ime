@@ -43,12 +43,12 @@ Otoha 在本地单核 CPU 上运行整句拼音转汉字神经模型，提供 Li
 
 ## 快速开始
 
-- **Arch Linux（AUR）**：安装拆分包 `otoha`（含运行时、Otoha Studio 与 Fcitx5 插件）及可选预置模型包 `otoha-model-pro`，在 Fcitx5 中添加 **Otoha（音羽）** 即可使用。详见 [packaging/aur/README.md](packaging/aur/README.md)。
+- **Arch Linux（AUR）**：安装拆分包 `otoha`（含运行时、Otoha Studio 与 Fcitx5 插件）及可选预置模型包 `otoha-model`，在 Fcitx5 中添加 **Otoha（音羽）** 即可使用。详见 [packaging/aur/README.md](packaging/aur/README.md)。
 - **Windows 10 / 11**：从 GitHub Releases 下载并运行 `Otoha-Setup-<版本>-x64.exe`（可与官方小狼毫同时安装）。构建与打包说明见 [rime/README-windows.md](rime/README-windows.md)。
 - **导入 / 切换模型包**：在 **Otoha Studio → 本地模型** 中选择 `.omp` 文件直接启用，或使用命令行：
 
 ```bash
-otoha-runtime import path/to/otoha-20261202a-pro.omp
+otoha-runtime import path/to/otoha-20261202a.omp
 otoha-runtime switch-model <model_id>
 ```
 
@@ -61,7 +61,7 @@ otoha-runtime switch-model <model_id>
 | **神经网络模型权重**（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及训练检查点） | **`Apache-2.0`** | 宽松商用许可，第三方开源或闭源项目均可独立集成，不受 GPL 传染（[全文](packaging/licenses/LICENSE-APACHE-2.0.txt)） |
 | **输入法产品源代码**（前后端、运行时、控制面板、工具链与打包脚本） | **`GPL-3.0-or-later`** | 本仓库主体程序代码（[全文](LICENSE)） |
 | **历史 Rime 桥接补丁**（`rime/bridge.{h,cpp}`、`rime/upstream.patch`） | **`LGPL-2.1-or-later`** | 延续上游 `fcitx5-rime` 许可证 |
-| **官方一体化 `.omp` 模型包**（如 `otoha-20261202a-pro.omp`） | **`Apache-2.0 AND GPL-3.0-or-later`** | 同包内置了 `Apache-2.0` 神经权重与衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
+| **官方一体化 `.omp` 模型包**（如 `otoha-20261202a.omp`） | **`Apache-2.0 AND GPL-3.0-or-later`** | 同包内置了 `Apache-2.0` 神经权重与衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
 
 > **仅按 `Apache-2.0` 使用神经模型**：官方 GitHub Releases 与 Hugging Face 将同步提供不含 `lexicon.olex` 的纯 `Apache-2.0` 神经权重包；下游亦可独立提取神经三部件并搭配自有非 GPL 词库。完整第三方归属见 [NOTICE](NOTICE)。
 

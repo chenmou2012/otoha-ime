@@ -19,8 +19,8 @@
 #define MyAppURL "https://github.com/sakura-madoromi/otoha-ime"
 
 ; --- OMP v1.0 自包含模型包在线下载配置（正式发布模型 Release 后替换下方 SHA-256 即可启用安装期直下） ---
-#define DefaultModelId "otoha-20261129a-pro"
-#define DefaultModelUrl "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261129a/otoha-20261129a-pro.omp"
+#define DefaultModelId "otoha-20261202a"
+#define DefaultModelUrl "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261202a/otoha-20261202a.omp"
 #define DefaultModelSha256 "PLACEHOLDER_SHA256_REPLACE_BEFORE_RELEASE"
 
 #ifndef StageDir

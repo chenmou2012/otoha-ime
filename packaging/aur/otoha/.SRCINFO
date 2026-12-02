@@ -24,7 +24,7 @@ pkgname = otoha-runtime
 	depends = glibc
 	depends = libgcc
 	depends = onnxruntime
-	optdepends = otoha-model-pro: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）
+	optdepends = otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）
 	optdepends = fcitx5-otoha: Fcitx5 原生直连输入法前端插件
 	optdepends = otoha-studio: 桌面托盘与精密控制面板
 
@@ -59,4 +59,4 @@ pkgname = otoha
 	depends = otoha-runtime
 	depends = otoha-studio
 	depends = fcitx5-otoha
-	optdepends = otoha-model-pro: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）
+	optdepends = otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）

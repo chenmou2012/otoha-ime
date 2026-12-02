@@ -7,7 +7,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 pkgver="0.4.0"
-model_id="otoha-20261129a-pro"
+model_id="otoha-20261202a"
 omp_src="${OTOHA_OMP_SRC:-$repo_root/packaging/dist/${model_id}.omp}"
 
 if [[ ! -f "$omp_src" ]]; then
@@ -44,9 +44,9 @@ tar -C "$work_dir" -czf "$work_dir/aur-otoha/otoha-ime-${pkgver}.tar.gz" "otoha-
 cp "$repo_root/packaging/aur/otoha/PKGBUILD" "$work_dir/aur-otoha/PKGBUILD"
 cp "$repo_root/packaging/aur/otoha/otoha.install" "$work_dir/aur-otoha/otoha.install"
 
-# 复制自包含 OMP v1.0 模型归档供 otoha-model-pro PKGBUILD 本地验证
+# 复制自包含 OMP v1.0 模型归档供 otoha-model PKGBUILD 本地验证
 cp "$omp_src" "$work_dir/aur-model/${model_id}.omp"
-cp "$repo_root/packaging/aur/otoha-model-pro/PKGBUILD" "$work_dir/aur-model/PKGBUILD"
+cp "$repo_root/packaging/aur/otoha-model/PKGBUILD" "$work_dir/aur-model/PKGBUILD"
 
 echo "==> [2/4] 构建干净 Arch Linux 验包 Docker 镜像..."
 arch_mirrors="${OTOHA_ARCH_MIRRORS:-}"
@@ -70,7 +70,7 @@ docker run --rm \
     cd /home/builder/aur-otoha
     makepkg -sfc --noconfirm
 
-    echo "--- 构建 otoha-model-pro (OMP v1.0) ---"
+    echo "--- 构建 otoha-model (OMP v1.0) ---"
     cd /home/builder/aur-model
     makepkg -sfc --noconfirm
 
@@ -101,14 +101,14 @@ docker run --rm \
       /home/builder/aur-otoha/otoha-studio-*.pkg.tar.zst \
       /home/builder/aur-otoha/fcitx5-otoha-*.pkg.tar.zst \
       /home/builder/aur-otoha/otoha-[0-9]*.pkg.tar.zst \
-      /home/builder/aur-model/otoha-model-pro-*.pkg.tar.zst
+      /home/builder/aur-model/otoha-model-*.pkg.tar.zst
 
     echo "--- 核实核心文件路径与动态库链接 ---"
     test -x /usr/lib/otoha/otoha-runtime
     test -x /usr/bin/otoha-runtime
     test -x /usr/bin/otoha-studio
     test -f /usr/lib/systemd/user/otoha-worker.service
-    test -f /usr/share/otoha/models/otoha-20261129a-pro/lexicon.olex
+    test -f /usr/share/otoha/models/otoha-20261202a/lexicon.olex
     test -f /usr/lib/fcitx5/libotoha.so
     test -f /usr/share/fcitx5/addon/otoha.conf
     test -f /usr/share/fcitx5/inputmethod/otoha.conf
@@ -141,7 +141,7 @@ assert st["runtime_version"] == "0.4.0", st
 assert st["spec_version"] == "1.0", st
 assert st["model_ready"] is True, st
 assert st["lexicon_ready"] is True, st
-assert st["model_id"] == "otoha-20261129a-pro", st
+assert st["model_id"] == "otoha-20261202a", st
 PY
 
     echo "--- 实测全拼简码推理 wshizgr -> 我是中国人 ---"

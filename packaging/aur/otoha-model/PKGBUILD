@@ -1,14 +1,14 @@
 # Maintainer: sakura-madoromi <https://github.com/sakura-madoromi/otoha-ime>
 # Otoha 自包含 OMP v1.0 模型包（神经模型权重 Apache-2.0，内嵌 OLEX v1 词库 GPL-3.0-or-later）。
 
-pkgname=otoha-model-pro
-pkgver=20261129a
+pkgname=otoha-model
+pkgver=20261202a
 pkgrel=1
-pkgdesc='Otoha 音羽 OMP v1.0 自包含神经整句模型包（8E3D Gated-Conv3 INT8 + 内嵌 OLEX v1 词库）'
+pkgdesc='Otoha 音羽 OMP v1.0 自包含神经整句模型包（双端双模态记忆 INT8 + 内嵌 OLEX v1 词库）'
 arch=('any')
 url='https://github.com/sakura-madoromi/otoha-ime'
 license=('Apache-2.0' 'GPL-3.0-or-later')
-_model_id='otoha-20261129a-pro'
+_model_id='otoha-20261202a'
 # 正式上传模型 Release 附件后，请运行 `updpkgsums` 替换 SKIP。
 source=("${_model_id}.omp::${url}/releases/download/model-${pkgver}/${_model_id}.omp")
 noextract=("${_model_id}.omp")

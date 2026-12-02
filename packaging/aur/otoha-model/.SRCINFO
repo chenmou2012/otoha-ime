@@ -1,0 +1,13 @@
+pkgbase = otoha-model
+	pkgdesc = Otoha 音羽 OMP v1.0 自包含神经整句模型包（双端双模态记忆 INT8 + 内嵌 OLEX v1 词库）
+	pkgver = 20261202a
+	pkgrel = 1
+	url = https://github.com/sakura-madoromi/otoha-ime
+	arch = any
+	license = Apache-2.0
+	license = GPL-3.0-or-later
+	noextract = otoha-20261202a.omp
+	source = otoha-20261202a.omp::https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261202a/otoha-20261202a.omp
+	sha256sums = SKIP
+
+pkgname = otoha-model

@@ -203,7 +203,7 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
                 models.len(),
                 compat_count
             ),
-            "请在 Otoha Studio「本地模型」页导入 .omp 模型包，或在 Arch 安装 otoha-model-pro",
+            "请在 Otoha Studio「本地模型」页导入 .omp 模型包，或在 Arch 安装 otoha-model",
         )
     };
 
