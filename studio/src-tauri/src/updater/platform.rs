@@ -193,7 +193,7 @@ fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
             &mut byte_len,
         )
     };
-    if rc_size != 0 || reg_type != REG_SZ || byte_len < 2 || byte_len > 4096 {
+    if rc_size != 0 || reg_type != REG_SZ || !(2..=4096).contains(&byte_len) {
         unsafe { RegCloseKey(hkey) };
         return None;
     }

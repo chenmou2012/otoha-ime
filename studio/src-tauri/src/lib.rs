@@ -301,14 +301,14 @@ async fn update_config(app: AppHandle, patch: Value) -> Result<Value, String> {
     #[cfg(windows)]
     if should_sync_weasel {
         let cfg_val = res.get("config").cloned();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        drop(tauri::async_runtime::spawn_blocking(move || {
             if let Some(cfg) = cfg_val {
                 let inline_preedit = cfg["inline_preedit"].as_bool().unwrap_or(false);
                 let horizontal = cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal")
                     != "vertical";
                 sync_windows_weasel_style(inline_preedit, horizontal);
             }
-        });
+        }));
     }
     let app_h = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_h)).await;
