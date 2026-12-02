@@ -22,4 +22,4 @@ if [[ "${1:-}" == --restart ]]; then
   fcitx5-remote -s rime || true
   fcitx5-remote -o || true
 fi
-printf '%s\n' 'Previous Rime adapter restored on disk. Models, keys and encrypted records retained.'
+printf '%s\n' '已在磁盘上恢复原有 Rime 适配器；本地模型包、配置与脱敏数值统计已保留。'

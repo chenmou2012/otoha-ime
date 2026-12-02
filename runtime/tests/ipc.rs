@@ -34,6 +34,8 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     let socket = root.join("worker.sock");
     let config_path = root.join("config.json");
     let stats_path = root.join("stats.sqlite3");
+    let phrases_path = root.join("user_phrases.json");
+    let keymap_path = root.join("custom_double_pinyin.json");
     let models_dir = std::path::Path::new(&model)
         .parent()
         .unwrap()
@@ -47,6 +49,8 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     let child = Command::new(env!("CARGO_BIN_EXE_otoha-runtime"))
         .env("OTOHA_CONFIG_PATH", &config_path)
         .env("OTOHA_STATS_PATH", &stats_path)
+        .env("OTOHA_USER_PHRASES_PATH", &phrases_path)
+        .env("OTOHA_CUSTOM_KEYMAP_PATH", &keymap_path)
         .env("OTOHA_MODELS_DIR", &models_dir)
         .args(["serve", &model, socket.to_str().unwrap()])
         .stdout(Stdio::null())
@@ -212,7 +216,70 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     );
     assert_eq!(receive(&mut reader)["hypotheses"][0]["text"], "你好");
 
-    // Protocol error & oversized frame handling.
+    // 大体积用户短语批量保存（> 64 KiB）应正常处理，不被旧 64 KiB 行上限截断。
+    let big_phrases: Vec<serde_json::Value> = (0..1200)
+        .map(|i| {
+            json!({
+                "id": format!("bulk_{i}"),
+                "code": format!("k{i:04}"),
+                "text": format!("批量短语条目_{i:04}"),
+                "weight": 100,
+                "scheme_filter": "all",
+                "enabled": true
+            })
+        })
+        .collect();
+    send(
+        &mut stream,
+        json!({"type":"save_user_phrases","phrases":big_phrases}),
+    );
+    let bulk_res = receive(&mut reader);
+    assert_eq!(bulk_res["ok"], true, "大批量短语保存失败: {bulk_res}");
+    assert_eq!(bulk_res["phrases"].as_array().unwrap().len(), 1200);
+    // 清理测试短语以免干扰后续用例
+    send(&mut stream, json!({"type":"save_user_phrases","phrases":[]}));
+    assert_eq!(receive(&mut reader)["ok"], true);
+
+    // 非 ASCII 原始编码传入 compose 时不得触发 UTF-8 切片 panic，推理线程仍保持可用。
+    send(
+        &mut stream,
+        json!({"type":"compose","version":1,"session":1,"request":411,"raw":"测试中文","seg_start":0}),
+    );
+    let non_ascii_res = receive(&mut reader);
+    assert!(non_ascii_res["error"].is_null());
+    send(
+        &mut stream,
+        json!({"type":"compose","version":1,"session":1,"request":412,"raw":"nihao","seg_start":0}),
+    );
+    let after_non_ascii = receive(&mut reader);
+    assert_eq!(after_non_ascii["candidates"][0]["text"], "你好");
+
+    // 禁用神经引擎后，即使同一会话此前产生过缓存，Tab 轮换与未完尾段也不得继续吐出旧神经缓存。
+    send(
+        &mut stream,
+        json!({"type":"update_config","patch":{"enabled":false}}),
+    );
+    assert_eq!(receive(&mut reader)["ok"], true);
+    send(
+        &mut stream,
+        json!({"type":"compose","version":1,"session":1,"request":413,"raw":"nihaow","seg_start":0}),
+    );
+    let disabled_partial = receive(&mut reader);
+    assert!(
+        disabled_partial["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["source"] != "otoha_top1" && c["source"] != "otoha_alt"),
+        "关闭神经引擎后仍返回了神经缓存候选: {disabled_partial}"
+    );
+    send(
+        &mut stream,
+        json!({"type":"update_config","patch":{"enabled":true}}),
+    );
+    assert_eq!(receive(&mut reader)["ok"], true);
+
+    // Protocol error & oversized frame handling (> 4 MiB).
     send(
         &mut stream,
         json!({"type":"predict","version":99,"session":1,"request":41,"pinyin":["ni"],"spans":[{"start":0,"end":2}]}),
@@ -221,7 +288,7 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     send(&mut stream, json!({"type":"status"}));
     assert_eq!(receive(&mut reader)["model_ready"], true);
     let mut oversized = UnixStream::connect(&socket).unwrap();
-    let _ = oversized.write_all(&vec![b'x'; 65538]);
+    let _ = oversized.write_all(&vec![b'x'; 4 * 1024 * 1024 + 64]);
     drop(oversized);
     send(&mut stream, json!({"type":"status"}));
     assert_eq!(receive(&mut reader)["model_ready"], true);

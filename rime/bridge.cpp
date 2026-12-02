@@ -11,6 +11,7 @@
 #include <fcitx/statusarea.h>
 #include <fcitx/userinterfacemanager.h>
 #include <json.hpp>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdlib>
@@ -77,9 +78,16 @@ struct OtohaBridge::Impl {
       if (bin.empty()) return;
       pid_t pid = ::fork();
       if (pid == 0) {
-        ::setsid();
-        ::execl(bin.c_str(), bin.c_str(), static_cast<char*>(nullptr));
-        ::_exit(127);
+        // 二次 fork 交由 init 回收，避免 fcitx5 累积僵尸子进程。
+        pid_t grand = ::fork();
+        if (grand == 0) {
+          ::setsid();
+          ::execl(bin.c_str(), bin.c_str(), static_cast<char*>(nullptr));
+          ::_exit(127);
+        }
+        ::_exit(0);
+      } else if (pid > 0) {
+        ::waitpid(pid, nullptr, 0);
       }
     }));
 

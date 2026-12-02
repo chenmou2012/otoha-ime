@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 系统诊断与健康检查页：使用 NOJ CLI 语义符号（✓ / ! / ✗）展示 8 项实时探针与重启控制。 */
+/** 系统诊断与健康检查页：展示运行时探针结果与后台服务重启控制。 */
 import { computed, ref } from "vue";
 import { Check, Copy, RefreshCw, RotateCw } from "lucide-vue-next";
 import type { DiagnosticsReport } from "../types/runtime";
@@ -53,7 +53,7 @@ function glyphOf(status: "ok" | "warn" | "error"): string {
       <div class="flex items-baseline gap-2.5">
         <h1 class="text-[17px] font-bold text-text">系统诊断</h1>
         <span class="hidden text-xs text-text-muted sm:inline">
-          // systemd --user otoha-worker.service
+          // otoha-runtime 本地推理与前端状态探针
         </span>
       </div>
       <div class="flex items-center gap-1.5">
@@ -78,7 +78,7 @@ function glyphOf(status: "ok" | "warn" | "error"): string {
       </div>
     </div>
 
-    <!-- 单行汇总状态条（无彩色图标方块） -->
+    <!-- 单行汇总状态条 -->
     <div class="panel-surface flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
       <div class="flex items-center gap-2">
         <span
@@ -110,20 +110,15 @@ function glyphOf(status: "ok" | "warn" | "error"): string {
       </span>
     </div>
 
-    <!-- 离线排查终端命令 -->
+    <!-- 离线排查提示 -->
     <div v-if="!online" class="panel-surface space-y-2 p-3 text-xs text-text-secondary">
-      <div>后台离线期间打字仅显示「OtohaRuntime 离线」。可点击右上角「重启服务」或在终端核查日志：</div>
+      <div>后台离线期间打字仅显示「OtohaRuntime 离线」。可点击右上角「重启服务」，或在终端执行诊断命令核查：</div>
       <div class="flex items-center justify-between gap-2 rounded-[3px] border border-border bg-bg-sunken px-2.5 py-2 text-primary">
-        <span class="break-all">$ systemctl --user status otoha-worker.service &amp;&amp; journalctl --user -u otoha-worker.service -n 40</span>
+        <span class="break-all">$ otoha-runtime diagnostics</span>
         <button
           type="button"
           class="shrink-0 text-text-muted hover:text-primary"
-          @click="
-            copyHint(
-              'offline_cmd',
-              'systemctl --user status otoha-worker.service && journalctl --user -u otoha-worker.service -n 40',
-            )
-          "
+          @click="copyHint('offline_cmd', 'otoha-runtime diagnostics')"
         >
           <Check v-if="copiedId === 'offline_cmd'" class="h-3.5 w-3.5 text-signal" />
           <Copy v-else class="h-3.5 w-3.5" />

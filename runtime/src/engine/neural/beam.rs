@@ -72,7 +72,7 @@ impl Model {
             .hypotheses)
     }
 
-    /// 完整推理入口：支持模糊音并集汉字掩码、前缀条件解码与 E05-M9 自适应 Beam 剪枝。
+    /// 完整推理入口：支持模糊音并集汉字掩码、前缀条件解码与自适应 Beam 剪枝。
     pub fn predict_with_options(
         &mut self,
         py: &[String],
@@ -335,7 +335,7 @@ impl Model {
                 }
                 self.scratch.next_cands.sort_unstable_by(cmp);
 
-                // E05-M9 自适应 Beam 剪枝：非末步时裁掉落后最高分超过阈值的死路径，零损省算力。
+                // 自适应 Beam 剪枝：非末步时裁剪落后最优路径超过阈值的低概率分支，减少后续步的计算开销。
                 if step + 1 < seq_len {
                     let unpruned = self.scratch.next_cands.len();
                     beam_steps_total += unpruned as u64;

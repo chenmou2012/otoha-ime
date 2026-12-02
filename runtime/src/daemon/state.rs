@@ -249,7 +249,8 @@ impl RuntimeState {
             });
         }
         self.queue.1.notify_one();
-        let _ = rx.recv_timeout(Duration::from_secs(5));
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| anyhow::anyhow!("推理工作线程未在超时内完成模型热切换"))?;
         let _ = self.config_store.set_active_model_id(model_id);
         if let Some(link) = &self.model_symlink {
             update_model_symlink(link, target_dir);

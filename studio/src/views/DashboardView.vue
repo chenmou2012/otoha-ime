@@ -120,7 +120,7 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
 
 <template>
   <div class="space-y-3">
-    <!-- 紧凑 NOJ 命令页头 -->
+    <!-- 仪表板页头 -->
     <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-2.5">
       <div class="flex items-baseline gap-2.5">
         <h1 class="text-[17px] font-bold text-text">统计仪表板</h1>

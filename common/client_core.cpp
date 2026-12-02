@@ -103,14 +103,25 @@ std::string scheme_display_name(const std::string& id) {
   return id;
 }
 
+namespace {
+
+bool get_bool_or(const nlohmann::json& obj, const char* key, bool fallback) {
+  auto it = obj.find(key);
+  if (it != obj.end() && it->is_boolean()) return it->get<bool>();
+  return fallback;
+}
+
+}  // namespace
+
 void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann::json& c,
                        uint64_t ver) {
   if (!c.is_object()) return;
-  cfg.enabled = c.value("enabled", cfg.enabled);
+  cfg.enabled = get_bool_or(c, "enabled", cfg.enabled);
   if (c.contains("input_scheme") && c["input_scheme"].is_string()) {
     cfg.input_scheme = c["input_scheme"].get<std::string>();
   }
-  cfg.scheme_uses_semicolon = c.value("scheme_uses_semicolon", cfg.scheme_uses_semicolon);
+  cfg.scheme_uses_semicolon =
+      get_bool_or(c, "scheme_uses_semicolon", cfg.scheme_uses_semicolon);
   if (c.contains("sentence_cycle_key") && c["sentence_cycle_key"].is_string()) {
     cfg.sentence_cycle_key = normalize_cycle_key(c["sentence_cycle_key"].get<std::string>());
   }
@@ -119,30 +130,30 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
     cfg.sentence_cycle_hint_delay_ms =
         std::clamp(c["sentence_cycle_hint_delay_ms"].get<int>(), 0, 2000);
   }
-  cfg.punct_auto_commit = c.value("punct_auto_commit", cfg.punct_auto_commit);
+  cfg.punct_auto_commit = get_bool_or(c, "punct_auto_commit", cfg.punct_auto_commit);
   if (c.contains("punct_auto_commit_keys") && c["punct_auto_commit_keys"].is_array()) {
     cfg.punct_auto_commit_keys.clear();
     for (const auto& k : c["punct_auto_commit_keys"]) {
       if (k.is_string()) cfg.punct_auto_commit_keys.insert(k.get<std::string>());
     }
   }
-  cfg.smart_number_punct = c.value("smart_number_punct", cfg.smart_number_punct);
-  cfg.comma_period_paging = c.value("comma_period_paging", cfg.comma_period_paging);
-  cfg.select_char_brackets = c.value("select_char_brackets", cfg.select_char_brackets);
+  cfg.smart_number_punct = get_bool_or(c, "smart_number_punct", cfg.smart_number_punct);
+  cfg.comma_period_paging = get_bool_or(c, "comma_period_paging", cfg.comma_period_paging);
+  cfg.select_char_brackets = get_bool_or(c, "select_char_brackets", cfg.select_char_brackets);
   if (c.contains("candidate_nav_mode") && c["candidate_nav_mode"].is_string()) {
     cfg.candidate_nav_mode = c["candidate_nav_mode"].get<std::string>();
   }
   if (c.contains("candidate_page_size") && c["candidate_page_size"].is_number()) {
     cfg.candidate_page_size = std::clamp(c["candidate_page_size"].get<int>(), 3, 9);
   }
-  cfg.inline_preedit = c.value("inline_preedit", cfg.inline_preedit);
-  cfg.candidate_underline = c.value("candidate_underline", cfg.candidate_underline);
+  cfg.inline_preedit = get_bool_or(c, "inline_preedit", cfg.inline_preedit);
+  cfg.candidate_underline = get_bool_or(c, "candidate_underline", cfg.candidate_underline);
   if (c.contains("tools_enabled") && c["tools_enabled"].is_object()) {
     const auto& t = c["tools_enabled"];
-    cfg.tools_calculator = t.value("calculator", cfg.tools_calculator);
-    cfg.tools_unicode = t.value("unicode", cfg.tools_unicode);
+    cfg.tools_calculator = get_bool_or(t, "calculator", cfg.tools_calculator);
+    cfg.tools_unicode = get_bool_or(t, "unicode", cfg.tools_unicode);
   }
-  cfg.stats_enabled = c.value("stats_enabled", cfg.stats_enabled);
+  cfg.stats_enabled = get_bool_or(c, "stats_enabled", cfg.stats_enabled);
   if (c.contains("excluded_apps") && c["excluded_apps"].is_array()) {
     cfg.excluded_apps.clear();
     for (const auto& a : c["excluded_apps"]) {

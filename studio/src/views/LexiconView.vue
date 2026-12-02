@@ -174,7 +174,7 @@ function submitImport() {
     <div class="flex flex-wrap items-baseline gap-2.5 border-b border-border pb-2.5">
       <h1 class="text-[17px] font-bold text-text">词库与工具</h1>
       <span class="hidden text-xs text-text-muted sm:inline">
-        // OLEX v1 常驻内存 · 零 rime-ice 依赖
+        // OLEX v1 常驻内存词库 · 随 OMP v1.0 模型包一体加载
       </span>
     </div>
 
@@ -354,6 +354,9 @@ function submitImport() {
               <option value="zrm">zrm</option>
               <option value="mspy">mspy</option>
               <option value="sogou">sogou</option>
+              <option value="abc">abc</option>
+              <option value="ziguang">ziguang</option>
+              <option value="jiajia">jiajia</option>
               <option value="custom">custom</option>
             </select>
           </label>

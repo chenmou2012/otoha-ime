@@ -62,7 +62,7 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
         };
         let search_dirs = build_model_search_dirs(&user_dir, None);
 
-        // 按优先级组装候选队列：config.json 记录 → 历史软链 → 多目录扫描到的全部兼容 OMP 包。
+        // 按优先级组装候选队列：config.json 记录 → 软链目标 → 多目录扫描到的全部兼容 OMP 包。
         let mut candidates: Vec<(String, PathBuf)> = Vec::new();
         let mut push_cand = |id: String, dir: PathBuf| {
             if !candidates.iter().any(|(existing, _)| existing == &id) {

@@ -1,14 +1,15 @@
 diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
-index 3f4e59d..55c940e 100644
+index 3f4e59d..d184bfb 100644
 --- a/RimeWithWeasel/RimeWithWeasel.cpp
 +++ b/RimeWithWeasel/RimeWithWeasel.cpp
-@@ -41,12 +41,36 @@ int expand_ibus_modifier(int m) {
+@@ -41,12 +41,47 @@ int expand_ibus_modifier(int m) {
    return (m & 0xff) | ((m & 0xff00) << 16);
  }
  
-+// 动态解析内嵌在 rime.dll 中的 Otoha C ABI 导出（神经下划线 UTF-16 长度与失焦清理）
++// 动态解析内嵌在 rime.dll 中的 Otoha C ABI 导出（神经下划线、失焦清理与页大小安全同步）
 +using OtohaPageUnderlinesFn = size_t (*)(uintptr_t, size_t, size_t, size_t*);
 +using OtohaFocusOutFn = void (*)(uintptr_t);
++using OtohaSyncPageSizeFn = void (*)(uintptr_t);
 +
 +static OtohaPageUnderlinesFn GetOtohaUnderlinesFn() {
 +  static OtohaPageUnderlinesFn fn = []() -> OtohaPageUnderlinesFn {
@@ -30,6 +31,16 @@ index 3f4e59d..55c940e 100644
 +  return fn;
 +}
 +
++static OtohaSyncPageSizeFn GetOtohaSyncPageSizeFn() {
++  static OtohaSyncPageSizeFn fn = []() -> OtohaSyncPageSizeFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaSyncPageSizeFn>(
++                     ::GetProcAddress(mod, "otoha_rime_sync_page_size"))
++               : nullptr;
++  }();
++  return fn;
++}
++
  static void CleanOldLogs() {
    char ymd[12] = {0};
    time_t now = time(NULL);
@@ -40,7 +51,7 @@ index 3f4e59d..55c940e 100644
    std::string dir = WeaselLogPath().string();
    if (!fs::exists(fs::path(dir)))
      return;
-@@ -137,7 +161,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -137,7 +172,7 @@ void RimeWithWeaselHandler::_Setup() {
    weasel_traits.distribution_name = distribution_name.c_str();
    weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
    weasel_traits.distribution_version = WEASEL_VERSION;
@@ -49,7 +60,33 @@ index 3f4e59d..55c940e 100644
    std::string log_dir = WeaselLogPath().u8string();
    weasel_traits.log_dir = log_dir.c_str();
    rime_api->setup(&weasel_traits);
-@@ -396,6 +420,13 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+@@ -311,6 +346,12 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+   if (m_disabled)
+     return FALSE;
+   RimeSessionId session_id = to_session_id(ipc_id);
++  // 必须在 process_key 外部同步 page_size，避免 ApplySchema 在处理器迭代期间销毁 OtohaProcessor。
++  if (session_id && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
++    if (auto fn = GetOtohaSyncPageSizeFn()) {
++      fn(static_cast<uintptr_t>(session_id));
++    }
++  }
+   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
+                                        expand_ibus_modifier(keyEvent.mask));
+   // vim_mode when keydown only
+@@ -390,12 +431,26 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+              << ", client_caps = " << client_caps;
+   if (m_disabled)
+     return;
++  if (ipc_id) {
++    if (auto fn = GetOtohaSyncPageSizeFn()) {
++      auto it = m_session_status_map.find(ipc_id);
++      if (it != m_session_status_map.end() && it->second.session_id)
++        fn(static_cast<uintptr_t>(it->second.session_id));
++    }
++  }
+   _UpdateUI(ipc_id);
+   m_active_session = ipc_id;
+ }
  
  void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
    DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
@@ -63,7 +100,7 @@ index 3f4e59d..55c940e 100644
    if (m_ui)
      m_ui->Hide();
    m_active_session = 0;
-@@ -496,7 +527,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
+@@ -496,7 +551,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
  }
  
  void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
@@ -73,7 +110,7 @@ index 3f4e59d..55c940e 100644
    cinfo.candies.resize(ctx.menu.num_candidates);
    cinfo.comments.resize(ctx.menu.num_candidates);
    cinfo.labels.resize(ctx.menu.num_candidates);
-@@ -515,6 +547,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
+@@ -515,6 +571,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
        cinfo.labels[i].str = std::to_wstring((i + 1) % 10);
      }
    }
@@ -96,7 +133,7 @@ index 3f4e59d..55c940e 100644
    cinfo.highlighted = ctx.menu.highlighted_candidate_index;
    cinfo.currentPage = ctx.menu.page_no;
    cinfo.is_last_page = ctx.menu.is_last_page;
-@@ -555,7 +603,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -555,7 +627,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
  }
  
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -105,7 +142,7 @@ index 3f4e59d..55c940e 100644
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -738,14 +786,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -738,14 +810,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -123,7 +160,7 @@ index 3f4e59d..55c940e 100644
      }
    } else if (m_message_type == "schema") {
      tips = /*L"【" + */ status.schema_name /* + L"】"*/;
-@@ -866,7 +914,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -866,7 +938,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
            break;
          case UIStyle::PREVIEW_ALL:
            CandidateInfo cinfo;
@@ -132,7 +169,7 @@ index 3f4e59d..55c940e 100644
            std::string topush = std::string("ctx.preedit=") +
                                 escape_string<char>(ctx.composition.preedit) +
                                 "  [";
-@@ -910,7 +958,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -910,7 +982,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
        CandidateInfo cinfo;
        std::wstringstream ss;
        boost::archive::text_woarchive oa(ss);
@@ -141,7 +178,7 @@ index 3f4e59d..55c940e 100644
  
        oa << cinfo;
  
-@@ -1471,7 +1519,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
+@@ -1471,7 +1543,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
      }
      if (ctx.menu.num_candidates) {
        CandidateInfo& cinfo(weasel_context.cinfo);

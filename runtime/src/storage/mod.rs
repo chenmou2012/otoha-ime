@@ -1,4 +1,4 @@
-//! 本地持久化层入口：统一收口跨平台路径解析、私有权限（0600）与原子写原语。
+//! 本地持久化层：提供跨平台配置与数据目录解析、用户私有文件权限与原子写入原语。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -76,7 +76,7 @@ pub fn system_models_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// 在 Unix 平台原子更新历史模型软链；Windows 平台不依赖软链。
+/// 在 Unix 平台原子更新模型软链；Windows 平台通过配置文件记录当前模型 ID，无需软链。
 pub fn update_model_symlink(link: &Path, target: &Path) {
     #[cfg(unix)]
     {
@@ -160,15 +160,27 @@ pub fn set_private_file_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 统一原子写入私有 JSON 文件（写入同级 `.json.new` → 收紧 `0600` 权限 → 原子 `rename` 覆盖）。
+/// 原子写入私有 JSON 文件：写入同级 `.json.new` 临时文件并原子替换目标路径。
 pub fn write_atomic_json_private<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.new");
     let mut data = serde_json::to_vec_pretty(value)?;
     data.push(b'\n');
-    fs::write(&tmp, &data)?;
+    // 在 Unix 上创建文件时直接指定 0600，避免默认 umask 下出现短暂的可读权限窗口。
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(&data)?;
+    file.flush()?;
+    drop(file);
     set_private_file_permissions(&tmp)?;
     fs::rename(&tmp, path)?;
     Ok(())

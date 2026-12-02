@@ -49,13 +49,19 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
     let client_alive = Arc::new(AtomicBool::new(true));
     let mut last_job_cancel: Option<Arc<AtomicBool>> = None;
 
+    // 单行请求上限设为 4 MiB，既可承载大批量用户自定义短语导入，又防止恶意长帧耗尽内存。
+    const MAX_REQUEST_LINE_BYTES: usize = 4 * 1024 * 1024;
     loop {
         let mut bytes = Vec::new();
-        match reader.by_ref().take(65537).read_until(b'\n', &mut bytes) {
+        match reader
+            .by_ref()
+            .take((MAX_REQUEST_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut bytes)
+        {
             Ok(0) | Err(_) => break,
             _ => {}
         }
-        if bytes.len() > 65536 || bytes.last() != Some(&b'\n') {
+        if bytes.len() > MAX_REQUEST_LINE_BYTES || bytes.last() != Some(&b'\n') {
             break;
         }
         let Ok(message) = serde_json::from_slice::<Message>(&bytes) else {
@@ -205,8 +211,9 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                 let is_private = sensitive || excluded;
                 sessions.insert(session, is_private);
                 if is_private {
-                    shared.clear_all_caches();
+                    // 先取消在途推理再清缓存，避免清缓存时被正在持锁的推理任务阻塞。
                     cancel_client_job(&shared, &mut last_job_cancel);
+                    shared.clear_all_caches();
                 }
             }
             Message::Status => {
@@ -265,8 +272,11 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                     Ok((_ver, _cfg)) => {
                         shared.sync_scheme_semicolon_flag();
                         let (cfg_ver, cfg) = shared.config_store.snapshot();
-                        if cfg.beam_width != prev.beam_width
+                        if cfg.enabled != prev.enabled
+                            || cfg.beam_width != prev.beam_width
                             || (cfg.beam_prune_gap - prev.beam_prune_gap).abs() > 1e-5
+                            || cfg.max_segmentation_paths != prev.max_segmentation_paths
+                            || cfg.abbr_pinyin_enabled != prev.abbr_pinyin_enabled
                             || cfg.fuzzy_pinyin != prev.fuzzy_pinyin
                             || cfg.input_scheme != prev.input_scheme
                         {

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""部署独立零雾凇 Rime 方案（otoha.schema.yaml）。
+"""部署 Otoha 独立 Rime 方案（otoha.schema.yaml）。
 
 许可证：GPL-3.0-or-later
-不再读取或派生任何 rime-ice 方案文件；既可在完全空白的 Rime 目录中独立运行，
-也会保留用户原有的其它 Rime 方案配置互不干扰。
+可在空白 Rime 目录中独立部署，也会保留用户原有的其他 Rime 方案配置互不干扰。
 """
 
 from __future__ import annotations
@@ -15,8 +14,8 @@ import yaml
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="部署 Otoha 独立 Rime 方案（零 rime-ice 依赖）")
-    ap.add_argument("--source", type=Path, default=None, help="兼容旧参数（独立方案模式不再依赖宿主机词库）")
+    ap = argparse.ArgumentParser(description="部署 Otoha 独立 Rime 方案")
+    ap.add_argument("--source", type=Path, default=None, help="保留参数（已忽略，无需外部词库目录）")
     ap.add_argument("--output", type=Path, required=True, help="目标 Rime 用户数据目录")
     ap.add_argument("--isolated", action="store_true", help="隔离测试模式：写入最小 default.yaml")
     ap.add_argument("--register", action="store_true", help="注册 otoha 到 default.custom.yaml")
@@ -75,7 +74,7 @@ def main() -> None:
                 current = []
         if not isinstance(current, list):
             raise SystemExit("不支持的 schema_list 补丁格式，已拒绝覆盖")
-        # 保留用户既有方案，仅将独立 otoha 方案置入清单（移除历史已退役的雾凇派生项避免重复）
+        # 保留用户既有方案，仅将独立 otoha 方案置入清单（移除已退役的派生方案项避免重复）
         legacy_ids = {"otoha_rime_ice", "otoha_double_pinyin_flypy"}
         cleaned = [
             item
@@ -94,7 +93,7 @@ def main() -> None:
         temporary.chmod(0o600)
         temporary.replace(custom)
 
-    print("已部署独立零雾凇 Rime 方案：otoha.schema.yaml")
+    print("已部署独立 Rime 方案：otoha.schema.yaml")
 
 
 if __name__ == "__main__":

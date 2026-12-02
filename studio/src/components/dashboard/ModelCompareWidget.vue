@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 10：不同模型包在个人日常输入中的实测对比表（满宽贴边表格）。 */
+/** 不同模型包在个人日常输入中的实测对比表。 */
 import type { ModelStatsRow } from "../../types/runtime";
 
 defineProps<{ models: ModelStatsRow[] }>();

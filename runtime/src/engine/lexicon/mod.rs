@@ -43,7 +43,7 @@ struct SectionSlice {
     item_count: usize,
 }
 
-/// 单字或词条的零拷贝查询视图。
+/// 直接借用内存缓冲切片的单字或词条查询视图。
 #[derive(Debug, Clone, Copy)]
 pub struct LexiconEntry<'a> {
     pub text: &'a str,
@@ -220,13 +220,17 @@ impl Lexicon {
         ensure!(version == VERSION, "不支持的 OLEX 词库版本：{version}");
         let syllable_count = read_u32(bytes, 12) as usize;
         let section_count = read_u32(bytes, 16) as usize;
+        ensure!(syllable_count <= 32700, "词库音节数量超出上限");
         let expected_digest = &bytes[32..64];
         let actual_digest = Sha256::digest(&bytes[HEADER_SIZE..]);
         ensure!(
             actual_digest.as_slice() == expected_digest,
             "词库文件体内置 SHA-256 校验失败"
         );
-        let dir_end = HEADER_SIZE + section_count * DIR_ENTRY_SIZE;
+        let dir_end = section_count
+            .checked_mul(DIR_ENTRY_SIZE)
+            .and_then(|v| HEADER_SIZE.checked_add(v))
+            .ok_or_else(|| anyhow::anyhow!("词库段目录长度溢出"))?;
         ensure!(bytes.len() >= dir_end, "词库段目录越界");
 
         let mut present_sections = Vec::with_capacity(section_count);
@@ -242,8 +246,12 @@ impl Lexicon {
         for i in 0..section_count {
             let base = HEADER_SIZE + i * DIR_ENTRY_SIZE;
             let kind = read_u32(bytes, base);
-            let offset = read_u64(bytes, base + 4) as usize;
-            let byte_len = read_u64(bytes, base + 12) as usize;
+            let offset_u64 = read_u64(bytes, base + 4);
+            let byte_len_u64 = read_u64(bytes, base + 12);
+            let offset = usize::try_from(offset_u64)
+                .map_err(|_| anyhow::anyhow!("词库段 {kind} 偏移超出地址空间"))?;
+            let byte_len = usize::try_from(byte_len_u64)
+                .map_err(|_| anyhow::anyhow!("词库段 {kind} 长度超出地址空间"))?;
             let item_count = read_u32(bytes, base + 20) as usize;
             ensure!(
                 offset
@@ -270,18 +278,44 @@ impl Lexicon {
             }
         }
 
+        let sec_fits = |sec: SectionSlice, rec_size: usize| -> bool {
+            sec.item_count
+                .checked_mul(rec_size)
+                .is_some_and(|need| sec.byte_len >= need)
+        };
         ensure!(
             sec_syl_strings.item_count == syllable_count + 1
-                && sec_syl_strings.byte_len >= sec_syl_strings.item_count * 8
+                && sec_fits(sec_syl_strings, 8)
                 && sec_single_idx.item_count == syllable_count + 1
-                && sec_single_idx.byte_len >= sec_single_idx.item_count * 8
-                && sec_single_chars.byte_len >= sec_single_chars.item_count * SINGLE_REC_SIZE
-                && sec_phrases.byte_len >= sec_phrases.item_count * PHRASE_REC_SIZE
-                && sec_s2t.byte_len >= sec_s2t.item_count * KV_REC_SIZE
-                && sec_emoji.byte_len >= sec_emoji.item_count * KV_REC_SIZE
-                && sec_abbr_idx.byte_len >= sec_abbr_idx.item_count * ABBR_REC_SIZE,
+                && sec_fits(sec_single_idx, 8)
+                && sec_fits(sec_single_chars, SINGLE_REC_SIZE)
+                && sec_fits(sec_phrases, PHRASE_REC_SIZE)
+                && sec_fits(sec_s2t, KV_REC_SIZE)
+                && sec_fits(sec_emoji, KV_REC_SIZE)
+                && sec_fits(sec_abbr_idx, ABBR_REC_SIZE),
             "词库段尺寸与条目数不一致"
         );
+
+        // 启动时一次性校验所有间接索引边界，保证运行时查询无需重复判界也不会越界崩溃。
+        for sid in 1..=syllable_count {
+            let idx_off = sec_single_idx.offset + sid * 8;
+            let start = read_u32(bytes, idx_off) as usize;
+            let count = read_u32(bytes, idx_off + 4) as usize;
+            ensure!(
+                start
+                    .checked_add(count)
+                    .is_some_and(|end| end <= sec_single_chars.item_count),
+                "词库单字索引（音节 {sid}）越界"
+            );
+        }
+        for i in 0..sec_abbr_idx.item_count {
+            let rec = sec_abbr_idx.offset + i * ABBR_REC_SIZE;
+            let phrase_idx = read_u32(bytes, rec + 4) as usize;
+            ensure!(
+                phrase_idx < sec_phrases.item_count,
+                "词库声母倒排索引第 {i} 项引用词条越界"
+            );
+        }
 
         let sha256_hex = format!("{:x}", Sha256::digest(bytes));
         let pool = &bytes[sec_pool.offset..sec_pool.offset + sec_pool.byte_len];
@@ -292,8 +326,11 @@ impl Lexicon {
             let rec = sec_syl_strings.offset + sid * 8;
             let off = read_u32(bytes, rec) as usize;
             let len = read_u32(bytes, rec + 4) as usize;
-            ensure!(off + len <= pool.len(), "音节字符串池偏移越界");
-            let s = std::str::from_utf8(&pool[off..off + len])?.to_owned();
+            let end = off
+                .checked_add(len)
+                .filter(|&e| e <= pool.len())
+                .ok_or_else(|| anyhow::anyhow!("音节字符串池偏移越界"))?;
+            let s = std::str::from_utf8(&pool[off..end])?.to_owned();
             syl_to_id.insert(s.clone(), sid as u16);
             id_to_syl.push(s);
         }
@@ -427,10 +464,10 @@ impl Lexicon {
     #[inline]
     fn pool_str(&self, off: usize, len: usize) -> &str {
         let pool = &self.data[self.sec_pool.offset..self.sec_pool.offset + self.sec_pool.byte_len];
-        if off + len > pool.len() {
+        let Some(end) = off.checked_add(len).filter(|&e| e <= pool.len()) else {
             return "";
-        }
-        std::str::from_utf8(&pool[off..off + len]).unwrap_or("")
+        };
+        std::str::from_utf8(&pool[off..end]).unwrap_or("")
     }
 
     /// 按音节文本查询 1-based 词库音节 ID。
@@ -587,7 +624,7 @@ mod tests {
             "开启 z/zh 模糊音时 xian+zh 应能匹配 xian+zai"
         );
 
-        // 零拷贝段 8 路径与无段 8 内存回退路径结果严格一致
+        // 段 8 倒排索引与无段 8 内存回退路径结果应完全一致
         let mut fallback_lex = Lexicon::open(&path).expect("二次加载词库失败");
         if fallback_lex.sec_abbr_idx.item_count > 0 {
             let mut tmp = Vec::with_capacity(fallback_lex.sec_phrases.item_count);
@@ -626,8 +663,71 @@ mod tests {
                     .into_iter()
                     .map(|m| m.text)
                     .collect();
-                assert_eq!(a, b, "段 8 零拷贝与回退索引在 {query:?} 上应完全一致");
+                assert_eq!(a, b, "段 8 与回退索引在 {query:?} 上应完全一致");
             }
         }
+    }
+
+    #[test]
+    fn malformed_olex_with_oob_single_index_is_rejected() {
+        // 构造合法校验和但单字索引越界的畸形 OLEX 文件，确认加载期安全拒绝而非查询期越界 panic。
+        let mut body = Vec::new();
+        let dir_size = 6 * DIR_ENTRY_SIZE;
+        body.resize(dir_size, 0u8);
+        let push_sec = |body: &mut Vec<u8>, payload: &[u8]| -> (u64, u64) {
+            let off = (HEADER_SIZE + body.len()) as u64;
+            body.extend_from_slice(payload);
+            (off, payload.len() as u64)
+        };
+        let pool_bytes = b"ni";
+        let (pool_off, pool_len) = push_sec(&mut body, pool_bytes);
+        // 段 1：2 项（0 为哨兵，1 指向 "ni"）
+        let mut sec1 = Vec::new();
+        sec1.extend_from_slice(&0u32.to_le_bytes());
+        sec1.extend_from_slice(&0u32.to_le_bytes());
+        sec1.extend_from_slice(&0u32.to_le_bytes());
+        sec1.extend_from_slice(&2u32.to_le_bytes());
+        let (s1_off, s1_len) = push_sec(&mut body, &sec1);
+        // 段 2：音节 1 声明 start=0, count=99（远超段 3 实际 0 条）
+        let mut sec2 = Vec::new();
+        sec2.extend_from_slice(&0u32.to_le_bytes());
+        sec2.extend_from_slice(&0u32.to_le_bytes());
+        sec2.extend_from_slice(&0u32.to_le_bytes());
+        sec2.extend_from_slice(&99u32.to_le_bytes());
+        let (s2_off, s2_len) = push_sec(&mut body, &sec2);
+        let (s3_off, s3_len) = push_sec(&mut body, &[]);
+        let (s4_off, s4_len) = push_sec(&mut body, &[]);
+        let (s8_off, s8_len) = push_sec(&mut body, &[]);
+
+        let entries: [(u32, u64, u64, u32); 6] = [
+            (SEC_SYLLABLE_STRINGS, s1_off, s1_len, 2),
+            (SEC_SINGLE_CHAR_INDEX, s2_off, s2_len, 2),
+            (SEC_SINGLE_CHARS, s3_off, s3_len, 0),
+            (SEC_PHRASES_2_4, s4_off, s4_len, 0),
+            (SEC_STRING_POOL, pool_off, pool_len, pool_bytes.len() as u32),
+            (SEC_PHRASE_ABBR_INDEX, s8_off, s8_len, 0),
+        ];
+        for (i, (k, off, len, cnt)) in entries.into_iter().enumerate() {
+            let b = i * DIR_ENTRY_SIZE;
+            body[b..b + 4].copy_from_slice(&k.to_le_bytes());
+            body[b + 4..b + 12].copy_from_slice(&off.to_le_bytes());
+            body[b + 12..b + 20].copy_from_slice(&len.to_le_bytes());
+            body[b + 20..b + 24].copy_from_slice(&cnt.to_le_bytes());
+        }
+        let digest = Sha256::digest(&body);
+        let mut raw = Vec::with_capacity(HEADER_SIZE + body.len());
+        raw.extend_from_slice(MAGIC);
+        raw.extend_from_slice(&VERSION.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&6u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 12]);
+        raw.extend_from_slice(digest.as_slice());
+        raw.extend_from_slice(&body);
+
+        let err = Lexicon::open_from_bytes(PathBuf::from("malformed.olex"), raw)
+            .err()
+            .expect("越界单字索引应被拒绝");
+        assert!(err.to_string().contains("单字索引"), "实际错误：{err}");
     }
 }

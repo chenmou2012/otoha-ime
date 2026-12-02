@@ -1,7 +1,6 @@
 //! 纯 Rust 原生实用输入工具（日期/时间/星期/时间戳/UUID/表达式计算器/Unicode）。
 //!
 //! 许可证：GPL-3.0-or-later
-//! 替代 rime-ice 中的多个 Lua 翻译器。
 
 use crate::storage::config::ToolsConfig;
 use chrono::{Datelike, Local};

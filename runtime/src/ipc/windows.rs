@@ -164,12 +164,35 @@ impl Write for OverlappedPipeWriter {
         }
         let err = unsafe { GetLastError() };
         if err == ERROR_IO_PENDING {
+            // 写入端限定超时，防止失响应客户端拖住推理工作线程持有的 writer 锁。
+            let wait = unsafe { WaitForSingleObject(self.event.0, 200) };
+            if wait == WAIT_OBJECT_0 {
+                let mut transferred: u32 = 0;
+                let done =
+                    unsafe { GetOverlappedResult(self.pipe.handle, &ov, &mut transferred, 1) };
+                if done != 0 {
+                    return Ok(transferred as usize);
+                }
+                return Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+            }
+            // 须在 CancelIoEx 之前保存等待错误码，避免后续排空调用覆盖 GetLastError()。
+            let wait_err = unsafe { GetLastError() };
+            // 超时或等待失败时必须先取消并等待内核排空，确保栈上的 OVERLAPPED 不会悬垂。
             let mut transferred: u32 = 0;
-            let done = unsafe { GetOverlappedResult(self.pipe.handle, &ov, &mut transferred, 1) };
-            if done != 0 {
+            let completed = unsafe {
+                CancelIoEx(self.pipe.handle, &ov);
+                GetOverlappedResult(self.pipe.handle, &ov, &mut transferred, 1)
+            };
+            if completed != 0 {
                 return Ok(transferred as usize);
             }
-            return Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+            if wait == WAIT_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "命名管道响应写入超时",
+                ));
+            }
+            return Err(io::Error::from_raw_os_error(wait_err as i32));
         }
         Err(io::Error::from_raw_os_error(err as i32))
     }

@@ -84,6 +84,11 @@ pub fn probe_ort_info() -> Result<OrtLoadedInfo> {
 }
 
 pub(super) fn ensure_ort_initialized() -> Result<()> {
+    static ORT_INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if ORT_INITIALIZED.get().is_some() {
+        return Ok(());
+    }
+    let _guard = ORT_INIT_LOCK.lock().unwrap();
     if ORT_INITIALIZED.get().is_some() {
         return Ok(());
     }

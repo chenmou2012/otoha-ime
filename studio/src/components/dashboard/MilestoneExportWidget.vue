@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 12：累计活跃里程碑、零明文隐私状态与脱敏 JSON / CSV 导出（无装饰图标盒）。 */
+/** 累计活跃里程碑、零明文隐私状态与脱敏 JSON / CSV 导出操作条。 */
 import { ref } from "vue";
 import { Check, Download, Trash2 } from "lucide-vue-next";
 import type { StatsOverview } from "../../types/runtime";

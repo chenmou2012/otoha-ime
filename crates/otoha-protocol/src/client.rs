@@ -46,9 +46,10 @@ pub use windows_impl::{current_user_pipe_sddl, current_user_sid_string};
 pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
     use anyhow::{Context, ensure};
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         os::unix::net::UnixStream,
     };
+    const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
     let mut stream = UnixStream::connect(endpoint)
         .with_context(|| format!("无法连接到 OtohaRuntime（{endpoint}）"))?;
     stream.set_read_timeout(Some(timeout))?;
@@ -56,8 +57,14 @@ pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Resul
     writeln!(stream, "{req}")?;
     stream.flush()?;
     let mut line = String::new();
-    let n = BufReader::new(stream).read_line(&mut line)?;
+    let n = BufReader::new(stream)
+        .take((MAX_RESPONSE_BYTES + 1) as u64)
+        .read_line(&mut line)?;
     ensure!(n > 0, "OtohaRuntime 关闭了连接");
+    ensure!(
+        n <= MAX_RESPONSE_BYTES && line.ends_with('\n'),
+        "OtohaRuntime 响应体超过上限或未完整结束"
+    );
     Ok(serde_json::from_str(&line)?)
 }
 
@@ -199,8 +206,9 @@ mod windows_impl {
             cancel_and_drain(handle, ov);
             Err(io::Error::new(io::ErrorKind::TimedOut, "命名管道读写超时"))
         } else {
+            let wait_err = unsafe { GetLastError() };
             cancel_and_drain(handle, ov);
-            Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))
+            Err(io::Error::from_raw_os_error(wait_err as i32))
         }
     }
 
@@ -291,6 +299,9 @@ mod windows_impl {
             let slice = &buf[..n];
             if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
                 out.extend_from_slice(&slice[..=pos]);
+                if out.len() > MAX_RESPONSE_BYTES {
+                    bail!("OtohaRuntime 响应体超过上限");
+                }
                 break;
             }
             out.extend_from_slice(slice);
@@ -299,6 +310,10 @@ mod windows_impl {
             }
         }
         ensure!(!out.is_empty(), "OtohaRuntime 关闭了连接");
+        ensure!(
+            out.ends_with(b"\n"),
+            "OtohaRuntime 响应体未完整结束"
+        );
         Ok(String::from_utf8(out).context("OtohaRuntime 返回了非法 UTF-8 响应")?)
     }
 

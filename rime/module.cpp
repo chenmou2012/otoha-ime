@@ -1,9 +1,8 @@
-// Otoha 极薄跨平台 librime 接入插件（Linux fcitx5-rime 与 Windows 小狼毫共用）。
+// Otoha 跨平台 librime 接入插件（Linux fcitx5-rime 与 Windows 小狼毫共用）。
 //
 // 许可证：GPL-3.0-or-later
-// 职责：彻底脱离 rime-ice / Prism / Table / Lua，所有切分、词库、神经排序、简繁、
-// 实用工具与自定义短语全部下沉至 otoha-runtime；本模块仅负责键位转发、动态字母表切段、
-// 同步 compose IPC 候选渲染、下划线字节查询与零明文数值遥测上报。
+// 职责：将拼音切分、词库检索、神经排序、简繁转换、实用工具与自定义短语统一下沉至 otoha-runtime；
+// 本模块负责键位转发、动态字母表切段、同步 compose IPC 候选渲染、下划线字节查询与零明文数值遥测。
 // 当 otoha-runtime 离线时不做本地词库兜底，仅显式展示只读提示「OtohaRuntime 离线」。
 
 #include "client_core.h"
@@ -291,7 +290,7 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
       std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
       auto it = g_rt.contexts.find(key);
       if (it == g_rt.contexts.end()) return;
-      auto& st = it->second;
+      auto& cur = it->second;
       auto* schema = engine->schema();
       if (!is_otoha_schema(schema)) return;
 
@@ -299,12 +298,12 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
       const std::string app = context->get_property("client_app");
       const bool prop_sensitive = context->get_property("otoha_sensitive") == "1";
       const bool privacy_blocked =
-          st.sensitive || prop_sensitive || g_rt.cfg.excluded_apps.count(app) > 0;
+          cur.sensitive || prop_sensitive || g_rt.cfg.excluded_apps.count(app) > 0;
 
       std::string source = "otoha_lex";
       size_t candidate_index = 0;
       std::string non_punct_text;
-      bool saw_punct_seg = st.pending_punct_auto_commit;
+      bool saw_punct_seg = cur.pending_punct_auto_commit;
       bool saw_otoha_word = false;
       bool saw_otoha_alt = false;
       bool saw_otoha_any = false;
@@ -353,27 +352,27 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
                                   source == "otoha_tool");
 
       if (!privacy_blocked && g_rt.cfg.stats_enabled && should_record && g_rt.ipc.is_connected()) {
-        J stat_ev = {{"session", st.wire_id},
+        J stat_ev = {{"session", cur.wire_id},
                      {"chars", chars},
                      {"syllables", chars},
                      {"source", source},
                      {"candidate_index", candidate_index},
                      {"input_scheme", g_rt.cfg.input_scheme},
-                     {"keystrokes", st.keystrokes},
-                     {"backspaces", st.backspaces},
+                     {"keystrokes", cur.keystrokes},
+                     {"backspaces", cur.backspaces},
                      {"aborts", 0},
                      {"punct_auto_commit", saw_punct_seg},
-                     {"tab_cycles", st.tab_cycles},
-                     {"tab_rescued", st.tab_cycles > 0 && source == "otoha_alt"},
-                     {"hint_shown", st.saw_hint_shown}};
+                     {"tab_cycles", cur.tab_cycles},
+                     {"tab_rescued", cur.tab_cycles > 0 && source == "otoha_alt"},
+                     {"hint_shown", cur.saw_hint_shown}};
         if (!app.empty()) stat_ev["app"] = app;
         J msg = {{"type", "commit_stats"}, {"event", std::move(stat_ev)}};
         if (!g_rt.ipc.send_only(msg.dump())) g_rt.on_disconnect();
       } else {
-        g_rt.notify_session_clear(st.wire_id);
+        g_rt.notify_session_clear(cur.wire_id);
       }
 
-      st.clear_all();
+      cur.clear_all();
     } catch (...) {
     }
   });
@@ -452,22 +451,11 @@ class OtohaProcessor : public rime::Processor {
     }
     const std::string raw = ctx->input();
 
-    // 在每次起句前尝试轻刷新配置，确保方案热切（尤其分号键位、每页候选数与数字后半角标点）立刻生效
+    // 在每次起句前轻刷新运行时配置（方案、分号键位、数字后半角标点等）。
+    // 注意：绝不能在 ProcessKeyEvent 内部调用 ApplySchema，否则会立即销毁当前 Processor 并使
+    // ConcreteEngine::ProcessKey 的处理器迭代器失效；每页候选数同步由外部 otoha_rime_sync_page_size 完成。
     if (raw.empty()) {
-      if (g_rt.ensure_synced(true)) {
-        // 与 Linux fcitx5-otoha 对齐：Windows 侧无 set_privacy 回调，直接在起句前热同步 page_size。
-        const int desired = std::clamp(g_rt.cfg.candidate_page_size, 3, 9);
-        if (auto* sc = engine_->schema(); sc && sc->config() && sc->page_size() != desired) {
-          const bool was_ascii = ctx->get_option("ascii_mode");
-          const bool was_full = ctx->get_option("full_shape");
-          const bool was_apunct = ctx->get_option("ascii_punct");
-          sc->config()->SetInt("menu/page_size", desired);
-          engine_->ApplySchema(new rime::Schema(sc->schema_id()));
-          ctx->set_option("ascii_mode", was_ascii);
-          ctx->set_option("full_shape", was_full);
-          ctx->set_option("ascii_punct", was_apunct);
-        }
-      }
+      (void)g_rt.ensure_synced(true);
       st.reset_cycle();
       st.reset_telemetry();
       if (!key_event.ctrl() && !key_event.alt() && !key_event.super()) {
@@ -1014,6 +1002,40 @@ size_t utf8_prefix_to_utf16_len(const std::string& s, size_t byte_len) {
   return u16;
 }
 
+/// 在 RimeProcessKey 外部安全同步当前会话 Schema 的每页候选数量。
+/// ApplySchema 会重建 Engine 内全部 Processor（触发旧 OtohaProcessor 析构并重置 ContextState），
+/// 因此必须在 ProcessKey 调用栈之外执行，并在重建后恢复用户的中英文、全半角与数字前导状态。
+void sync_session_page_size_locked(const rime::an<rime::Session>& session) {
+  if (!session) return;
+  auto* ctx = session->context();
+  if (!ctx || !ctx->input().empty() || !is_otoha_schema(session->schema())) return;
+  if (!g_rt.ensure_synced(true)) return;
+  const int desired = std::clamp(g_rt.cfg.candidate_page_size, 3, 9);
+  auto* sc = session->schema();
+  if (!sc || !sc->config() || sc->page_size() == desired) return;
+  const bool was_ascii = ctx->get_option("ascii_mode");
+  const bool was_full = ctx->get_option("full_shape");
+  const bool was_apunct = ctx->get_option("ascii_punct");
+  bool was_digit = false;
+  bool was_sensitive = false;
+  if (auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx)); it != g_rt.contexts.end()) {
+    was_digit = it->second.last_key_was_digit;
+    was_sensitive = it->second.sensitive;
+  }
+  sc->config()->SetInt("menu/page_size", desired);
+  session->ApplySchema(new rime::Schema(sc->schema_id()));
+  ctx = session->context();
+  if (ctx) {
+    ctx->set_option("ascii_mode", was_ascii);
+    ctx->set_option("full_shape", was_full);
+    ctx->set_option("ascii_punct", was_apunct);
+    if (auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx)); it != g_rt.contexts.end()) {
+      it->second.last_key_was_digit = was_digit;
+      it->second.sensitive = was_sensitive;
+    }
+  }
+}
+
 }  // namespace
 
 static void rime_otoha_initialize() {
@@ -1046,7 +1068,7 @@ static void rime_otoha_finalize() {
 
 RIME_REGISTER_MODULE(otoha)
 
-/// 轻量 C ABI 导出：供 Windows Weasel 直接查询当前候选页每项的神经下划线 UTF-16 长度（零 JSON 解析）。
+/// 轻量 C ABI 导出：供 Windows Weasel 直接查询当前候选页每项的神经下划线 UTF-16 长度。
 OTOHA_RIME_EXPORT size_t otoha_rime_page_underlines_utf16(uintptr_t id, size_t offset, size_t count,
                                                           size_t* out_utf16_lens) noexcept {
   if (!out_utf16_lens || count == 0) return 0;
@@ -1099,6 +1121,15 @@ OTOHA_RIME_EXPORT void otoha_rime_focus_out(uintptr_t id) noexcept {
   }
 }
 
+/// 轻量 C ABI 导出：在 RimeProcessKey 外部热同步每页候选数（供 Windows Weasel 按键前与聚焦时调用）。
+OTOHA_RIME_EXPORT void otoha_rime_sync_page_size(uintptr_t id) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    sync_session_page_size_locked(rime::Service::instance().GetSession(id));
+  } catch (...) {
+  }
+}
+
 OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message) noexcept {
   static thread_local std::string reply;
   try {
@@ -1125,22 +1156,8 @@ OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message)
         if (sensitive) {
           g_rt.sync_privacy(st, true, false);
           st.clear_all();
-        } else if (ctx->input().empty() && is_otoha_schema(session->schema())) {
-          // 起句前热同步每页候选数量：利用 librime 共享内存配置对象原地刷新 Schema，无需重新部署
-          if (g_rt.ensure_synced(true)) {
-            const int desired = std::clamp(g_rt.cfg.candidate_page_size, 3, 9);
-            auto* sc = session->schema();
-            if (sc && sc->config() && sc->page_size() != desired) {
-              const bool was_ascii = ctx->get_option("ascii_mode");
-              const bool was_full = ctx->get_option("full_shape");
-              const bool was_apunct = ctx->get_option("ascii_punct");
-              sc->config()->SetInt("menu/page_size", desired);
-              session->ApplySchema(new rime::Schema(sc->schema_id()));
-              ctx->set_option("ascii_mode", was_ascii);
-              ctx->set_option("full_shape", was_full);
-              ctx->set_option("ascii_punct", was_apunct);
-            }
-          }
+        } else {
+          sync_session_page_size_locked(session);
         }
       } else if (op == "focus_out") {
         g_rt.notify_session_clear(st.wire_id);

@@ -27,7 +27,7 @@
 
 namespace otoha {
 
-static constexpr size_t kMaxLineBytes = 65536;
+static constexpr size_t kMaxLineBytes = 256 * 1024;
 #ifdef _WIN32
 static constexpr uint64_t kAutostartCooldownUs = 5000000ULL;
 #endif
@@ -207,7 +207,7 @@ std::string IpcClient::resolve_endpoint() {
   if (override_sock && override_sock[0]) return override_sock;
   const char* runtime = std::getenv("XDG_RUNTIME_DIR");
   if (runtime && runtime[0]) return std::string(runtime) + "/otoha/worker.sock";
-  return "/tmp/otoha-worker.sock";
+  return "/tmp/otoha/worker.sock";
 #endif
 }
 

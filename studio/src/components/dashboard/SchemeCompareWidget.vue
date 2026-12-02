@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 11：全拼与各双拼方案的真实打字效率对比表（满宽贴边表格）。 */
+/** 全拼与各双拼方案的真实打字效率对比表。 */
 import type { SchemeStatsRow } from "../../types/runtime";
 
 defineProps<{ schemes: SchemeStatsRow[] }>();

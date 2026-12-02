@@ -18,20 +18,15 @@ Otoha 在本地单核 CPU 上运行整句拼音转汉字神经模型，提供 Li
 
 ## 实测表现
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/e01_ecosystem_pd_p1_zh.png" alt="OpenIME PD test2k 整句准确率与单核延迟" />
-      <br /><sub><b>OpenIME PD test2k</b> · 常规语料整句准确率与单核延迟</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/e01_ecosystem_ob_chal_p1_zh.png" alt="OtohaBench v1 Challenge 高难对抗句准确率与单核延迟" />
-      <br /><sub><b>OtohaBench v1 Challenge</b> · 高难对抗句准确率与单核延迟</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/assets/e01_ecosystem_overview_4bench_zh.png">
+    <img src="docs/assets/e01_ecosystem_ob_chal_p1_zh.png" alt="OtohaBench v1 Challenge 高难对抗句准确率与单核延迟（点击查看完整四基准总览）" width="820" />
+  </a>
+  <br />
+  <sub><b>OtohaBench v1 Challenge</b>（高难同音对抗集）· 点击图片查看 <a href="docs/assets/e01_ecosystem_overview_4bench_zh.png">完整四基准总览图</a>（含第三方 OpenIME PD / TP、自然句与对抗集）</sub>
+</p>
 
-<sub>测试条件：零上下文全拼整句冷启动、关闭个人学习、AMD Ryzen 7 H 255 单核单线程（Beam-5）。点击图表可查看大图。</sub>
+<sub>评测口径：零上下文全拼整句冷启动、关闭个人学习与模糊音、AMD Ryzen 7 H 255 单核单线程（<code>taskset -c 0</code>）。外部开源引擎均采用各自现行桌面默认或推荐配置（如水杉 MSIME <code>rerank-v2</code> ONNX <code>6x256/8x448</code>、青简词图+含章·通变重排 / 知意 1.4V2-L12、Rime 白霜+万象 LTS、Lime <code>dict-llm-v1</code> <code>n=400</code> 抽样）。图中 Otoha 曲线按音节序列推理（Beam-5）；不带隔音符的裸连全拼端到端 <code>compose</code> 实测为第三方 OpenIME PD <b>81.5%</b>（5.6 ms）、OtohaBench Challenge <b>74.5%</b>。</sub>
 
 ## 核心特性
 

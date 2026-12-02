@@ -1,4 +1,4 @@
-; =============================================================================
+﻿; =============================================================================
 ; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 一键安装脚本（Inno Setup 6）
 ;
 ; 特性：
@@ -14,7 +14,9 @@
 
 #define MyAppName "Otoha 音羽输入法 (over Rime + Weasel)"
 #define MyAppShortName "Otoha 音羽输入法"
-#define MyAppVersion "0.4.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.4.0"
+#endif
 #define MyAppPublisher "Otoha Project (over Rime + Weasel)"
 #define MyAppURL "https://github.com/sakura-madoromi/otoha-ime"
 
@@ -234,18 +236,21 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   OtohaData: String;
+  OtohaConfig: String;
   RimeData: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
     OtohaData := ExpandConstant('{localappdata}\Otoha');
+    OtohaConfig := ExpandConstant('{userappdata}\Otoha');
     RimeData := ExpandConstant('{userappdata}\OtohaRime');
-    if DirExists(OtohaData) or DirExists(RimeData) then begin
+    if DirExists(OtohaData) or DirExists(OtohaConfig) or DirExists(RimeData) then begin
       if MsgBox(
-        '是否同时删除 Otoha 的本地用户数据（包含已下载/导入的模型包、自定义短语、统计记录与独立 Rime 配置）？' + #13#10 +
+        '是否同时删除 Otoha 的本地用户数据（包含已下载/导入的模型包、配置、自定义短语、统计记录与独立 Rime 配置）？' + #13#10 +
         '（注：不会触碰您原有官方小狼毫 %APPDATA%\Rime 目录）',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2
       ) = IDYES then begin
         DelTree(OtohaData, True, True, True);
+        DelTree(OtohaConfig, True, True, True);
         DelTree(RimeData, True, True, True);
       end;
     end;

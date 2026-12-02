@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模糊音矩阵：1px 发丝网格分隔 6 组声母与 5 组韵母模糊音开关，零嵌套卡片。 */
+/** 模糊音矩阵：按声母（6 组）与韵母（5 组）分组控制模糊音开关。 */
 import ToggleSwitch from "../ui/ToggleSwitch.vue";
 import type { FuzzyPinyinConfig } from "../../types/runtime";
 

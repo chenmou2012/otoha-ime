@@ -1,7 +1,7 @@
-// Otoha 零 rime-ice 独立端到端验收套件（真实 patched fcitx5-rime + librime-otoha + ONNX 守护进程）。
+// Otoha Rime 接入层端到端验收套件（patched fcitx5-rime + librime-otoha + ONNX 守护进程）。
 //
 // 许可证：GPL-3.0-or-later
-// 严格在隔离沙盒运行，不触碰桌面 Fcitx D-Bus 会话，也不依赖任何 rime-ice 词库文件。
+// 严格在隔离沙盒运行，不触碰桌面 Fcitx D-Bus 会话，也不依赖宿主机词库文件。
 
 #include "ipc_client.h"
 #include "rimeengine.h"
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
               return false;
             }
 
-            // 1. 零 rime-ice 独立全拼：每键严格单次绘制（零闪烁）+ 原生神经下划线
+            // 1. 独立全拼：每键单次绘制，首位带神经预测下划线
             const int uiBefore = inputPanelPaints;
             type("woaixiedaima");
             require(inputPanelPaints == uiBefore + 12,

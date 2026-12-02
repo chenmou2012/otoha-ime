@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 9：24 小时输入活跃节律热力矩阵（1px 建筑格栅，无松散圆角卡片）。 */
+/** 24 小时输入活跃节律热力矩阵。 */
 import { computed } from "vue";
 import type { HourlyPoint } from "../../types/runtime";
 

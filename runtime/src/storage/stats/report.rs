@@ -200,16 +200,16 @@ impl StatsStore {
             params![min_day],
             |r| {
                 let mut lh = [0u64; 12];
-                for i in 0..12 {
-                    lh[i] = r.get::<_, i64>(27 + i)? as u64;
+                for (i, slot) in lh.iter_mut().enumerate() {
+                    *slot = r.get::<_, i64>(27 + i)? as u64;
                 }
                 let mut mh = [0u64; 8];
-                for i in 0..8 {
-                    mh[i] = r.get::<_, i64>(39 + i)? as u64;
+                for (i, slot) in mh.iter_mut().enumerate() {
+                    *slot = r.get::<_, i64>(39 + i)? as u64;
                 }
                 let mut lenh = [0u64; 6];
-                for i in 0..6 {
-                    lenh[i] = r.get::<_, i64>(47 + i)? as u64;
+                for (i, slot) in lenh.iter_mut().enumerate() {
+                    *slot = r.get::<_, i64>(47 + i)? as u64;
                 }
                 Ok((
                     r.get::<_, i64>(0)? as u64,
@@ -442,8 +442,8 @@ impl StatsStore {
             let msum = r.get::<_, f64>(6)?;
             let mcnt = r.get::<_, i64>(7)? as u64;
             let mut mh = [0u64; 12];
-            for i in 0..12 {
-                mh[i] = r.get::<_, i64>(8 + i)? as u64;
+            for (i, slot) in mh.iter_mut().enumerate() {
+                *slot = r.get::<_, i64>(8 + i)? as u64;
             }
             Ok(ModelStatsRow {
                 model_id,

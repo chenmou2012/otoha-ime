@@ -444,6 +444,11 @@ pub fn read_and_verify_manifest(dir: &Path) -> Result<OmpManifest> {
     );
     let manifest_bytes = fs::read(&manifest_path)?;
     let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
+    let complete_meta = fs::metadata(&complete_path)?;
+    ensure!(
+        complete_meta.len() <= 64 * 1024,
+        "COMPLETE 锚点文件体积异常过大"
+    );
     let complete_text = fs::read_to_string(&complete_path)?;
     let has_spec = complete_text
         .lines()

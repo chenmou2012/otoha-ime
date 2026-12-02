@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 2：平均码长、退格回改率、放弃率与标点顶屏，平铺发丝网格无嵌套卡片。 */
+/** 平均码长、退格回改率、放弃率与标点顶屏指标面板。 */
 import type { StatsOverview } from "../../types/runtime";
 
 defineProps<{ overview: StatsOverview }>();

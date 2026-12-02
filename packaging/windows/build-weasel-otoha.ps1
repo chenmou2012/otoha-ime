@@ -264,7 +264,7 @@ foreach ($optDll in @("WinSparkle.dll", "winsparkle.dll")) {
   }
 }
 
-# 复制独立 Otoha Rime 方案与清爽默认配置（零 rime-ice）
+# 复制独立 Otoha Rime 方案与默认面板配置
 Copy-Item -Force (Join-Path $RepoRoot "rime\otoha.schema.yaml") (Join-Path $StageData "otoha.schema.yaml")
 Copy-Item -Force (Join-Path $ScriptDir "data\default.yaml") (Join-Path $StageData "default.yaml")
 Copy-Item -Force (Join-Path $ScriptDir "data\weasel.yaml") (Join-Path $StageData "weasel.yaml")

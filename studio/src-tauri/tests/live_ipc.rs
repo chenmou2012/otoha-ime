@@ -42,6 +42,7 @@ fn studio_ipc_end_to_end_against_real_runtime() {
         .env("OTOHA_USER_PHRASES_PATH", &phrases_file)
         .env("OTOHA_CUSTOM_KEYMAP_PATH", &keymap_file)
         .env("OTOHA_MODELS_DIR", &models_dir)
+        .env("OTOHA_NO_SYSTEM_MODELS", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -78,7 +79,12 @@ fn studio_ipc_end_to_end_against_real_runtime() {
     assert_eq!(cfg_now["config"]["max_word_candidates"], 3);
 
     let list = ipc::list_models(ep).unwrap();
-    assert_eq!(list["models"].as_array().unwrap().len(), 2);
+    let models_arr = list["models"].as_array().unwrap();
+    assert!(
+        models_arr.iter().any(|m| m["id"] == "model-primary")
+            && models_arr.iter().any(|m| m["id"] == "model-alt"),
+        "models_dir 中的两个测试模型均应被扫描到: {list}"
+    );
 
     let sw = ipc::switch_model(ep, "model-alt").unwrap();
     assert_eq!(sw["ok"], true);

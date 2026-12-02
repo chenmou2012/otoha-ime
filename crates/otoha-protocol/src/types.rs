@@ -143,7 +143,7 @@ pub struct RuntimeConfig {
     pub fuzzy_pinyin: FuzzyPinyinConfig,
     #[serde(default = "default_beam_width")]
     pub beam_width: usize,
-    /// E05-M9 自适应 Beam 剪枝阈值（nats；0.0 表示关闭，推荐 5.5）
+    /// 自适应 Beam 剪枝阈值（nats；0.0 表示关闭，推荐 5.5）：非末步时裁剪落后最优路径超过该阈值的分支。
     #[serde(default = "default_beam_prune_gap")]
     pub beam_prune_gap: f32,
     #[serde(default = "default_max_seg_paths")]

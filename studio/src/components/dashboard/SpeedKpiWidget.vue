@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 1：打字速度（CPM）、击键速度（KPM）与 10 秒滑窗峰值，平铺发丝网格无嵌套卡片。 */
+/** 打字速度（CPM）、击键速度（KPM）与 10 秒滑窗峰值面板。 */
 import type { StatsOverview } from "../../types/runtime";
 
 defineProps<{ overview: StatsOverview }>();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 3：神经引擎核心指标（首选命中率、神经辅助率、缓存命中与多路径切分占比）。 */
+/** 神经引擎核心指标面板（首选命中率、神经辅助率、缓存命中与多路径切分占比）。 */
 import type { StatsOverview } from "../../types/runtime";
 
 defineProps<{ overview: StatsOverview }>();

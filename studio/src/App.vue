@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Otoha Studio 主壳层：对齐 Neuro OJ 精密终端布局（可折叠分组侧栏、面包屑顶栏、Ctrl+K 命令面板与底部状态栏）。 */
+/** Otoha Studio 主壳层：可折叠分组侧栏、面包屑顶栏、Ctrl+K 命令面板与底部状态栏。 */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -559,12 +559,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-screen w-screen overflow-hidden bg-bg-page text-text">
-    <!-- 左侧 NOJ 风格可折叠分组导航栏 -->
+    <!-- 左侧可折叠分组导航栏 -->
     <aside
       class="flex shrink-0 flex-col border-r border-border bg-bg-panel transition-[width] duration-150"
       :class="sidebarCollapsed ? 'w-12' : 'w-[216px]'"
     >
-      <!-- 终端风格无框品牌栏 -->
+      <!-- 侧栏品牌标识 -->
       <div
         class="flex h-11 shrink-0 items-center border-b border-border"
         :class="sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'"
@@ -574,11 +574,17 @@ onBeforeUnmount(() => {
           <span class="ml-1 text-[13px] font-bold tracking-tight text-text">otoha</span>
           <span class="text-[11px] text-text-muted">://studio</span>
         </div>
-        <span v-else class="text-xs font-bold text-primary" title="Otoha Studio v0.3">&gt;_</span>
-        <span v-if="!sidebarCollapsed" class="text-[10px] text-text-muted">v0.3</span>
+        <span
+          v-else
+          class="text-xs font-bold text-primary"
+          :title="`Otoha Studio ${status?.runtime_version ? 'v' + status.runtime_version : 'v0.4'}`"
+        >&gt;_</span>
+        <span v-if="!sidebarCollapsed" class="text-[10px] text-text-muted">
+          {{ status?.runtime_version ? `v${status.runtime_version}` : "v0.4" }}
+        </span>
       </div>
 
-      <!-- 分组扁平导航项（无边框堆砌，选中态仅用 primary-bg + primary 文本） -->
+      <!-- 分组导航菜单 -->
       <nav class="flex-1 overflow-y-auto py-2" :class="sidebarCollapsed ? 'px-1.5' : 'px-2'">
         <div
           v-for="(group, gIdx) in NAV_GROUPS"
@@ -666,11 +672,11 @@ onBeforeUnmount(() => {
 
     <!-- 右侧主工作区 -->
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <!-- NOJ 风格紧凑顶栏：折叠按钮 + 终端面包屑 + Ctrl+K 命令框 + 发丝分隔状态 -->
+      <!-- 顶栏：折叠按钮、面包屑、Ctrl+K 命令入口与实时状态 -->
       <header
         class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-bg-panel px-3"
       >
-        <!-- 左：折叠按钮与终端面包屑 -->
+        <!-- 左侧：折叠按钮与路径面包屑 -->
         <div class="flex min-w-0 items-center gap-2 text-xs">
           <button
             type="button"
@@ -691,7 +697,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 中：NOJ Ctrl+K 终端命令面板入口 -->
+        <!-- 中部：Ctrl+K 命令面板入口 -->
         <button
           type="button"
           class="hidden w-64 items-center justify-between gap-2 rounded-[3px] border border-border bg-bg-sunken px-2.5 py-1 text-xs text-text-muted transition-colors hover:border-border-strong hover:text-text sm:flex"
@@ -706,7 +712,7 @@ onBeforeUnmount(() => {
           </kbd>
         </button>
 
-        <!-- 右：发丝分隔实时状态与主题切换（无彩色药丸气泡） -->
+        <!-- 右侧：实时状态与主题切换 -->
         <div class="flex shrink-0 items-center divide-x divide-border text-xs">
           <div class="flex items-center gap-1.5 pr-2.5">
             <span
@@ -905,7 +911,7 @@ onBeforeUnmount(() => {
       </footer>
     </div>
 
-    <!-- NOJ 终端命令面板 -->
+    <!-- 命令面板 -->
     <CommandPalette
       :open="paletteOpen"
       :commands="paletteCommands"

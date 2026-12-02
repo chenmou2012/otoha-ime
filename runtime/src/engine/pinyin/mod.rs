@@ -40,13 +40,16 @@ pub struct ParseResult {
     /// 若 `restored == true`，保留主 Token 切分片段供短词直查与前缀展示。
     pub raw_tokens: Vec<String>,
     /// 若 `restored == true`，记录每条还音路径相对主路径（下标 0）的词图对数先验差（<= 0.0），
-    /// 供阶段二神经多路径合并执行贝叶斯联合打分，避免低熵罕见音节路径仅凭条件概率反超常见词。
+    /// 供神经多路径合并执行贝叶斯联合打分，避免低熵罕见音节路径仅凭条件概率反超常见词。
     pub path_prior_deltas: Vec<f32>,
 }
 
 
 /// 将标准拼音音节拆分为 (声母, 韵母)。
 pub(super) fn split_initial_final(syl: &str) -> (&str, &str) {
+    if syl.is_empty() {
+        return ("", "");
+    }
     if let Some(rest) = syl.strip_prefix("zh") {
         return ("zh", rest);
     }
@@ -59,8 +62,10 @@ pub(super) fn split_initial_final(syl: &str) -> (&str, &str) {
     let first = syl.as_bytes()[0];
     if matches!(first, b'a' | b'e' | b'o') {
         ("", syl)
-    } else {
+    } else if syl.is_char_boundary(1) {
         (&syl[0..1], &syl[1..])
+    } else {
+        ("", syl)
     }
 }
 
@@ -148,14 +153,15 @@ impl CompiledDoublePinyin {
                     "sh" => def.sh_key,
                     other => other.chars().next().unwrap(),
                 };
-                // j/q/x/y 后的 u/ue/uan/un 兼容 v 映射
+                // j/q/x/y 后的 u 实际发 ü 音，兼容映射到 v 键位。
                 let mut fin_keys = def.finals.get(fin).cloned().unwrap_or_default();
-                if matches!(init, "j" | "q" | "x" | "y") && fin == "u" {
-                    if let Some(vk) = def.finals.get("v") {
-                        for &k in vk {
-                            if !fin_keys.contains(&k) {
-                                fin_keys.push(k);
-                            }
+                if matches!(init, "j" | "q" | "x" | "y")
+                    && fin == "u"
+                    && let Some(vk) = def.finals.get("v")
+                {
+                    for &k in vk {
+                        if !fin_keys.contains(&k) {
+                            fin_keys.push(k);
                         }
                     }
                 }
@@ -174,7 +180,7 @@ impl CompiledDoublePinyin {
             });
         }
         for list in &mut by_first {
-            list.sort_by(|&a, &b| lex.top_single_weight(b).cmp(&lex.top_single_weight(a)));
+            list.sort_by_key(|&id| std::cmp::Reverse(lex.top_single_weight(id)));
         }
 
         Self {
@@ -259,7 +265,7 @@ impl PinyinEngine {
             }
         }
         for list in full_prefix.values_mut() {
-            list.sort_by(|&a, &b| lex.top_single_weight(b).cmp(&lex.top_single_weight(a)));
+            list.sort_by_key(|&id| std::cmp::Reverse(lex.top_single_weight(id)));
             list.dedup();
         }
 
@@ -455,7 +461,7 @@ impl PinyinEngine {
             let mut cands: Vec<Cand> = Vec::new();
             let max_end = (pos + 6).min(n);
             let mut edge_order = 0usize;
-            // 最长音节优先（与原 Speller 逆序遍历一致）
+            // 逆序优先匹配最长合法音节，减少短音节拆分歧义。
             for end in (pos + 1..=max_end).rev() {
                 let seg = &raw[pos..end];
                 if seg.contains('\'') {
@@ -593,6 +599,9 @@ impl PinyinEngine {
             if split == 0 {
                 break;
             }
+            if !raw.is_char_boundary(split) {
+                continue;
+            }
             let tail = &raw[split..];
             if self.collect_tail_syllable_ids(scheme, tail).is_empty() {
                 continue;
@@ -629,6 +638,9 @@ impl PinyinEngine {
             // 末尾误敲非法字符（如 `nhaov`）时向前回退至多 4 字节尝试最长可还音前缀，避免候选栏闪烁
             let min_split = raw.len().saturating_sub(4).max(2);
             for split in (min_split..raw.len()).rev() {
+                if !raw.is_char_boundary(split) {
+                    continue;
+                }
                 if let Some((paths, raw_tokens, path_prior_deltas)) =
                     self.restore_full_pinyin_paths(&raw[..split], base, max_paths, fuzzy, lex)
                 {
@@ -646,6 +658,9 @@ impl PinyinEngine {
 
         // 优先级 4：温和前缀恢复（末尾多声母续打或双拼误敲非法双键时保留最长有效前缀）
         for split in (1..raw.len()).rev() {
+            if !raw.is_char_boundary(split) {
+                continue;
+            }
             if self.is_double_pinyin(scheme) && split % 2 != 0 && !raw[..split].contains('\'') {
                 continue;
             }
@@ -863,5 +878,15 @@ mod tests {
         // 6. 关闭 abbr_pinyin_enabled 时彻底关闭还音
         let off = engine.parse_with_tail("full_pinyin", "wshizgr", 0, 3, 1, false, None, &lex);
         assert!(!off.restored);
+
+        // 7. 非 ASCII 或空输入不得触发 UTF-8 字节边界切片 panic
+        assert_eq!(split_initial_final(""), ("", ""));
+        assert_eq!(split_initial_final("测试"), ("", "测试"));
+        for bad in ["测试", "ni好", "好ni", "zh测", "中"] {
+            let _ = engine.split_initial_tokens(bad);
+            let _ = engine.longest_full_prefix_len(bad);
+            let _ = engine.parse_with_tail("full_pinyin", bad, 0, 3, 1, true, None, &lex);
+            let _ = engine.parse_with_tail("flypy", bad, 0, 3, 1, false, None, &lex);
+        }
     }
 }

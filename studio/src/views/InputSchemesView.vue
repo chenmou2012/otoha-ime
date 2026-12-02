@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 输入方案与模糊音页：9 套方案采用 1px 建筑格栅矩阵，单机即时热切换并联动下方键位图谱。 */
+/** 输入方案与模糊音页：支持 9 套方案单击即时热切换并联动下方键位图谱。 */
 import { computed, ref, watch } from "vue";
 import { Pencil } from "lucide-vue-next";
 import DoublePinyinKeyboard from "../components/schemes/DoublePinyinKeyboard.vue";
@@ -88,7 +88,7 @@ function handleSaveCustom(def: DoublePinyinDef) {
       </button>
     </div>
 
-    <!-- 9 套方案：1px 建筑格栅矩阵（绝非 9 张松散浮动卡片） -->
+    <!-- 9 套输入方案网格 -->
     <section class="panel-surface overflow-hidden">
       <div class="grid grid-cols-1 gap-px bg-border sm:grid-cols-2 lg:grid-cols-3">
         <div

@@ -97,7 +97,9 @@ pub fn install_omp_into(src: &Path, user_models_dir: &Path) -> Result<(LoadedPac
         && let Ok(m) = read_and_verify_manifest(src)
     {
         let dst = user_models_dir.join(&m.metadata.model_id);
-        if fs::canonicalize(src).ok() == fs::canonicalize(&dst).ok() {
+        if let (Ok(src_canon), Ok(dst_canon)) = (fs::canonicalize(src), fs::canonicalize(&dst))
+            && src_canon == dst_canon
+        {
             let pack = LoadedPack::load(&dst)?;
             return Ok((pack, m.metadata.model_id, dst));
         }

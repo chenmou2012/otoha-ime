@@ -32,6 +32,9 @@ if [[ $# -ge 1 && "$1" != --* ]]; then
   if [[ -f "$1" ]]; then
     lex_args=(--lexicon "$(readlink -f "$1")")
     shift
+  elif [[ "$1" == *.olex || "$1" == *.bin ]]; then
+    echo "错误：指定的词库文件不存在：$1" >&2
+    exit 1
   fi
 fi
 

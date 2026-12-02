@@ -15,16 +15,16 @@ pub(super) fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     let mut s1 = 0.0f32;
     let mut s2 = 0.0f32;
     let mut s3 = 0.0f32;
-    let mut a_chunks = a.chunks_exact(4);
-    let mut b_chunks = b.chunks_exact(4);
-    for (ac, bc) in a_chunks.by_ref().zip(b_chunks.by_ref()) {
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
         s0 += ac[0] * bc[0];
         s1 += ac[1] * bc[1];
         s2 += ac[2] * bc[2];
         s3 += ac[3] * bc[3];
     }
     let mut sum = (s0 + s1) + (s2 + s3);
-    for (&x, &y) in a_chunks.remainder().iter().zip(b_chunks.remainder()) {
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
         sum += x * y;
     }
     sum
@@ -65,8 +65,8 @@ pub(super) fn hashes_into(
         for h in 0..heads {
             let coeffs = &e.coefficients[h];
             let mut hash = l0 * coeffs[0];
-            for i in 1..order {
-                hash ^= lag(i) * coeffs[i];
+            for (i, &coeff) in coeffs.iter().enumerate().take(order).skip(1) {
+                hash ^= lag(i) * coeff;
             }
             let col = row_offset + h;
             out.push(hash.rem_euclid(e.bucket_sizes[col]) + e.offsets[col]);
@@ -152,8 +152,8 @@ pub fn hashes(history: &[usize], token: usize, e: &Engram, max: usize, heads: us
         for h in 0..heads {
             let coeffs = &e.coefficients[h];
             let mut hash = l0 * coeffs[0];
-            for i in 1..order {
-                hash ^= lag(i) * coeffs[i];
+            for (i, &coeff) in coeffs.iter().enumerate().take(order).skip(1) {
+                hash ^= lag(i) * coeff;
             }
             let col = row_offset + h;
             result.push(hash.rem_euclid(e.bucket_sizes[col]) + e.offsets[col]);
@@ -170,8 +170,6 @@ pub(super) fn gather_rows(src: &[f32], row_stride: usize, parents: &[usize], dst
         dst.extend_from_slice(&src[off..off + row_stride]);
     }
 }
-
-/// 流式计算文件字节长度与 SHA-256 摘要，避免为大型 ONNX 文件整块分配临时缓冲。
 
 /// 主路径对数概率低于该阈值时才触发 +1 音节拆分路径；等长切分路径始终参与评估。
 pub const MULTIPATH_PRIMARY_SCORE_THRESHOLD: f32 = -0.20;

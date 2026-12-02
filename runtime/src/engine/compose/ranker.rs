@@ -107,7 +107,7 @@ fn format_sentence_diff_summary(
         let mut expanded: Vec<(usize, usize)> = Vec::with_capacity(runs.len());
         for (ri, &(mut l, mut r)) in runs.iter().enumerate() {
             if r - l == 1 {
-                let can_left = l > 0 && expanded.last().is_none_or(|b| l - 1 >= b.1);
+                let can_left = l > 0 && expanded.last().is_none_or(|b| l > b.1);
                 let can_right = r < n && runs.get(ri + 1).is_none_or(|nxt| r < nxt.0);
                 if can_left && is_dict_pair(alt_path, &ac, l - 1) {
                     l -= 1;
@@ -600,7 +600,11 @@ pub(super) fn apply_s2t_if_enabled(
         } else if c.underline_bytes >= c.text.len() {
             usize::MAX
         } else {
-            c.text[..c.underline_bytes].chars().count()
+            let mut ul_end = c.underline_bytes;
+            while ul_end > 0 && !c.text.is_char_boundary(ul_end) {
+                ul_end -= 1;
+            }
+            c.text[..ul_end].chars().count()
         };
         let trad = lex.convert_s2t(&c.text);
         c.underline_bytes = if ul_chars == 0 {

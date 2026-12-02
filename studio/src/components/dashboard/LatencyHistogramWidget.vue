@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 7：推理延迟 12 桶直方图、分位仪与自适应剪枝省算力指标（无嵌套卡片）。 */
+/** 推理延迟 12 桶直方图、延迟分位统计与自适应剪枝比例。 */
 import { computed } from "vue";
 import type { StatsOverview } from "../../types/runtime";
 

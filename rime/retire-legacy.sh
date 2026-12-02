@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Remove registrations and old standalone binaries without touching Rime,
-# current input sessions, the model packs, keys, or encrypted captures.
+# 归档并清理早期独立实验注册项与二进制，不影响当前 Rime 配置、模型包或脱敏统计。
 set -euo pipefail
 umask 077
 base="$HOME/.local/share/otoha/retired-standalone"
@@ -16,4 +15,4 @@ for file in "$HOME/.local/share/fcitx5/addon/otoha.conf" \
     mv "$file" "$target"
   fi
 done
-printf '%s\n' 'Legacy standalone registrations and binaries retired. Current Rime was not restarted.'
+printf '%s\n' '已清理旧版独立注册项与二进制，未重启当前 Rime 进程。'

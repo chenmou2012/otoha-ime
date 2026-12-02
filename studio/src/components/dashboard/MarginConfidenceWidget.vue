@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 6：神经网络 Top1–Top2 分差置信度直方图与 Tab 轮换救回漏斗（无嵌套卡片）。 */
+/** 神经网络 Top1–Top2 分差置信度直方图与 Tab 轮换救回统计。 */
 import { computed } from "vue";
 import type { StatsOverview } from "../../types/runtime";
 

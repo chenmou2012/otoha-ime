@@ -426,27 +426,36 @@ fn upsert_weasel_custom_yaml(existing: &str, inline_preedit: bool, horizontal: b
     };
 
     let mut out_lines: Vec<String> = Vec::new();
-    let mut saw_patch = false;
+    let mut in_patch = false;
     let mut updated_inline = false;
     let mut updated_horiz = false;
     let mut patch_idx: Option<usize> = None;
 
     for raw_line in existing.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim_end_matches('\r');
-        if !saw_patch && line.trim() == "patch:" {
-            saw_patch = true;
+        let trimmed = line.trim();
+        let is_top_level = !line.is_empty() && !line.starts_with([' ', '\t', '#']);
+        if patch_idx.is_none()
+            && is_top_level
+            && (trimmed == "patch:" || trimmed == "patch: {}")
+        {
+            in_patch = true;
             patch_idx = Some(out_lines.len());
-            out_lines.push(line.to_owned());
+            out_lines.push("patch:".to_owned());
             continue;
         }
-        if saw_patch && is_key(line, "style/inline_preedit") {
+        // 遇到下一个顶层键时退出 patch 块，避免误改文件其它顶层配置段。
+        if in_patch && is_top_level {
+            in_patch = false;
+        }
+        if in_patch && is_key(line, "style/inline_preedit") {
             if !updated_inline {
                 out_lines.push(inline_line.clone());
                 updated_inline = true;
             }
             continue;
         }
-        if saw_patch && is_key(line, "style/horizontal") {
+        if in_patch && is_key(line, "style/horizontal") {
             if !updated_horiz {
                 out_lines.push(horiz_line.clone());
                 updated_horiz = true;
@@ -465,6 +474,17 @@ fn upsert_weasel_custom_yaml(existing: &str, inline_preedit: bool, horizontal: b
         if !updated_horiz {
             out_lines.insert(insert_pos, horiz_line);
         }
+        let mut joined = out_lines.join("\n");
+        joined.push('\n');
+        joined
+    } else if out_lines.iter().any(|l| !l.trim().is_empty()) {
+        // 文件已有注释或其它顶层配置但尚无 patch 块时，保留原内容并在末尾追加 patch 块。
+        if out_lines.last().is_some_and(|l| !l.trim().is_empty()) {
+            out_lines.push(String::new());
+        }
+        out_lines.push("patch:".to_owned());
+        out_lines.push(inline_line);
+        out_lines.push(horiz_line);
         let mut joined = out_lines.join("\n");
         joined.push('\n');
         joined
@@ -802,5 +822,25 @@ mod tests {
         assert!(merged.contains("  \"style/inline_preedit\": true\n"));
         assert!(merged.contains("  \"style/horizontal\": false\n"));
         assert_eq!(merged.matches("style/inline_preedit").count(), 1);
+
+        // 支持 patch: {} 写法并展开为块映射。
+        let empty_patch = "patch: {}\n";
+        let expanded = upsert_weasel_custom_yaml(empty_patch, false, true);
+        assert!(expanded.starts_with("patch:\n"));
+        assert!(expanded.contains("  \"style/inline_preedit\": false\n"));
+        assert!(expanded.contains("  \"style/horizontal\": true\n"));
+
+        // 保留既有注释或顶层配置并在末尾追加 patch 块。
+        let commented = "# 用户自定义注释\ncustomization:\n  distribution_code_name: OtohaWeasel\n";
+        let appended = upsert_weasel_custom_yaml(commented, true, true);
+        assert!(appended.contains("# 用户自定义注释\n"));
+        assert!(appended.contains("customization:\n"));
+        assert!(appended.contains("patch:\n  \"style/inline_preedit\": true\n"));
+
+        // patch 块之后的顶层配置段不受影响。
+        let with_tail = "patch:\n  style/font_point: 14\nother_section:\n  style/inline_preedit: false\n";
+        let kept_tail = upsert_weasel_custom_yaml(with_tail, true, false);
+        assert!(kept_tail.contains("other_section:\n  style/inline_preedit: false\n"));
+        assert!(kept_tail.contains("patch:\n  \"style/inline_preedit\": true\n  \"style/horizontal\": false\n  style/font_point: 14\n"));
     }
 }

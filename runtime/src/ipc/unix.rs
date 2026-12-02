@@ -43,7 +43,18 @@ pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()
         if shared.shutdown_flag.load(Ordering::SeqCst) {
             break;
         }
-        let stream = stream?;
+        // 单次 accept 失败（如对端中途断开或瞬时文件描述符不足）不应导致整个守护进程退出。
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                if shared.shutdown_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                eprintln!("警告：Unix 监听接收连接失败（已忽略并继续监听）：{e}");
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        };
         if shared.shutdown_flag.load(Ordering::SeqCst) {
             break;
         }
@@ -65,11 +76,16 @@ pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()
             eprintln!("警告：本地客户端连接数已达上限，拒绝新连接");
             continue;
         };
-        let writer = Arc::new(Mutex::new(stream.try_clone()?));
-        writer
-            .lock()
-            .unwrap()
-            .set_write_timeout(Some(Duration::from_millis(100)))?;
+        let Ok(cloned) = stream.try_clone() else {
+            continue;
+        };
+        if cloned
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+        {
+            continue;
+        }
+        let writer = Arc::new(Mutex::new(cloned));
         let s = shared.clone();
         thread::spawn(move || {
             let _permit = permit;

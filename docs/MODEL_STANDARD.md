@@ -37,7 +37,7 @@
 ├── lm_head.bin            # [必需] 神经部件 3：外部共享词表嵌入与输出投影矩阵
 ├── lexicon.olex           # [必需] 经典词库二进制文件（OLEX v1，与 manifest.syllables 对齐）
 ├── lexicon_rules.json     # [可选] 经典词库声明式规则（融合策略/提权/屏蔽/多音字补充，<= 4 MiB）
-├── model_card.md          # [推荐] 模型卡说明
+├── MODEL_CARD.md          # [推荐] 模型卡说明
 ├── LICENSE-NEURAL.txt     # [推荐] 神经权重许可证全文（官方模型为 Apache-2.0）
 ├── LICENSE-LEXICON.txt    # [推荐] 经典词库许可证全文
 └── NOTICE                 # [推荐] 第三方组件与词库来源致谢
@@ -158,10 +158,11 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
   - `0..4`：魔数 `b"OLEX"`
   - `4..8`：`version: u32 = 1`
   - `8..12`：`flags: u32`（`bit 0 = 含简繁段`, `bit 1 = 含 Emoji 段`, `bit 2 = 含全拼简码声母倒排段`）
-  - `12..16`：`section_count: u32`
-  - `16..20`：`syllable_count: u32`（1-based 排序 ID，0 为哨兵）
-  - `20..64`：保留补零
-- **段目录（每项 24 字节，紧接文件头）**：`section_id: u32`、`reserved: u32`、`offset: u64`（8 字节对齐）、`byte_len: u64`（或与条目计数配对，详见 `runtime/src/engine/lexicon/mod.rs`）。
+  - `12..16`：`syllable_count: u32`（1-based 排序 ID，0 为哨兵，上限 `32700`）
+  - `16..20`：`section_count: u32`
+  - `20..32`：保留补零（12 字节）
+  - `32..64`：`body_sha256: [u8; 32]`（对偏移 `64..EOF` 正文载荷计算的 SHA-256 摘要）
+- **段目录（每项 24 字节，紧接文件头，小端 `<IQQI`）**：`kind: u32`、`offset: u64`（8 字节对齐，相对文件头偏移）、`byte_len: u64`、`item_count: u32`（详见 `runtime/src/engine/lexicon/mod.rs`）。
 - **标准段编号**：
   - `1`：音节字符串表（`SEC_SYLLABLE_STRINGS`，必需）
   - `2`：单字索引表（`SEC_SINGLE_CHAR_INDEX`，必需）

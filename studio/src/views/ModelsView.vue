@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 本地模型包管理与解码参数表：单列表行式检视器，无嵌套滑块小卡片。 */
+/** 本地模型包管理与解码参数配置页。 */
 import { ref, watch } from "vue";
 import { RefreshCw } from "lucide-vue-next";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
@@ -218,7 +218,7 @@ function handleImport() {
       </div>
     </section>
 
-    <!-- 解码参数检视表（干净单列 divide-y，绝非 6 个嵌套滑块卡片） -->
+    <!-- 解码参数配置表 -->
     <section v-if="config" class="panel-surface overflow-hidden">
       <header class="flex h-8 items-center justify-between border-b border-border bg-bg-sunken/70 px-3">
         <h2 class="text-xs font-semibold tracking-wide text-text-secondary">

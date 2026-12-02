@@ -190,7 +190,7 @@ impl StatsStore {
         entry.beam_steps_pruned += beam_steps_pruned as i64;
     }
 
-    /// 兼容旧调用签名。
+    /// 简化推理统计写入（无需分差与剪枝指标时使用）。
     pub fn record_predict(
         &self,
         model_id: &str,
@@ -421,7 +421,7 @@ impl StatsStore {
         maybe_checkpoint_wal(&mut g);
     }
 
-    /// 兼容旧调用签名（单元测试用）。
+    /// 简化上屏统计写入（供单元测试构造最小事件）。
     pub fn record_commit(
         &self,
         model_id: &str,

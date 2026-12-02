@@ -208,9 +208,15 @@ pub fn run_compose(
         return out;
     }
 
-    // 5. 未完音节尾段路径：不触发 ONNX 推理，复用会话/LRU 缓存与词库补全
+    // 未完音节尾段路径：不触发 ONNX 推理，复用会话/LRU 缓存与词库补全
     if parsed.partial {
-        let prefix_len = parsed.partial_end.saturating_sub(req.seg_start).min(req.raw.len());
+        let mut prefix_len = parsed
+            .partial_end
+            .saturating_sub(req.seg_start)
+            .min(req.raw.len());
+        while prefix_len > 0 && !req.raw.is_char_boundary(prefix_len) {
+            prefix_len -= 1;
+        }
         let tail_raw = &req.raw[prefix_len..];
         let (dp, prev_cut) = format_preedit_display(
             &req.raw,
@@ -268,14 +274,15 @@ pub fn run_compose(
     let fuzzy_mask = fuzzy_config_mask(cfg);
     let max_model_len = model.manifest.config.max_length;
 
-    // 若为纯 Tab 轮换或停手亮 `⇥` 提示刷新，直接命中会话内完整缓存而不触碰 ONNX
-    let cached_exact_hyps: Option<Vec<Hypothesis>> = if req.cycle_index > 0 || req.allow_hint {
-        session
-            .find_complete_exact(req.seg_start, &req.raw, &active_scheme)
-            .map(|e| e.hypotheses.clone())
-    } else {
-        None
-    };
+    // 仅在启用神经引擎且非隐私上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新），避免关闭引擎后仍吐出旧缓存。
+    let cached_exact_hyps: Option<Vec<Hypothesis>> =
+        if !private && cfg.enabled && (req.cycle_index > 0 || req.allow_hint) {
+            session
+                .find_complete_exact(req.seg_start, &req.raw, &active_scheme)
+                .map(|e| e.hypotheses.clone())
+        } else {
+            None
+        };
 
     let mut predict_path = |syls: &[ParsedSyllable],
                             prefix: Option<&str>,
@@ -436,9 +443,9 @@ pub fn run_compose(
                         &mut out.beam_steps_total,
                         &mut out.beam_steps_pruned,
                     ) {
-                        // 简码/混拼多路径合并时引入阶段一词图对数先验差（贝叶斯联合打分）：
+                        // 多路径合并时引入词图对数先验差（贝叶斯联合打分）：
                         // - 2–3 字短词缺少句内语境，较高先验权重防止低熵罕见音节凭条件概率反超高频词（如 我们/文明）；
-                        // - 4 字及以上长句保留更温和的先验权重，让神经整句语义优先纠正局部词图误切（如 我今天去 vs 为今天去）
+                        // - 4 字及以上长句保留更温和的先验权重，让神经整句语义优先纠正局部词图误切（如 我今天去 vs 为今天去）。
                         if use_prior_fusion {
                             let (prior_w, alt_margin) = if primary_len <= 3 {
                                 (0.7f32, 0.5f32)
@@ -699,7 +706,10 @@ pub fn run_compose(
         0
     };
     let tail_slice = if fallback_partial && final_end < target_end {
-        let rel = final_end.saturating_sub(req.seg_start).min(req.raw.len());
+        let mut rel = final_end.saturating_sub(req.seg_start).min(req.raw.len());
+        while rel > 0 && !req.raw.is_char_boundary(rel) {
+            rel -= 1;
+        }
         &req.raw[rel..]
     } else {
         ""

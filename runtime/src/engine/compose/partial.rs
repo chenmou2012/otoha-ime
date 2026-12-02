@@ -53,7 +53,7 @@ pub(super) fn compose_empty_paths(
                 });
             }
         }
-        let tail_ids = pinyin.collect_tail_syllable_ids(&active_scheme, &req.raw);
+        let tail_ids = pinyin.collect_tail_syllable_ids(active_scheme, &req.raw);
         if !tail_ids.is_empty() {
             for sid in tail_ids.into_iter().take(12) {
                 for e in lex.single_chars(sid, 4) {
@@ -76,12 +76,12 @@ pub(super) fn compose_empty_paths(
                     break;
                 }
             }
-        } else if !pinyin.is_double_pinyin(&active_scheme) {
+        } else if !pinyin.is_double_pinyin(active_scheme) {
             // 补充最长有效首声母/前缀单字候选（覆盖单键残缺、关闭简码或无词匹配时的防空窗兜底）
             let pref_len = pinyin.longest_full_prefix_len(&req.raw);
-            if pref_len > 0 {
+            if pref_len > 0 && req.raw.is_char_boundary(pref_len) {
                 let pref_str = &req.raw[..pref_len];
-                let pref_ids = pinyin.collect_tail_syllable_ids(&active_scheme, pref_str);
+                let pref_ids = pinyin.collect_tail_syllable_ids(active_scheme, pref_str);
                 for sid in pref_ids.into_iter().take(10) {
                     for e in lex.single_chars(sid, 4) {
                         if seen.insert(e.text.to_owned()) {
@@ -104,10 +104,10 @@ pub(super) fn compose_empty_paths(
                     }
                 }
             }
-        } else if req.raw.len() >= 2 {
+        } else if req.raw.len() >= 2 && req.raw.is_char_boundary(1) {
             // 双拼首个双键误敲非法组合时，保留首键声母单字候选避免弹窗消失
             let first_key = &req.raw[..1];
-            let first_ids = pinyin.collect_tail_syllable_ids(&active_scheme, first_key);
+            let first_ids = pinyin.collect_tail_syllable_ids(active_scheme, first_key);
             for sid in first_ids.into_iter().take(10) {
                 for e in lex.single_chars(sid, 4) {
                     if seen.insert(e.text.to_owned()) {
@@ -236,9 +236,15 @@ pub(super) fn compose_partial_tail(
     out: &mut ComposeOutcome,
 ) {
         out.is_partial = true;
-        let prefix_len = parsed.partial_end.saturating_sub(req.seg_start);
-        let seg_prefix_raw = &req.raw[..prefix_len.min(req.raw.len())];
-        let tail_raw = &req.raw[prefix_len.min(req.raw.len())..];
+        let mut prefix_len = parsed
+            .partial_end
+            .saturating_sub(req.seg_start)
+            .min(req.raw.len());
+        while prefix_len > 0 && !req.raw.is_char_boundary(prefix_len) {
+            prefix_len -= 1;
+        }
+        let seg_prefix_raw = &req.raw[..prefix_len];
+        let tail_raw = &req.raw[prefix_len..];
 
         let mut seen = HashSet::new();
         for c in user_head {
@@ -249,7 +255,7 @@ pub(super) fn compose_partial_tail(
 
         let fuzzy_mask = fuzzy_config_mask(cfg);
         let tail_ids = if partial_tail_enabled && !tail_raw.is_empty() {
-            pinyin.collect_tail_syllable_ids(&active_scheme, tail_raw)
+            pinyin.collect_tail_syllable_ids(active_scheme, tail_raw)
         } else {
             Vec::new()
         };
@@ -259,9 +265,16 @@ pub(super) fn compose_partial_tail(
             if !tail_ids.is_empty() {
                 let syl0 = &parsed.paths[0][0];
                 let pair_preedit = format!("{} {}", syl0.pinyin, tail_raw);
-                if !pinyin.is_double_pinyin(&active_scheme) {
+                if !pinyin.is_double_pinyin(active_scheme) {
                     let toks = [syl0.pinyin.as_str(), tail_raw];
                     for m in lex.query_abbr_phrases(&toks, fuzzy_opt, 8) {
+                        let m_syls: Vec<String> = m.syl_ids[..m.syl_len]
+                            .iter()
+                            .map(|&sid| lex.syllable_str(sid).to_owned())
+                            .collect();
+                        if rules.is_blocked(&m_syls, m.text) {
+                            continue;
+                        }
                         if seen.insert(m.text.to_owned()) {
                             out.candidates.push(ComposedCandidate {
                                 text: m.text.to_owned(),
@@ -277,11 +290,15 @@ pub(super) fn compose_partial_tail(
                 } else {
                     let mut pair_hits: Vec<(u32, String)> = Vec::new();
                     for &tid in tail_ids.iter().take(24) {
+                        let syls_vec = [syl0.pinyin.clone(), lex.syllable_str(tid).to_owned()];
                         for pe in lex.query_phrases(&[syl0.lex_id, tid], 6) {
+                            if rules.is_blocked(&syls_vec, pe.text) {
+                                continue;
+                            }
                             pair_hits.push((pe.weight, pe.text.to_owned()));
                         }
                     }
-                    pair_hits.sort_by(|a, b| b.0.cmp(&a.0));
+                    pair_hits.sort_by_key(|a| std::cmp::Reverse(a.0));
                     let mut added = 0usize;
                     for (_, text) in pair_hits {
                         if seen.insert(text.clone()) {
@@ -303,21 +320,34 @@ pub(super) fn compose_partial_tail(
                 }
             }
         } else {
-            // 多音节 + 未完尾段：依次查找会话精确缓存 -> LRU 缓存 -> 会话最长前缀缓存
-            let neural_cached: Option<(Vec<Hypothesis>, Vec<Vec<ParsedSyllable>>, usize, bool)> =
-                if let Some(cached) = session.find_complete_exact(req.seg_start, seg_prefix_raw, &active_scheme) {
-                    Some((cached.hypotheses.clone(), cached.paths.clone(), parsed.partial_end, true))
-                } else if !private && cfg.enabled {
-                    let py_vec: Vec<String> = parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
-                    if let Some(hit) = lru.get(fuzzy_mask, &py_vec, None) {
-                        Some((hit, parsed.paths.clone(), parsed.partial_end, true))
-                    } else if let Some(fb) =
-                        session.find_complete_longest_prefix(req.seg_start, seg_prefix_raw, &active_scheme)
+            // 多音节 + 未完尾段：仅在启用神经引擎且非隐私上下文时复用缓存（会话精确 -> LRU -> 会话最长前缀）。
+            type CachedNeuralSlice = (Vec<Hypothesis>, Vec<Vec<ParsedSyllable>>, usize, bool);
+            let neural_cached: Option<CachedNeuralSlice> =
+                if !private && cfg.enabled {
+                    if let Some(cached) =
+                        session.find_complete_exact(req.seg_start, seg_prefix_raw, active_scheme)
                     {
-                        let fb_end = req.seg_start + fb.seg_raw.len();
-                        Some((fb.hypotheses.clone(), fb.paths.clone(), fb_end, false))
+                        Some((
+                            cached.hypotheses.clone(),
+                            cached.paths.clone(),
+                            parsed.partial_end,
+                            true,
+                        ))
                     } else {
-                        None
+                        let py_vec: Vec<String> =
+                            parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
+                        if let Some(hit) = lru.get(fuzzy_mask, &py_vec, None) {
+                            Some((hit, parsed.paths.clone(), parsed.partial_end, true))
+                        } else if let Some(fb) = session.find_complete_longest_prefix(
+                            req.seg_start,
+                            seg_prefix_raw,
+                            active_scheme,
+                        ) {
+                            let fb_end = req.seg_start + fb.seg_raw.len();
+                            Some((fb.hypotheses.clone(), fb.paths.clone(), fb_end, false))
+                        } else {
+                            None
+                        }
                     }
                 } else {
                     None
@@ -355,7 +385,7 @@ pub(super) fn compose_partial_tail(
             // 全拼 2–3 音节 + 1 未完尾段（如 `buhaoyis`、`zhongguor`）：直接通过 OLEX 声母倒排表补全 3–4 字词，
             // 既覆盖无缓存冷启动，也在已命中神经续写时补充同前缀词条
             let mut partial_abbr_cands: Vec<ComposedCandidate> = Vec::new();
-            if !pinyin.is_double_pinyin(&active_scheme)
+            if !pinyin.is_double_pinyin(active_scheme)
                 && !parsed.restored
                 && parsed.paths[0].len() <= 3
                 && !tail_raw.is_empty()

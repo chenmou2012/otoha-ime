@@ -192,6 +192,16 @@ impl StagedModelDir {
     /// 在目标模型仓库下创建独立暂存目录并解包 `.omp`（或深拷贝源目录），用于原子导入。
     pub fn stage_for_import(src: &Path, models_root: &Path) -> Result<Self> {
         fs::create_dir_all(models_root)?;
+        if src.is_dir()
+            && let (Ok(src_canon), Ok(root_canon)) =
+                (fs::canonicalize(src), fs::canonicalize(models_root))
+        {
+            ensure!(
+                !root_canon.starts_with(&src_canon),
+                "不能将模型仓库目录或其上级目录直接导入自身：{}",
+                src.display()
+            );
+        }
         let tmp = models_root.join(format!(".omp-importing-{}", uuid::Uuid::new_v4()));
         let res = if is_omp_archive(src) {
             extract_omp_to_dir(src, &tmp)
@@ -214,15 +224,32 @@ impl StagedModelDir {
         &self.path
     }
 
-    /// 将暂存目录原子落盘到最终模型目录（会先替换旧同名目录）。
+    /// 将暂存目录原子落盘到最终模型目录；若目标已存在则先移至同级备份并在失败时回滚。
     pub fn persist_to(mut self, dst: &Path) -> Result<()> {
         ensure!(self.temp, "非临时暂存目录不能调用 persist_to");
-        if dst.exists() {
-            fs::remove_dir_all(dst)?;
+        let backup = if dst.exists() {
+            let parent = dst.parent().context("目标模型目录缺少父目录")?;
+            let bk = parent.join(format!(".omp-backup-{}", uuid::Uuid::new_v4()));
+            fs::rename(dst, &bk)?;
+            Some(bk)
+        } else {
+            None
+        };
+        match fs::rename(&self.path, dst) {
+            Ok(()) => {
+                self.temp = false;
+                if let Some(bk) = backup {
+                    let _ = fs::remove_dir_all(&bk);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(bk) = backup {
+                    let _ = fs::rename(&bk, dst);
+                }
+                Err(e.into())
+            }
         }
-        fs::rename(&self.path, dst)?;
-        self.temp = false;
-        Ok(())
     }
 }
 
@@ -239,6 +266,12 @@ fn copy_dir_flat_safe(src: &Path, dst: &Path) -> Result<()> {
     let mut count = 0usize;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let fname = entry.file_name();
+        if let Some(name) = fname.to_str()
+            && (name.starts_with(".omp-importing-") || name.starts_with(".omp-backup-"))
+        {
+            continue;
+        }
         let ftype = entry.file_type()?;
         if ftype.is_symlink() {
             continue;
@@ -246,7 +279,7 @@ fn copy_dir_flat_safe(src: &Path, dst: &Path) -> Result<()> {
         count += 1;
         ensure!(count <= MAX_ARCHIVE_ENTRIES, "模型目录文件数量超限");
         let from = entry.path();
-        let to = dst.join(entry.file_name());
+        let to = dst.join(fname);
         if ftype.is_dir() {
             copy_dir_flat_safe(&from, &to)?;
         } else if ftype.is_file() {
@@ -354,6 +387,42 @@ mod tests {
         fs::write(&omp_path, wrap_zstd_raw_frame(&tar_buf)).unwrap();
         let err = extract_omp_to_dir(&omp_path, &root.join("out")).unwrap_err();
         assert!(err.to_string().contains("拒绝条目类型"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_rejects_self_or_ancestor_dir_and_persist_replaces_cleanly() {
+        let root = std::env::temp_dir().join(format!("otoha-omp-stage-{}", uuid::Uuid::new_v4()));
+        let models_root = root.join("models");
+        let src = root.join("src-model");
+        fs::create_dir_all(&models_root).unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("COMPLETE"), "spec=omp/1.0\n").unwrap();
+
+        // 拒绝将 models_root 或其父目录自身作为源目录导入（防止无限递归拷贝）。
+        assert!(StagedModelDir::stage_for_import(&models_root, &models_root).is_err());
+        assert!(StagedModelDir::stage_for_import(&root, &models_root).is_err());
+
+        // 正常导入并替换已有目标目录，且不残留临时备份目录。
+        let dst = models_root.join("demo");
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("old.txt"), "old").unwrap();
+
+        let staged = StagedModelDir::stage_for_import(&src, &models_root).unwrap();
+        staged.persist_to(&dst).unwrap();
+        assert!(dst.join("COMPLETE").is_file());
+        assert!(!dst.join("old.txt").exists());
+        let leftovers: Vec<_> = fs::read_dir(&models_root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".omp-"))
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时目录: {leftovers:?}");
 
         let _ = fs::remove_dir_all(&root);
     }

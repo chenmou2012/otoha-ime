@@ -22,6 +22,7 @@
 #include <fcitx/statusarea.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterfacemanager.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -56,7 +57,11 @@ int matchCycleKey(const fcitx::Key& key, const std::string& mode) {
 /// 按神经预测下划线字节数构造带分段下划线格式的 Fcitx5 Text。
 fcitx::Text buildCandidateText(const std::string& text, size_t ul_bytes) {
   fcitx::Text out;
-  const size_t clamped = std::min(ul_bytes, text.size());
+  size_t clamped = std::min(ul_bytes, text.size());
+  while (clamped > 0 && clamped < text.size() &&
+         (static_cast<unsigned char>(text[clamped]) & 0xC0) == 0x80) {
+    --clamped;
+  }
   if (clamped == 0) {
     out.append(text, fcitx::TextFormatFlag::NoFlag);
   } else if (clamped >= text.size()) {
@@ -154,9 +159,16 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
         if (bin.empty()) return;
         pid_t pid = ::fork();
         if (pid == 0) {
-          ::setsid();
-          ::execl(bin.c_str(), bin.c_str(), static_cast<char*>(nullptr));
-          ::_exit(127);
+          // 二次 fork 让控制面板进程脱离宿主父子关系，避免 fcitx5 累积僵尸子进程。
+          pid_t grand = ::fork();
+          if (grand == 0) {
+            ::setsid();
+            ::execl(bin.c_str(), bin.c_str(), static_cast<char*>(nullptr));
+            ::_exit(127);
+          }
+          ::_exit(0);
+        } else if (pid > 0) {
+          ::waitpid(pid, nullptr, 0);
         }
       }));
 
@@ -743,9 +755,11 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       st->shift_pressed_alone_ = false;
       if (otoha::monotonic_us() - st->shift_press_us_ <= 500000ULL) {
         if (!st->raw_.empty()) {
-          const std::string raw_commit = st->raw_;
+          const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
+          const std::string commit_text =
+              st->confirmed_.empty() ? st->raw_ : (st->confirmed_ + tail);
           clearSession(ic, st, true);
-          ic->commitString(raw_commit);
+          ic->commitString(commit_text);
         }
         st->ascii_mode_ = !st->ascii_mode_;
         st->last_key_was_digit_ = false;

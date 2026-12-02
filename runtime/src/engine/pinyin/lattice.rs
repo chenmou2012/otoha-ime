@@ -15,9 +15,14 @@ struct AbbrToken {
 }
 
 
+type RestoredPaths = (Vec<Vec<ParsedSyllable>>, Vec<String>, Vec<f32>);
+
 impl PinyinEngine {
     /// 将纯声母简拼串拆分为 2..=4 个有效拼音前缀段（优先匹配 `zh`/`ch`/`sh`）。
     pub fn split_initial_tokens(&self, raw: &str) -> Option<Vec<(usize, usize)>> {
+        if !raw.is_ascii() {
+            return None;
+        }
         let bytes = raw.as_bytes();
         if bytes.len() < 2 || bytes.len() > 12 {
             return None;
@@ -55,14 +60,14 @@ impl PinyinEngine {
     pub fn longest_full_prefix_len(&self, raw: &str) -> usize {
         let max_len = raw.len().min(5);
         for len in (1..=max_len).rev() {
-            if self.full_prefix_completions.contains_key(&raw[..len]) {
+            if raw.is_char_boundary(len) && self.full_prefix_completions.contains_key(&raw[..len]) {
                 return len;
             }
         }
         0
     }
 
-    /// 阶段 1A：全拼简码/混拼字符级带权 DAG 切分，返回代价最优的 Top-K Token 序列。
+    /// 全拼简码/混拼字符级带权 DAG 切分，返回代价最优的 Top-K Token 序列。
     ///
     /// 边权设计（越低越优先）：
     /// - 完整音节（长度 >= 2）：10；单字母零声母 `a/e/o`：15
@@ -165,7 +170,7 @@ impl PinyinEngine {
             .collect()
     }
 
-    /// 阶段 1B：基于 OLEX 声母倒排索引与归一化负对数概率 Viterbi 将简码/混拼还原为 Top-K 完整音节路径。
+    /// 基于 OLEX 声母倒排索引与归一化负对数概率 Viterbi 将简码/混拼还原为 Top-K 完整音节路径。
     pub(super) fn restore_full_pinyin_paths(
         &self,
         raw: &str,
@@ -173,7 +178,7 @@ impl PinyinEngine {
         max_paths: usize,
         fuzzy: Option<&FuzzyPinyinConfig>,
         lex: &Lexicon,
-    ) -> Option<(Vec<Vec<ParsedSyllable>>, Vec<String>, Vec<f32>)> {
+    ) -> Option<RestoredPaths> {
         let token_seqs = self.tokenize_abbr_dag(raw, base, 4);
         if token_seqs.is_empty() {
             return None;

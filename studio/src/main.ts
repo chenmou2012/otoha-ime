@@ -1,4 +1,4 @@
-/** Otoha Studio Vue 3 入口：加载全等宽 Geist Mono 字体、NOJ 精密终端样式与根组件。 */
+/** Otoha Studio Vue 3 入口：加载等宽字体、全局样式并挂载根组件。 */
 import "@fontsource-variable/geist-mono";
 import "./styles/main.css";
 

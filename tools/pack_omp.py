@@ -524,7 +524,6 @@ def main() -> None:
     parser.add_argument("--source", type=Path, required=True, help="源模型目录（ONNX v2 或 OMP 目录）")
     parser.add_argument("--lexicon", type=Path, default=None, help="OLEX v1 词库文件路径（lexicon.olex）")
     parser.add_argument("--rime-dir", type=Path, default=None, help="可选：现场编译 OLEX 的 rime-ice 目录")
-    parser.add_argument("--opencc-dir", type=Path, default=None, help="可选：现场编译 OLEX 的 OpenCC 目录")
     parser.add_argument("--lexicon-rules", type=Path, default=None, help="可选：lexicon_rules.json 路径")
     parser.add_argument("--model-id", type=str, default=None, help="模型唯一标识（默认取源目录名）")
     parser.add_argument("--display-name", type=str, default=None, help="人类可读展示名称")
@@ -593,11 +592,11 @@ def main() -> None:
                 str(repo_root / "tools/build_lexicon.py"),
                 "--rime-dir",
                 str(args.rime_dir),
-                "--output",
+                "--manifest",
+                str(src_dir / "manifest.json"),
+                "--out",
                 str(built_lex),
             ]
-            if args.opencc_dir is not None:
-                cmd.extend(["--opencc-dir", str(args.opencc_dir)])
             subprocess.run(cmd, check=True)
             lex_src = built_lex
         if lex_src is None or not lex_src.is_file():

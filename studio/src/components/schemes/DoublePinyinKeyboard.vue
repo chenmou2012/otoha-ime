@@ -53,7 +53,7 @@ function isSpecialInitial(initial: string): boolean {
           v-if="scheme?.uses_semicolon"
           class="rounded-[2px] border border-warning/40 bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning"
         >
-          ; = ing
+          ; = {{ capOf(";").finals.join(" / ") || "韵母" }}
         </span>
       </div>
       <div class="flex items-center gap-3 text-[11px] text-text-muted">

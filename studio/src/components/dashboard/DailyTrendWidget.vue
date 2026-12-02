@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 4：每日输入字数与首选命中率/CPM 双轴趋势图（坐标轴文字与图形分离，避免缩放拉伸）。 */
+/** 每日输入字数与首选命中率/CPM 双轴趋势图（坐标轴文字与 SVG 图形分离，避免缩放拉伸）。 */
 import { computed, ref } from "vue";
 import type { DailyPoint } from "../../types/runtime";
 

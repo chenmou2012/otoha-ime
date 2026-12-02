@@ -26,12 +26,20 @@ const LETTER_KEYS = "abcdefghijklmnopqrstuvwxyz".split("");
 
 const STANDARD_FINALS = [
   "a", "o", "e", "i", "u", "v",
-  "ai", "ei", "ui", "ao", "ou", "iu", "ie", "ve", "er",
-  "an", "en", "in", "un", "vn",
+  "ai", "ei", "ui", "ao", "ou", "iu", "ie", "ve",
+  "an", "en", "in", "un",
   "ang", "eng", "ing", "ong",
   "ia", "iao", "ian", "iang", "iong",
   "ua", "uo", "uai", "uan", "uang",
 ];
+
+function normalizeFinalToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/üe/g, "ve")
+    .replace(/ü/g, "v");
+}
 
 const form = reactive({
   name: "自定义双拼",
@@ -52,9 +60,28 @@ function loadFromDef(def: DoublePinyinDef) {
   form.zh_key = (def.zh_key || "v").toLowerCase();
   form.ch_key = (def.ch_key || "i").toLowerCase();
   form.sh_key = (def.sh_key || "u").toLowerCase();
+  // 后端 DoublePinyinDef.finals 为「韵母 -> 按键列表」，前端表单按物理键位编辑，加载时需转置为「按键 -> 韵母列表」。
+  const byKey: Record<string, string[]> = {};
+  for (const k of ALL_KEYS) byKey[k] = [];
+  const entries = Object.entries(def.finals ?? {});
+  const veKeys = new Set(
+    (def.finals?.ve ?? []).map((ch) => String(ch).toLowerCase()),
+  );
+  for (const [rawFinal, keys] of entries) {
+    const fin = normalizeFinalToken(rawFinal);
+    if (!fin || !Array.isArray(keys)) continue;
+    for (const rawKey of keys) {
+      const k = String(rawKey).toLowerCase();
+      if (!(k in byKey)) continue;
+      // ue 与 ve 共键时仅在编辑框显示 ve，保存时自动镜像回写 ue，避免重复干扰编辑。
+      if (fin === "ue" && veKeys.has(k)) continue;
+      if (!byKey[k].includes(fin)) {
+        byKey[k].push(fin);
+      }
+    }
+  }
   for (const k of ALL_KEYS) {
-    const arr = def.finals?.[k] ?? [];
-    finalsText[k] = arr.join(", ");
+    finalsText[k] = byKey[k].join(", ");
   }
   validationError.value = null;
 }
@@ -75,20 +102,28 @@ function importFromBuiltin(schemeId: string) {
   let zh = "v";
   let ch = "i";
   let sh = "u";
+  // 从 SchemeMeta.keymap（按键 -> 展示韵母）还原为后端 DoublePinyinDef.finals（韵母 -> 按键列表）。
   const finals: Record<string, string[]> = {};
+  const addFinal = (fin: string, key: string) => {
+    if (!finals[fin]) finals[fin] = [];
+    if (!finals[fin].includes(key)) finals[fin].push(key);
+  };
   for (const cap of sc.keymap) {
     const k = cap.key.toLowerCase();
     if (cap.initial === "zh") zh = k;
     if (cap.initial === "ch") ch = k;
     if (cap.initial === "sh") sh = k;
-    if (cap.finals.length > 0) {
-      finals[k] = [...cap.finals];
+    for (const dispFinal of cap.finals) {
+      const fin = normalizeFinalToken(dispFinal);
+      if (!fin) continue;
+      addFinal(fin, k);
+      if (fin === "ve") addFinal("ue", k);
     }
   }
   const zeroMode: DoublePinyinDef["zero_initial_mode"] =
-    schemeId === "mspy" || schemeId === "ziguang" || schemeId === "abc"
+    schemeId === "abc" || schemeId === "ziguang"
       ? "fixed_o"
-      : schemeId === "jiajia"
+      : schemeId === "mspy" || schemeId === "sogou" || schemeId === "jiajia"
         ? "o_or_self_prefix"
         : "flypy_zrm";
 
@@ -109,7 +144,7 @@ const missingFinals = computed(() => {
   for (const k of ALL_KEYS) {
     const tokens = (finalsText[k] ?? "")
       .split(/[,，\s/]+/)
-      .map((t) => t.trim().toLowerCase())
+      .map(normalizeFinalToken)
       .filter(Boolean);
     for (const t of tokens) present.add(t);
   }
@@ -127,18 +162,31 @@ function handleSave() {
     return;
   }
 
+  // 将表单中的「按键 -> 韵母列表」转置回后端所需的「韵母 -> 按键列表」。
   const finals: Record<string, string[]> = {};
+  const addFinal = (fin: string, key: string) => {
+    if (!finals[fin]) finals[fin] = [];
+    if (!finals[fin].includes(key)) finals[fin].push(key);
+  };
   for (const k of ALL_KEYS) {
     const tokens = (finalsText[k] ?? "")
       .split(/[,，\s/]+/)
-      .map((t) => t.trim().toLowerCase())
+      .map(normalizeFinalToken)
       .filter(Boolean);
-    if (tokens.length > 0) {
-      finals[k] = Array.from(new Set(tokens));
+    for (const tok of tokens) {
+      if (!/^[a-z]{1,4}$/.test(tok)) {
+        validationError.value = `按键 ${k.toUpperCase()} 包含无效韵母「${tok}」，仅支持 1–4 位拼音字母。`;
+        return;
+      }
+      addFinal(tok, k);
     }
   }
-  if (Object.keys(finals).length < 10) {
-    validationError.value = "韵母映射按键过少，请至少配置常用韵母。";
+  // ve 未单独配置 ue 时自动镜像，保证 jue/que/xue/yue 与 nve/lve 均能正常切分。
+  if (finals.ve && !finals.ue) {
+    finals.ue = [...finals.ve];
+  }
+  if (Object.keys(finals).length < 15) {
+    validationError.value = "已配置的韵母数量过少，请至少补全常用韵母映射。";
     return;
   }
 

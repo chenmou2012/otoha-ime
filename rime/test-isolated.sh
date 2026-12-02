@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 零雾凇、全功能隔离端到端验收脚本（绝不触碰宿主机桌面配置或运行中的 fcitx5）。
+# 全功能隔离端到端验收脚本（绝不触碰宿主机桌面配置或运行中的 fcitx5）。
 # 环境变量：
 #   OTOHA_TEST_OMP_MODEL : 指向 .omp 或 OMP v1.0 目录（默认 packaging/dist/otoha-20261202a.omp）
 #   ORT_DYLIB_PATH       : 可选，指定 ONNX Runtime 动态库路径（未设时使用系统 libonnxruntime.so）

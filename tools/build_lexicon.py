@@ -186,7 +186,7 @@ def align8(buf: bytearray) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="构建 Otoha OLEX v1 零拷贝二进制词库")
+    ap = argparse.ArgumentParser(description="构建 Otoha OLEX v1 扁平二进制词库")
     ap.add_argument(
         "--rime-dir",
         type=Path,

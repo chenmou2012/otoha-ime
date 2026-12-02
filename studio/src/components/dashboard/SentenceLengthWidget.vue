@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 8：输入句长分布横条图（1 字 -> 13+ 字长句）。 */
+/** 输入句长分布横条图（1 字至 13+ 字长句）。 */
 import { computed } from "vue";
 
 const props = defineProps<{ histogram: number[] }>();

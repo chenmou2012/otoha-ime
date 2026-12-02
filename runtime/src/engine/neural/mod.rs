@@ -120,12 +120,16 @@ fn load_lm_head(
     );
     let w_bytes = tokens * hidden * 4;
     let weights: Vec<f32> = bytes[..w_bytes]
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect();
     let bias: Vec<f32> = bytes[w_bytes..]
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect();
     Ok(LmHead { weights, bias })
 }
@@ -461,13 +465,20 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     };
     let mut sum = 0u64;
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // 跳过符号链接，避免目录递归或外部文件体积计入模型包大小。
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
-        if let Ok(md) = entry.metadata() {
-            if md.is_file() {
+        if ft.is_file() {
+            if let Ok(md) = entry.metadata() {
                 sum = sum.saturating_add(md.len());
-            } else if md.is_dir() {
-                sum = sum.saturating_add(dir_size_bytes(&p));
             }
+        } else if ft.is_dir() {
+            sum = sum.saturating_add(dir_size_bytes(&p));
         }
     }
     sum

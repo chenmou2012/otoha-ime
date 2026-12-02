@@ -137,6 +137,7 @@ export interface DoublePinyinDef {
   sh_key: string;
   ch_key: string;
   zh_key: string;
+  /** 韵母文本（如 `"iu"`、`"iang"`、`"v"`）到按键字符数组的映射，与后端 `BTreeMap<String, Vec<char>>` 一致。 */
   finals: Record<string, string[]>;
 }
 

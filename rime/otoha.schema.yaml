@@ -1,4 +1,4 @@
-# Otoha 音羽独立输入方案（零 rime-ice 运行时依赖）
+# Otoha 音羽独立输入方案
 # 许可证：GPL-3.0-or-later
 # 全拼与全部双拼方案（小鹤/自然码/微软/搜狗/智能ABC/紫光/拼音加加/自定义）均由 otoha-runtime
 # 在运行时热切换，本方案仅复用 librime（BSD-3-Clause）内置交互组件。
@@ -10,7 +10,7 @@ schema:
   author:
     - Otoha Project
   description: |
-    独立神经整句中文输入方案（零 rime-ice 依赖，支持全拼与多套双拼实时热切）。
+    独立神经整句中文输入方案（支持全拼与多套双拼实时热切）。
 
 switches:
   - name: ascii_mode

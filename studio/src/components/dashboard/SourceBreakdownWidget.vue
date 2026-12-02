@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 模块 5：候选取词来源构成（严格单主色阶 + 语义色，移除彩虹紫/青杂色）。 */
+/** 候选取词来源构成面板（神经首选、备选、词组、用户短语、实用工具与内置词库）。 */
 import { computed } from "vue";
 import type { SourceBreakdown } from "../../types/runtime";
 

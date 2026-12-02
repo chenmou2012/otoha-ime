@@ -83,7 +83,7 @@ function removeExcludedApp(app: string) {
     <div class="flex flex-wrap items-baseline gap-2.5 border-b border-border pb-2.5">
       <h1 class="text-[17px] font-bold text-text">手感与隐私</h1>
       <span class="hidden text-xs text-text-muted sm:inline">
-        // ~/.config/otoha/config.json · 实时生效
+        // config.json · 本地持久化 · 实时生效
       </span>
     </div>
 

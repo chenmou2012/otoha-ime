@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** NOJ 风格终端命令面板（Ctrl+K）：支持键盘上下选择、关键词过滤、页面跳转与实时方案/主题/服务命令执行。 */
+/** 命令面板（Ctrl+K）：支持键盘上下选择、关键词过滤、页面跳转与实时方案/主题/服务操作。 */
 import { computed, nextTick, ref, watch } from "vue";
 import { CornerDownLeft, Search } from "lucide-vue-next";
 

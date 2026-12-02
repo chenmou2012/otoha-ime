@@ -5,7 +5,7 @@ umask 077
 base="$HOME/.local/share/otoha"
 addon="$HOME/.local/share/fcitx5/addon/rime.conf"
 [[ -f "$base/rime-addon.conf" && -x "$HOME/.local/libexec/otoha/otoha-runtime" ]]
-[[ "$(pkg-config --modversion rime)" == 1.17.* ]]
+[[ "$(pkg-config --modversion rime)" == 1.* ]]
 [[ "$(pkg-config --modversion Fcitx5Core)" == 5.1.* ]]
 [[ "$(pacman -Q fcitx5-rime | awk '{print $2}')" == 5.1.16-* ]]
 command -v kwriteconfig6 >/dev/null
@@ -69,4 +69,4 @@ for _ in $(seq 1 150); do
 done
 [[ "$deployed" == true ]]
 trap - ERR
-printf '%s\n' '零雾凇 Otoha Rime 接入层已激活。请在 Rime 方案菜单（Ctrl+`）选择「Otoha 音羽」，并在 Otoha Studio 中随时切换全拼或双拼。' '回滚命令：~/.local/libexec/otoha/otoha-rime-deactivate --restart'
+printf '%s\n' 'Otoha Rime 接入层已激活。请在 Rime 方案菜单（Ctrl+`）选择「Otoha 音羽」，并在 Otoha Studio 中随时切换全拼或双拼。' '回滚命令：~/.local/libexec/otoha/otoha-rime-deactivate --restart'
