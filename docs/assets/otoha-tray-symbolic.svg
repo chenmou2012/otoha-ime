@@ -1,0 +1,15 @@
+<!-- Otoha 音羽输入法单色托盘符号标（适配 16px / 22px 任务栏自动反色） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <mask id="trayMask">
+      <rect x="-260" y="-260" width="520" height="520" fill="white"/>
+      <rect x="-52" y="12" width="28" height="105" fill="black"/>
+      <rect x="6" y="16" width="28" height="105" fill="black"/>
+    </mask>
+  </defs>
+  <g transform="translate(256 262) rotate(-44) scale(1.12)">
+    <path d="M -214 20 L -128 6 C 8 -14, 128 -18, 224 -8 C 192 34, 134 72, 54 82 C -18 90, -78 72, -112 48 L -146 18 L -214 20 Z" fill="currentColor" opacity="0.68" mask="url(#trayMask)"/>
+    <path d="M -226 10 L -148 -14 L -126 -50 C -68 -74, 24 -78, 108 -56 C 158 -43, 194 -26, 224 -8 C 128 -18, 8 -14, -128 6 L -214 20 Z" fill="currentColor"/>
+
+  </g>
+</svg>

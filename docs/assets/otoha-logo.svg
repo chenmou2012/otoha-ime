@@ -1,0 +1,53 @@
+<!-- Otoha 音羽输入法官方标识（2A 极光青蓝 · 切口折羽） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F3340"/>
+      <stop offset="48%" stop-color="#081C26"/>
+      <stop offset="100%" stop-color="#030A10"/>
+    </linearGradient>
+    <radialGradient id="bgGlow" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.26"/>
+      <stop offset="58%" stop-color="#0891B2" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#030A10" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.52"/>
+      <stop offset="35%" stop-color="#2DD4BF" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#0F766E" stop-opacity="0.14"/>
+    </linearGradient>
+    <filter id="featherShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#02080E" flood-opacity="0.58"/>
+    </filter>
+    <linearGradient id="upperGrad" x1="-226" y1="16" x2="224" y2="-66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="32%" stop-color="#38BDF8"/>
+      <stop offset="72%" stop-color="#7EEEF5"/>
+      <stop offset="100%" stop-color="#D5FBF8"/>
+    </linearGradient>
+    <linearGradient id="lowerGrad" x1="-214" y1="24" x2="224" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B5F5C"/>
+      <stop offset="45%" stop-color="#0D8A82"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="spineGrad" x1="-214" y1="20" x2="224" y2="-8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.35"/>
+      <stop offset="55%" stop-color="#ECFEFF" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+    </linearGradient>
+    <mask id="acousticMaskA">
+      <rect x="-260" y="-260" width="520" height="520" fill="white"/>
+      <rect x="-74" y="22" width="21" height="95" fill="black"/>
+      <rect x="-26" y="0" width="21" height="115" fill="black"/>
+      <rect x="22" y="20" width="21" height="95" fill="black"/>
+    </mask>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bgGrad)"/>
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bgGlow)"/>
+  <rect x="21.5" y="21.5" width="469" height="469" rx="110.5" fill="none" stroke="url(#rimGrad)" stroke-width="3"/>
+  <g transform="translate(256 260) rotate(-44) scale(0.96)" filter="url(#featherShadow)">
+    <path d="M -214 20 L -128 6 C 8 -14, 128 -18, 224 -8 C 192 34, 134 72, 54 82 C -18 90, -78 72, -112 48 L -146 18 L -214 20 Z" fill="url(#lowerGrad)" mask="url(#acousticMaskA)"/>
+    <path d="M -226 10 L -148 -14 L -126 -50 C -68 -74, 24 -78, 108 -56 C 158 -43, 194 -26, 224 -8 C 128 -18, 8 -14, -128 6 L -214 20 Z" fill="url(#upperGrad)"/>
+    <path d="M -214 20 L -128 6 C 8 -14, 128 -18, 224 -8 C 128 -12, 8 -8, -126 11 L -208 23 Z" fill="url(#spineGrad)"/>
+  </g>
+</svg>

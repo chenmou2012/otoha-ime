@@ -115,6 +115,10 @@ package_otoha-studio() {
     "${pkgdir}/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
   install -Dm644 studio/src-tauri/icons/128x128.png \
     "${pkgdir}/usr/share/icons/hicolor/128x128/apps/otoha-studio.png"
+  install -Dm644 studio/src-tauri/icons/128x128@2x.png \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/otoha-studio.png"
+  install -Dm644 docs/assets/otoha-logo.svg \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/otoha-studio.svg"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }
 
