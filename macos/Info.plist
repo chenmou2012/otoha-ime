@@ -32,6 +32,8 @@
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>TICapsLockLanguageSwitchCapable</key>
+    <true/>
     <key>TISIntendedLanguage</key>
     <string>zh-Hans</string>
     <key>tsInputMethodCharacterRepertoireKey</key>

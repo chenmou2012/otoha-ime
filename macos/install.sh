@@ -26,6 +26,17 @@ cp -R "$BUILD_APP" "$TARGET_APP"
 cp "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
 chmod 755 "$LOCAL_BIN/otoha-runtime"
 
+# 刷新 LaunchServices 与 TIS 输入源缓存，确保 Info.plist 变更（如 Caps Lock 中英切换能力）立即生效
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREG" ]]; then
+  "$LSREG" -f "$TARGET_APP" >/dev/null 2>&1 || true
+fi
+if command -v swift >/dev/null 2>&1; then
+  swift -e "import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$TARGET_APP\") as CFURL)" >/dev/null 2>&1 || true
+fi
+killall TextInputMenuAgent 2>/dev/null || true
+killall TextInputSwitcher 2>/dev/null || true
+
 echo
 echo "安装完成！"
 echo "后续启用步骤："
