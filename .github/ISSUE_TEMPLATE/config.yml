@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全或隐私漏洞（私密通道）
+    url: https://github.com/sakura-madoromi/otoha-ime/security/advisories/new
+    about: 请勿在公开 Issue 披露安全漏洞，使用 GitHub Security Advisories 私密上报
+  - name: OMP v1.0 模型包规范文档
+    url: https://github.com/sakura-madoromi/otoha-ime/blob/main/docs/MODEL_STANDARD.md
+    about: 查阅 .omp 模型包格式、manifest.json 约束与第三方模型适配规范

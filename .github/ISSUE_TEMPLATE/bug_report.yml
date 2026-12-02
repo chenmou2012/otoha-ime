@@ -1,0 +1,86 @@
+name: 缺陷报告（Bug Report）
+description: 反馈崩溃、候选异常、安装故障或跨平台兼容问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有相同 Issue。
+        **隐私提示**：请勿在截图、日志或复现示例中附带个人隐私、密码或敏感文本。
+        如发现安全或隐私边界漏洞，请改用 [GitHub Security Advisories 私密通道](https://github.com/sakura-madoromi/otoha-ime/security/advisories/new) 上报。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 操作系统
+      options:
+        - Arch Linux / 衍生发行版
+        - 其他 Linux 发行版（Wayland）
+        - 其他 Linux 发行版（X11）
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: 受影响组件
+      options:
+        - fcitx5-otoha（Linux 原生插件）
+        - Windows 前端（Otoha over Rime + Weasel）
+        - otoha-runtime（本地推理与守护进程）
+        - otoha-studio（系统托盘与控制面板）
+        - 安装包 / AUR / 构建脚本
+        - OMP 模型包导入或校验
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Otoha 版本与模型包 ID
+      description: 可在 Otoha Studio「诊断」页或执行 `otoha-runtime status` 查看
+      placeholder: 例如：otoha 0.4.0 / otoha-20261202a-pro
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 请列出可稳定触发问题的最小步骤（如涉及候选质量问题，请给出输入拼音与拼音方案）
+      placeholder: |
+        1. 启动 ...
+        2. 切换至 Otoha 输入法，键入 ...
+        3. 观察到 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 预期行为与实际行为
+      placeholder: |
+        - 预期：...
+        - 实际：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息或错误日志（可选）
+      description: 可粘贴 `otoha-runtime diagnostics` 输出或报错日志（请确认已移除个人敏感路径或隐私内容）
+      render: text
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认日志与截图中不包含个人敏感信息
+          required: true
+        - label: 该问题不属于未公开的安全或隐私漏洞
+          required: true

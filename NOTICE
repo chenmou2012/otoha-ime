@@ -1,32 +1,43 @@
 # Otoha 开源许可证分层与第三方组件归属声明（NOTICE）
 
-本项目采用**代码与权重分离**的双层开源策略：
+本项目采用 **代码与神经网络权重分离授权** 的开源策略：
 
-1. **程序源代码与衍生词库产物**：遵循 **GNU General Public License v3.0 或更高版本（`GPL-3.0-or-later`）**，完整协议全文见仓库根目录 [`LICENSE`](./LICENSE)。
-2. **神经网络模型权重包**：遵循 **Apache License 2.0（`Apache-2.0`）**，包括 PyTorch 检查点（`.pt`）与 ONNX v2 导出权重包（`encoder.onnx`、`decoder_step.onnx`、`lm_head.bin`、`engram.bin`、`manifest.json` 等）。
+1. **输入法产品源代码与衍生词库产物**：遵循 **GNU General Public License v3.0 或更高版本（`GPL-3.0-or-later`）**，完整协议全文见仓库根目录 [`LICENSE`](LICENSE)。
+2. **神经网络模型权重**：遵循 **Apache License 2.0（`Apache-2.0`）**，完整协议全文见 [`packaging/licenses/LICENSE-APACHE-2.0.txt`](packaging/licenses/LICENSE-APACHE-2.0.txt)，覆盖公开发布的 PyTorch 训练检查点（`.pt`）以及 ONNX / OMP v1.0 导出神经权重部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及配套词表/音节约束元数据）。
 
 ---
 
-## 模块许可证矩阵
+## 模块与产物许可证矩阵
 
 | 路径 / 产物 | 许可证 | 说明 |
 | :--- | :---: | :--- |
-| `crates/`、`runtime/`、`studio/`、`tools/`、`fcitx5/`、`common/`、`packaging/` | `GPL-3.0-or-later` | Otoha 跨平台 Rust 推理与编排引擎、共享协议、Vue 3 + Tauri 2 控制面板、OLEX v1 离线词库与 OMP 打包工具、C++ 公共核心、原生 Fcitx5 直连插件及双平台打包脚本 |
+| `crates/`、`runtime/`、`studio/`、`tools/`、`fcitx5/`、`common/`、`packaging/`、`docs/`、`schema/` | `GPL-3.0-or-later` | Otoha 跨平台 Rust 推理与编排引擎、共享协议、Vue 3 + Tauri 2 控制面板、OLEX v1 离线词库与 OMP 打包工具、C++ 公共核心、原生 Fcitx5 直连插件、OMP 规范文档及双平台打包脚本 |
 | `rime/module.cpp`、`rime/otoha.schema.yaml`、`rime/provision.py` | `GPL-3.0-or-later` | 零雾凇依赖的薄 Rime IPC 接入层与独立方案定义 |
 | `rime/bridge.{h,cpp}`、`rime/upstream.patch` | `LGPL-2.1-or-later` | 基于上游 `fcitx5-rime` 的可选历史桥接补丁，严格延续上游许可证 |
-| `otoha/`、`rust-cleaner/`、`scripts/` | `GPL-3.0-or-later` | 模型定义、训练管线、语料清洗与评测脚本 |
-| `lexicon.olex`（内嵌于 `.omp` 模型包的 `OLEX v1` 词库） | `GPL-3.0-or-later` | 离线编译生成的单一内存词库文件，随 OMP v1.0 模型包一体化分发，运行时不依赖任何外部 YAML 词典 |
-| Otoha 自包含模型包（`*.omp` / `otoha-model-*`） | `Apache-2.0 AND GPL-3.0-or-later` | 神经模型权重部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin`）遵循 `Apache-2.0`，内嵌经典词库 `lexicon.olex` 遵循 `GPL-3.0-or-later`，包内分别附带 `LICENSE-NEURAL.txt` 与 `LICENSE-LEXICON.txt` |
+| 神经网络模型权重部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及上游 `.pt` 检查点） | `Apache-2.0` | 由独立训练仓库产出并公开发布的神经拼音转汉字模型权重；允许第三方开源或闭源项目按 `Apache-2.0` 独立集成与商用 |
+| `lexicon.olex`（内嵌于官方 `.omp` 的 `OLEX v1` 词库） | `GPL-3.0-or-later` | 基于 `rime-ice` 词频数据离线编译生成的单一内存词库文件，随官方一体化 `.omp` 分发，运行时不依赖外部 YAML 或 Lua 脚本 |
+| 官方一体化 `.omp` 模型包（如 `otoha-*-pro.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包携带 `Apache-2.0` 神经权重部件与 `GPL-3.0-or-later` 内嵌词库 `lexicon.olex`，归档内分别附带 `LICENSE-NEURAL.txt` 与 `LICENSE-LEXICON.txt` |
+
+---
+
+## 面向下游开发者的纯 `Apache-2.0` 权重复用说明
+
+官方一体化 `.omp` 归档标注 `Apache-2.0 AND GPL-3.0-or-later`，仅因为其同时封装了衍生自 `rime-ice`（`GPL-3.0`）的经典词库文件 `lexicon.olex`。
+
+若第三方开源或商业项目希望仅在 **`Apache-2.0`** 下使用 Otoha 神经网络模型（避免引入 GPL 组件）：
+
+1. 可直接下载官方 GitHub Releases 或 Hugging Face 同步发布的纯 `Apache-2.0` 神经权重包（不含 `lexicon.olex`）；或
+2. 按 `Apache-2.0` 从官方 `.omp` 归档中独立提取神经三部件（`encoder.onnx`、`decoder.onnx`、`lm_head.bin`）及 `manifest.json` 中的词表、音节表与合法字约束，剥离 `lexicon.olex`，并搭配自有非 GPL 词库与独立推理代码运行。
 
 ---
 
 ## 第三方上游组件与数据致谢
 
 - **`Weasel`（小狼毫，rime/weasel）**（Rime Project）：`GPL-3.0`。Windows 发行版 **「Otoha 音羽输入法 (over Rime + Weasel)」** 基于上游 `rime/weasel 0.17.4` 源码通过声明式补丁 `packaging/windows/weasel-otoha.patch` 隔离 CLSID/GUID、管道、注册表与用户目录，以实现与官方小狼毫 100% 零冲突共存，并在系统输入法名称与安装程序界面中完整保留 `Rime + Weasel` 署名致谢。
-- **`librime`**（Rime Input Method Engine）：`BSD-3-Clause`。Windows 独立方案 `otoha.schema.yaml` 仅引用 `librime` 内置处理器（`ascii_composer`、`punctuator`、`key_binder` 等）与我们静态编入的 `otoha` 模块。
+- **`librime`**（Rime Input Method Engine）：`BSD-3-Clause`。Windows 独立方案 `otoha.schema.yaml` 仅引用 `librime` 内置处理器（`ascii_composer`、`punctuator`、`key_binder` 等）与静态编入的 `otoha` 模块。
 - **`Fcitx 5`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。Linux 原生插件 `fcitx5-otoha` 仅动态链接 Fcitx 5 公开稳定的 `Fcitx5Core` API。
 - **`fcitx5-rime`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。可选历史桥接补丁 `rime/upstream.patch` 延续上游许可证。
-- **`rime-ice`（雾凇拼音）**（iDvel）：`GPL-3.0`。仅在**离线构建阶段**由 `tools/build_lexicon.py` 读取其 `cn_dicts/` 单字/词组频次与 `opencc/emoji.txt` 以编译 `lexicon.olex` 并由 `tools/pack_omp.py` 封装进 `.omp` 模型包；**Otoha 运行时已完全剥离 `rime-ice` 文件与 Lua 依赖**。
+- **`rime-ice`（雾凇拼音）**（iDvel）：`GPL-3.0`。仅在**离线构建阶段**由 `tools/build_lexicon.py` 读取其 `cn_dicts/` 单字/词组频次与 `opencc/emoji.txt` 编译 `lexicon.olex` 并由 `tools/pack_omp.py` 封装进官方 `.omp` 模型包；**Otoha 运行时已完全剥离 `rime-ice` 源文件与 Lua 依赖**。
 - **`OpenCC`**（BYVoid）：`Apache-2.0`。离线读取 `STCharacters.txt` 与 `STPhrases.txt` 打包至 `OLEX v1` 繁简转换段。
 - **`ONNX Runtime`**（Microsoft）：`MIT`。
 - **`nlohmann/json`**：`MIT`；**`darts-clone`**：`BSD-3-Clause`。

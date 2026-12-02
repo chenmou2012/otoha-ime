@@ -1,0 +1,48 @@
+name: 功能建议（Feature Request）
+description: 提出新功能想法、输入体验改进或平台适配建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！提交前请先确认是否已有类似 Issue，尽量从实际使用场景出发描述需求。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 推理引擎与候选排序（otoha-runtime）
+        - 拼音方案 / 模糊音 / 短语与工具候选
+        - Linux Fcitx5 前端（fcitx5-otoha）
+        - Windows 前端（Rime + Weasel）
+        - 控制面板与交互（otoha-studio）
+        - OMP v1.0 模型包标准与打包工具
+        - 安装包与发行版支持
+        - 文档与其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 希望解决的使用痛点
+      description: 请描述在什么输入场景下遇到了不便或限制
+      placeholder: 例如：在使用双拼模式输入混合英文单词时...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 你希望 Otoha 如何支持或呈现该功能？
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选思路或参考实现（可选）
+      description: 如有其他输入法的设计参考或折中方案，可在此补充
