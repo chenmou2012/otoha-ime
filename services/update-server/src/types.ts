@@ -69,7 +69,7 @@ export interface AnnouncementEntry {
   body: string;
   action_label?: string | null;
   action_url?: string | null;
-  target_os?: ("windows" | "linux")[] | null;
+  target_os?: ("windows" | "linux" | "macos")[] | null;
   min_app_version?: string | null;
   max_app_version?: string | null;
   starts_at: string;
@@ -105,7 +105,7 @@ export interface SignedCatalogEnvelope {
 
 export interface HeartbeatPayload {
   client_id: string;
-  os: "windows" | "linux";
+  os: "windows" | "linux" | "macos";
   arch: "x86_64" | "aarch64";
   app_version: string;
   model_id: string;

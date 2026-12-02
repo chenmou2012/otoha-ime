@@ -49,7 +49,38 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
     let stats_ok = stats_path.is_file();
     let ort_probe = probe_ort_info();
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    let (adapter_ok, adapter_detail, adapter_hint, schema_ok, schema_detail, schema_hint) = {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let bundle_candidates = [
+            PathBuf::from(&home).join("Library/Input Methods/Otoha.app"),
+            PathBuf::from("/Library/Input Methods/Otoha.app"),
+        ];
+        if let Some(bundle) = bundle_candidates
+            .iter()
+            .find(|p| p.join("Contents/MacOS/Otoha").is_file())
+        {
+            (
+                true,
+                format!("原生 macOS InputMethodKit 前端已就绪（{}）", bundle.display()),
+                String::new(),
+                true,
+                "使用原生 InputMethodKit 直连协议（免 Rime 部署，零冲突共存）".to_owned(),
+                String::new(),
+            )
+        } else {
+            (
+                false,
+                "未检测到 macOS 输入法组件 Otoha.app".to_owned(),
+                "运行 bash macos/install.sh 安装至 ~/Library/Input Methods/Otoha.app 并在系统设置 → 键盘 → 输入法中添加 Otoha 音羽".to_owned(),
+                false,
+                "尚未安装 macOS 原生 InputMethodKit 前端".to_owned(),
+                "运行 bash macos/install.sh".to_owned(),
+            )
+        }
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     let (adapter_ok, adapter_detail, adapter_hint, schema_ok, schema_detail, schema_hint) = {
         let home = std::env::var("HOME").unwrap_or_default();
         let native_candidates = [

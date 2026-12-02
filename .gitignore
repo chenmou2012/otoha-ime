@@ -8,6 +8,7 @@ __pycache__/
 target/
 common/build/
 fcitx5/build/
+macos/build/
 rime/build/
 runtime/target/
 studio/node_modules/

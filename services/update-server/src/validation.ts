@@ -389,7 +389,7 @@ export function validateHeartbeatPayload(raw: unknown): { ok: true; data: Heartb
   if (typeof client_id !== "string" || !UUID_V4_RE.test(client_id)) {
     return { ok: false, error: "client_id 必须为标准 UUIDv4" };
   }
-  if (os !== "windows" && os !== "linux") {
+  if (os !== "windows" && os !== "linux" && os !== "macos") {
     return { ok: false, error: "os 仅支持 windows 或 linux" };
   }
   if (arch !== "x86_64" && arch !== "aarch64") {
