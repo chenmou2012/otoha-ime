@@ -607,6 +607,56 @@ fn spawn_windows_worker(ep: &str) -> Result<(), String> {
     Err("已启动 otoha-runtime.exe，但等待本地命名管道就绪超时".to_owned())
 }
 
+#[cfg(target_os = "macos")]
+fn locate_macos_runtime_exe() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let adjacent = dir.join("otoha-runtime");
+        if adjacent.is_file() {
+            return adjacent;
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        PathBuf::from(&home).join("Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime"),
+        PathBuf::from("/Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime"),
+        PathBuf::from(&home).join(".local/bin/otoha-runtime"),
+        PathBuf::from("/opt/homebrew/bin/otoha-runtime"),
+        PathBuf::from("/usr/local/bin/otoha-runtime"),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return c;
+        }
+    }
+    PathBuf::from("otoha-runtime")
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_worker(ep: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let bin = locate_macos_runtime_exe();
+    Command::new(&bin)
+        .args(["serve", "--auto", ep])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法拉起 {}：{e}", bin.display()))?;
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if ipc::get_status(ep).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Err("已启动 otoha-runtime，但等待本地 Unix 套接字就绪超时".to_owned())
+}
+
 #[tauri::command]
 async fn restart_worker(app: AppHandle) -> Result<Value, String> {
     let res = tauri::async_runtime::spawn_blocking(|| -> Result<Value, String> {
@@ -637,7 +687,22 @@ async fn restart_worker(app: AppHandle) -> Result<Value, String> {
             spawn_windows_worker(&ep)?;
             Ok(json!({"ok": true, "message": "已重新拉起本地 otoha-runtime.exe 后台服务"}))
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            let ep = endpoint();
+            if ipc::get_status(&ep).is_ok() {
+                let _ = ipc::shutdown_worker(&ep);
+                for _ in 0..25 {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    if ipc::get_status(&ep).is_err() {
+                        break;
+                    }
+                }
+            }
+            spawn_macos_worker(&ep)?;
+            Ok(json!({"ok": true, "message": "已重新拉起本地 otoha-runtime 后台服务"}))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             Err("当前平台暂不支持一键重启守护进程".to_owned())
         }
@@ -1194,6 +1259,19 @@ pub fn run() {
 
             let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
             let (menu, tooltip) = build_tray_menu(app.handle())?;
+
+            #[cfg(target_os = "macos")]
+            {
+                // macOS 下若本地套接字离线，自动静默拉起 otoha-runtime 后台进程。
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let ep = endpoint();
+                    if ipc::get_status(&ep).is_err() && spawn_macos_worker(&ep).is_ok() {
+                        sync_tray(&handle);
+                        let _ = handle.emit("otoha-state-changed", ());
+                    }
+                });
+            }
 
             #[cfg(windows)]
             {

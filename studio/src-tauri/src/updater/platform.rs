@@ -6,13 +6,17 @@ use crate::updater::verify::ensure_valid_https_url;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
-/// 返回当前协议约定操作系统标识（`"windows"` 或 `"linux"`）。
+/// 返回当前协议约定操作系统标识（`"windows"`、`"macos"` 或 `"linux"`）。
 pub fn current_os() -> &'static str {
     #[cfg(windows)]
     {
         "windows"
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         "linux"
     }
@@ -102,7 +106,15 @@ pub fn open_https_url(url: &str) -> Result<()> {
     {
         shell_execute("open", url, None)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("无法调用 open 打开链接：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
             .arg(url)
@@ -123,7 +135,12 @@ pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
         let params = "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /MERGETASKS=\"!downloadmodel\" /RELAUNCHSTUDIO=1";
         shell_execute("runas", &path_str, Some(params))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = installer_path;
+        bail!("macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包或运行 macos/install.sh 升级")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = installer_path;
         bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（如 yay -Syu otoha）升级")
@@ -231,7 +248,11 @@ pub fn launch_windows_uninstaller() -> Result<()> {
         let path_str = unins.to_string_lossy();
         shell_execute("runas", &path_str, None)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        bail!("macOS 端请运行仓库内 macos/uninstall.sh 或手动移除 ~/Library/Input Methods/Otoha.app 卸载")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         bail!("Linux 端请通过系统包管理器（如 pacman -Rns otoha）或仓库内 uninstall.sh 卸载")
     }

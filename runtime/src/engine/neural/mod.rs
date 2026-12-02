@@ -311,7 +311,12 @@ impl LoadedPack {
         // 5. 初始化 ONNX Runtime 并校验 ONNX v2 计算图张量接口。
         ensure_ort_initialized()?;
         let make = |file_path: &Path| -> Result<Session> {
+            // ort 2.0-rc 在 api-22+ 下默认将自动设备策略设为 MaxEfficiency（偏好 NPU/CoreML），
+            // 动态形状自回归解码若路由至 CoreML 会触发频繁重编译与显著延迟抖动；
+            // 显式指定 PreferCPU 以确保始终走单核 MLAS CPU 路径。
             Ok(Session::builder()?
+                .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .with_execution_providers([ort::ep::CPU::default()
                     .with_arena_allocator(true)
                     .build()])

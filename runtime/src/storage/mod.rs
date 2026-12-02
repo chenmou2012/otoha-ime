@@ -67,6 +67,14 @@ pub fn system_models_dirs() -> Vec<PathBuf> {
     {
         dirs.push(exe_dir.join("../models"));
         dirs.push(exe_dir.join("../share/otoha/models"));
+        #[cfg(target_os = "macos")]
+        {
+            dirs.push(exe_dir.join("../Resources/models"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/Library/Application Support/Otoha/models"));
     }
     #[cfg(unix)]
     {
@@ -114,6 +122,8 @@ pub fn ort_dylib_candidates(
         {
             out.push(dir.join("libonnxruntime.1.24.4.dylib"));
             out.push(dir.join("libonnxruntime.dylib"));
+            out.push(dir.join("../Frameworks/libonnxruntime.1.24.4.dylib"));
+            out.push(dir.join("../Frameworks/libonnxruntime.dylib"));
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {

@@ -1,0 +1,469 @@
+// Otoha macOS 原生无焦点悬浮候选窗（支持横竖排版、极光青蓝主色、深浅色自适应、神经下划线与鼠标点选）。
+//
+// 许可证：GPL-3.0-or-later
+
+import AppKit
+import Foundation
+
+struct CandidatePanelSnapshot {
+    let preeditConfirmed: String
+    let preeditTail: String
+    let showPreeditBar: Bool
+    let candidates: [ComposedCandidate]
+    let pageStart: Int
+    let pageSize: Int
+    let highlightedIndex: Int
+    let totalCount: Int
+    let vertical: Bool
+    let showUnderline: Bool
+    let readonlyNotice: Bool
+}
+
+final class CandidatePanelController {
+    private let panel: NSPanel
+    private let contentView: CandidateContentView
+
+    var onSelectIndex: ((Int) -> Void)? {
+        didSet { contentView.onSelectIndex = onSelectIndex }
+    }
+
+    init() {
+        let view = CandidateContentView(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
+        self.contentView = view
+
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 64),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.isFloatingPanel = true
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.contentView = view
+        self.panel = p
+    }
+
+    func update(snapshot: CandidatePanelSnapshot, anchorRect: NSRect) {
+        let size = contentView.update(snapshot: snapshot)
+        let origin = computeOrigin(panelSize: size, anchorRect: anchorRect)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func hide() {
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
+    }
+
+    /// 根据宿主光标矩形与所在屏幕边界计算候选窗最佳位置，避免溢出屏幕边缘。
+    private func computeOrigin(panelSize: NSSize, anchorRect: NSRect) -> NSPoint {
+        let screens = NSScreen.screens
+        let targetScreen = screens.first(where: { $0.frame.contains(anchorRect.origin) })
+            ?? NSScreen.main
+            ?? screens.first
+        let visible = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let gap: CGFloat = 6
+        let margin: CGFloat = 8
+
+        var x: CGFloat
+        var y: CGFloat
+        if anchorRect == .zero {
+            x = visible.midX - panelSize.width / 2
+            y = visible.midY - panelSize.height / 2
+        } else {
+            x = anchorRect.minX
+            // 默认置于光标下方；若下方空间不足则翻转至光标上方。
+            let belowY = anchorRect.minY - panelSize.height - gap
+            if belowY >= visible.minY + margin {
+                y = belowY
+            } else {
+                y = anchorRect.maxY + gap
+            }
+        }
+
+        if x + panelSize.width > visible.maxX - margin {
+            x = visible.maxX - panelSize.width - margin
+        }
+        if x < visible.minX + margin {
+            x = visible.minX + margin
+        }
+        if y + panelSize.height > visible.maxY - margin {
+            y = visible.maxY - panelSize.height - margin
+        }
+        if y < visible.minY + margin {
+            y = visible.minY + margin
+        }
+
+        return NSPoint(x: floor(x), y: floor(y))
+    }
+}
+
+private final class CandidateContentView: NSView {
+    private struct ItemLayout {
+        let globalIndex: Int
+        let rect: NSRect
+        let label: String
+        let text: NSAttributedString
+        let comment: String
+        let highlighted: Bool
+    }
+
+    var onSelectIndex: ((Int) -> Void)?
+
+    private var snapshot: CandidatePanelSnapshot?
+    private var preeditAttr: NSAttributedString?
+    private var preeditRect: NSRect = .zero
+    private var pageBadgeText: String = ""
+    private var pageBadgeRect: NSRect = .zero
+    private var dividerY: CGFloat?
+    private var items: [ItemLayout] = []
+    private var hoveredGlobalIndex: Int?
+
+    private let padX: CGFloat = 12
+    private let padY: CGFloat = 9
+    private let cornerRadius: CGFloat = 11
+
+    override var isFlipped: Bool { true }
+
+    private var isDarkMode: Bool {
+        let match = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        return match == .darkAqua
+    }
+
+    // 极光青蓝主题色板（与 Otoha Studio 及 Fcitx5 主题保持一致）
+    private var bgColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.086, green: 0.102, blue: 0.133, alpha: 0.96)
+            : NSColor(calibratedRed: 0.988, green: 0.992, blue: 0.998, alpha: 0.97)
+    }
+
+    private var borderColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.220, green: 0.741, blue: 0.973, alpha: 0.26)
+            : NSColor(calibratedRed: 0.055, green: 0.647, blue: 0.914, alpha: 0.24)
+    }
+
+    private var dividerColor: NSColor {
+        isDarkMode
+            ? NSColor(white: 1.0, alpha: 0.09)
+            : NSColor(white: 0.0, alpha: 0.07)
+    }
+
+    private var accentBgColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.055, green: 0.647, blue: 0.914, alpha: 0.24)
+            : NSColor(calibratedRed: 0.055, green: 0.647, blue: 0.914, alpha: 0.14)
+    }
+
+    private var hoverBgColor: NSColor {
+        isDarkMode ? NSColor(white: 1.0, alpha: 0.07) : NSColor(white: 0.0, alpha: 0.05)
+    }
+
+    private var accentColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.220, green: 0.741, blue: 0.973, alpha: 1.0)
+            : NSColor(calibratedRed: 0.012, green: 0.518, blue: 0.780, alpha: 1.0)
+    }
+
+    private var primaryTextColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.945, green: 0.961, blue: 0.976, alpha: 1.0)
+            : NSColor(calibratedRed: 0.071, green: 0.098, blue: 0.149, alpha: 1.0)
+    }
+
+    private var secondaryTextColor: NSColor {
+        isDarkMode
+            ? NSColor(calibratedRed: 0.580, green: 0.639, blue: 0.722, alpha: 1.0)
+            : NSColor(calibratedRed: 0.392, green: 0.455, blue: 0.545, alpha: 1.0)
+    }
+
+    private let preeditFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+    private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold)
+    private let candFont = NSFont.systemFont(ofSize: 15.0, weight: .regular)
+    private let candHighlightFont = NSFont.systemFont(ofSize: 15.0, weight: .medium)
+    private let commentFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+
+    func update(snapshot: CandidatePanelSnapshot) -> NSSize {
+        self.snapshot = snapshot
+        self.hoveredGlobalIndex = nil
+        self.items.removeAll(keepingCapacity: true)
+        self.preeditAttr = nil
+        self.preeditRect = .zero
+        self.pageBadgeText = ""
+        self.pageBadgeRect = .zero
+        self.dividerY = nil
+
+        let totalPages = max(1, (snapshot.totalCount + snapshot.pageSize - 1) / max(1, snapshot.pageSize))
+        let currentPage = (snapshot.pageStart / max(1, snapshot.pageSize)) + 1
+        if totalPages > 1 && !snapshot.readonlyNotice {
+            pageBadgeText = "\(currentPage)/\(totalPages)"
+        }
+
+        var cursorY: CGFloat = padY
+        var maxWidth: CGFloat = 120
+
+        // 1. 预编辑栏（固定悬浮窗模式）
+        if snapshot.showPreeditBar {
+            let fullPreedit = NSMutableAttributedString()
+            if !snapshot.preeditConfirmed.isEmpty {
+                fullPreedit.append(NSAttributedString(
+                    string: snapshot.preeditConfirmed,
+                    attributes: [.font: preeditFont, .foregroundColor: primaryTextColor]
+                ))
+            }
+            if !snapshot.preeditTail.isEmpty {
+                fullPreedit.append(NSAttributedString(
+                    string: snapshot.preeditTail,
+                    attributes: [.font: preeditFont, .foregroundColor: accentColor]
+                ))
+            }
+            let pSize = fullPreedit.size()
+            let badgeSize = pageBadgeText.isEmpty
+                ? NSSize.zero
+                : (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
+            let headerWidth = pSize.width + (badgeSize.width > 0 ? badgeSize.width + 18 : 0)
+            preeditAttr = fullPreedit
+            preeditRect = NSRect(x: padX, y: cursorY, width: ceil(pSize.width), height: ceil(pSize.height))
+            maxWidth = max(maxWidth, headerWidth + padX * 2)
+            cursorY += ceil(pSize.height) + 7
+            dividerY = cursorY
+            cursorY += 7
+        }
+
+        // 2. 候选词排版（横向或纵向）
+        let end = min(snapshot.candidates.count, snapshot.pageStart + snapshot.pageSize)
+        let slice = snapshot.pageStart < end ? snapshot.candidates[snapshot.pageStart..<end] : []
+
+        let itemPadX: CGFloat = 8
+        let itemPadY: CGFloat = 4
+        let itemGap: CGFloat = 6
+
+        if snapshot.vertical {
+            var rowWidths: [CGFloat] = []
+            var pending: [(Int, String, NSAttributedString, String, Bool, CGFloat, CGFloat)] = []
+            for (offset, cand) in slice.enumerated() {
+                let gIdx = snapshot.pageStart + offset
+                let hi = (gIdx == snapshot.highlightedIndex) && !snapshot.readonlyNotice
+                let label = snapshot.readonlyNotice ? "" : "\(offset + 1)"
+                let attr = buildCandidateAttr(cand: cand, highlighted: hi, showUnderline: snapshot.showUnderline)
+                let labelW = label.isEmpty ? 0 : ceil((label as NSString).size(withAttributes: [.font: labelFont]).width) + 6
+                let textSize = attr.size()
+                let commentW = cand.comment.isEmpty
+                    ? 0
+                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 6
+                let rowW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                let rowH = ceil(max(textSize.height, 19)) + itemPadY * 2
+                rowWidths.append(rowW)
+                pending.append((gIdx, label, attr, cand.comment, hi, rowW, rowH))
+            }
+            let contentW = max(maxWidth - padX * 2, rowWidths.max() ?? 100)
+            maxWidth = max(maxWidth, contentW + padX * 2)
+            for p in pending {
+                let rect = NSRect(x: padX - 2, y: cursorY, width: contentW + 4, height: p.6)
+                items.append(ItemLayout(
+                    globalIndex: p.0,
+                    rect: rect,
+                    label: p.1,
+                    text: p.2,
+                    comment: p.3,
+                    highlighted: p.4
+                ))
+                cursorY += p.6 + 2
+            }
+            if !pending.isEmpty {
+                cursorY -= 2
+            }
+        } else {
+            var x: CGFloat = padX
+            var rowH: CGFloat = 28
+            for (offset, cand) in slice.enumerated() {
+                let gIdx = snapshot.pageStart + offset
+                let hi = (gIdx == snapshot.highlightedIndex) && !snapshot.readonlyNotice
+                let label = snapshot.readonlyNotice ? "" : "\(offset + 1)"
+                let attr = buildCandidateAttr(cand: cand, highlighted: hi, showUnderline: snapshot.showUnderline)
+                let labelW = label.isEmpty ? 0 : ceil((label as NSString).size(withAttributes: [.font: labelFont]).width) + 5
+                let textSize = attr.size()
+                let commentW = cand.comment.isEmpty
+                    ? 0
+                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 5
+                let itemW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                let itemH = ceil(max(textSize.height, 19)) + itemPadY * 2
+                rowH = max(rowH, itemH)
+                let rect = NSRect(x: x, y: cursorY, width: itemW, height: itemH)
+                items.append(ItemLayout(
+                    globalIndex: gIdx,
+                    rect: rect,
+                    label: label,
+                    text: attr,
+                    comment: cand.comment,
+                    highlighted: hi
+                ))
+                x += itemW + itemGap
+            }
+            let rowTotalW = max(x - itemGap + padX, padX * 2 + 60)
+            if !snapshot.showPreeditBar && !pageBadgeText.isEmpty {
+                let badgeSize = (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
+                maxWidth = max(maxWidth, rowTotalW + badgeSize.width + 12)
+            } else {
+                maxWidth = max(maxWidth, rowTotalW)
+            }
+            cursorY += rowH
+        }
+
+        // 右上角页码定位
+        if !pageBadgeText.isEmpty {
+            let bSize = (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
+            let bY = snapshot.showPreeditBar ? preeditRect.minY + 1 : padY + 6
+            pageBadgeRect = NSRect(
+                x: maxWidth - padX - ceil(bSize.width),
+                y: bY,
+                width: ceil(bSize.width),
+                height: ceil(bSize.height)
+            )
+        }
+
+        let finalSize = NSSize(width: ceil(maxWidth), height: ceil(cursorY + padY))
+        self.frame = NSRect(origin: .zero, size: finalSize)
+        self.needsDisplay = true
+        return finalSize
+    }
+
+    private func buildCandidateAttr(
+        cand: ComposedCandidate,
+        highlighted: Bool,
+        showUnderline: Bool
+    ) -> NSAttributedString {
+        let font = highlighted ? candHighlightFont : candFont
+        let color = highlighted ? accentColor : primaryTextColor
+        let attr = NSMutableAttributedString(
+            string: cand.text,
+            attributes: [.font: font, .foregroundColor: color]
+        )
+        if showUnderline && cand.underlineBytes > 0 {
+            let utf16Len = OtohaText.utf16LengthForUtf8Prefix(cand.text, byteLimit: cand.underlineBytes)
+            if utf16Len > 0 {
+                attr.addAttributes(
+                    [
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .underlineColor: accentColor.withAlphaComponent(0.75),
+                    ],
+                    range: NSRange(location: 0, length: utf16Len)
+                )
+            }
+        }
+        return attr
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let boundsPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: cornerRadius, yRadius: cornerRadius)
+        bgColor.setFill()
+        boundsPath.fill()
+        borderColor.setStroke()
+        boundsPath.lineWidth = 1.0
+        boundsPath.stroke()
+
+        if let p = preeditAttr {
+            p.draw(in: preeditRect)
+        }
+
+        if let divY = dividerY {
+            dividerColor.setFill()
+            NSRect(x: padX, y: divY, width: bounds.width - padX * 2, height: 1).fill()
+        }
+
+        if !pageBadgeText.isEmpty {
+            (pageBadgeText as NSString).draw(
+                in: pageBadgeRect,
+                withAttributes: [.font: commentFont, .foregroundColor: secondaryTextColor]
+            )
+        }
+
+        for item in items {
+            if item.highlighted {
+                let pill = NSBezierPath(roundedRect: item.rect, xRadius: 7, yRadius: 7)
+                accentBgColor.setFill()
+                pill.fill()
+            } else if hoveredGlobalIndex == item.globalIndex {
+                let pill = NSBezierPath(roundedRect: item.rect, xRadius: 7, yRadius: 7)
+                hoverBgColor.setFill()
+                pill.fill()
+            }
+
+            var x = item.rect.minX + 8
+            if !item.label.isEmpty {
+                let lSize = (item.label as NSString).size(withAttributes: [.font: labelFont])
+                let lY = item.rect.midY - lSize.height / 2 + 0.5
+                (item.label as NSString).draw(
+                    at: NSPoint(x: x, y: lY),
+                    withAttributes: [
+                        .font: labelFont,
+                        .foregroundColor: item.highlighted ? accentColor : secondaryTextColor,
+                    ]
+                )
+                x += ceil(lSize.width) + 5
+            }
+
+            let tSize = item.text.size()
+            let tY = item.rect.midY - tSize.height / 2
+            item.text.draw(at: NSPoint(x: x, y: tY))
+            x += ceil(tSize.width)
+
+            if !item.comment.isEmpty {
+                x += 5
+                let cSize = (item.comment as NSString).size(withAttributes: [.font: commentFont])
+                let cY = item.rect.midY - cSize.height / 2 + 0.5
+                (item.comment as NSString).draw(
+                    at: NSPoint(x: x, y: cY),
+                    withAttributes: [.font: commentFont, .foregroundColor: secondaryTextColor]
+                )
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if let hit = items.first(where: { $0.rect.contains(pt) }) {
+            onSelectIndex?(hit.globalIndex)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let hit = items.first(where: { $0.rect.contains(pt) })?.globalIndex
+        if hit != hoveredGlobalIndex {
+            hoveredGlobalIndex = hit
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredGlobalIndex != nil {
+            hoveredGlobalIndex = nil
+            needsDisplay = true
+        }
+    }
+}

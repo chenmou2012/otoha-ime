@@ -1,4 +1,4 @@
-//! Unix Domain Socket 本地监听（`0600` 权限 + `SO_PEERCRED` 同 UID 校验）。
+//! Unix Domain Socket 本地监听（`0600` 权限 + `SO_PEERCRED` / `getpeereid` 同 UID 校验）。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -21,6 +21,31 @@ use std::{
     thread,
     time::Duration,
 };
+
+fn peer_uid_matches(stream: &UnixStream) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut euid: libc::uid_t = 0;
+        let mut egid: libc::gid_t = 0;
+        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+        rc == 0 && euid == unsafe { libc::geteuid() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        rc == 0 && cred.uid == unsafe { libc::geteuid() }
+    }
+}
 
 pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()> {
     let path = PathBuf::from(endpoint);
@@ -58,18 +83,7 @@ pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()
         if shared.shutdown_flag.load(Ordering::SeqCst) {
             break;
         }
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast(),
-                &mut len,
-            )
-        };
-        if rc != 0 || cred.uid != unsafe { libc::geteuid() } {
+        if !peer_uid_matches(&stream) {
             continue;
         }
         let Some(permit) = ConnectionPermit::try_acquire(&shared.active_clients) else {

@@ -11,7 +11,8 @@ use std::time::Duration;
 
 /// 返回当前平台的默认本地 IPC 端点。
 ///
-/// - Unix：优先读取 `OTOHA_WORKER_SOCKET`，否则为 `$XDG_RUNTIME_DIR/otoha/worker.sock`；
+/// - Linux：优先读取 `OTOHA_WORKER_SOCKET`，否则为 `$XDG_RUNTIME_DIR/otoha/worker.sock`；
+/// - macOS：优先读取 `OTOHA_WORKER_SOCKET` 与 `XDG_RUNTIME_DIR`，否则为 `~/Library/Caches/otoha/worker.sock`；
 /// - Windows：优先读取 `OTOHA_WORKER_PIPE`，否则为 `\\.\pipe\otoha-worker-<当前用户SID>`。
 pub fn default_endpoint() -> String {
     #[cfg(unix)]
@@ -21,8 +22,23 @@ pub fn default_endpoint() -> String {
         {
             return p;
         }
-        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-        format!("{runtime}/otoha/worker.sock")
+        if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
+            && !runtime.is_empty()
+        {
+            return format!("{runtime}/otoha/worker.sock");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME")
+                && !home.is_empty()
+            {
+                let candidate = format!("{home}/Library/Caches/otoha/worker.sock");
+                if candidate.len() < 100 {
+                    return candidate;
+                }
+            }
+        }
+        "/tmp/otoha/worker.sock".to_owned()
     }
     #[cfg(windows)]
     {

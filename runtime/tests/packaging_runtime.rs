@@ -200,6 +200,15 @@ fn ort_candidates_honor_override_and_fallback_order() {
     let defaults = ort_dylib_candidates(None, Some(Path::new("/opt/otoha/bin")));
     assert!(!defaults.is_empty());
     assert!(defaults[0].starts_with("/opt/otoha/bin"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            defaults
+                .iter()
+                .any(|p| p == Path::new("/opt/homebrew/lib/libonnxruntime.dylib"))
+        );
+        assert_eq!(defaults.last().unwrap(), Path::new("libonnxruntime.dylib"));
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         assert!(defaults.iter().any(|p| p == Path::new("/usr/lib/libonnxruntime.so")));
@@ -214,7 +223,9 @@ fn standby_mode_skips_incompatible_packs_and_serves_schemes_diagnostics_cleanly(
     let cfg_home = root.join("config");
     let data_home = root.join("data");
     let models_dir = root.join("models");
-    let sock = root.join("worker.sock");
+    // macOS Unix Domain Socket 路径上限为 104 字节，需避免过长的 $TMPDIR 路径触发 bind 失败。
+    let sock = PathBuf::from(format!("/tmp/otoha-standby-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&sock);
     fs::create_dir_all(&cfg_home).unwrap();
     fs::create_dir_all(&data_home).unwrap();
     fs::create_dir_all(&models_dir).unwrap();
