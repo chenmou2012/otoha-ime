@@ -512,8 +512,14 @@ final class ModeToastController {
         var x: CGFloat
         var y: CGFloat
         if anchorRect == .zero {
-            x = visible.midX - size.width / 2
-            y = visible.midY - size.height / 2
+            let mouse = NSEvent.mouseLocation
+            if visible.contains(mouse) {
+                x = mouse.x + 12
+                y = mouse.y - size.height - 14
+            } else {
+                x = visible.midX - size.width / 2
+                y = visible.midY - size.height / 2
+            }
         } else {
             x = anchorRect.minX
             let belowY = anchorRect.minY - size.height - 6
@@ -522,7 +528,10 @@ final class ModeToastController {
         x = min(max(x, visible.minX + 8), visible.maxX - size.width - 8)
         y = min(max(y, visible.minY + 8), visible.maxY - size.height - 8)
 
-        panel.alphaValue = 1.0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = 1.0
+        }
         panel.setFrame(NSRect(x: floor(x), y: floor(y), width: size.width, height: size.height), display: true)
         panel.orderFrontRegardless()
 

@@ -22,11 +22,39 @@ final class OtohaSharedEngine {
     var lastConfigPollTime: TimeInterval = 0
     /// 全局共享的中英文模式标志（跨窗口保持一致；macOS 遵循系统输入法习惯，不使用裸 Shift 触发切换）。
     var asciiMode = false
+    /// 记录最近一次系统级输入法切换时间戳，用于在切入 Otoha 时于光标旁展示「中 / 英」轻提示气泡。
+    var pendingInputSourceSwitchTime: TimeInterval = 0
+    weak var activeController: OtohaInputController?
 
     private var nextWireId: UInt64 = 1
     private var nextRequestId: UInt64 = 1
 
-    private init() {}
+    private init() {
+        let notifName = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+        DistributedNotificationCenter.default().addObserver(
+            forName: notifName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemInputSourceChanged()
+        }
+    }
+
+    private func handleSystemInputSourceChanged() {
+        guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let rawPtr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
+        else {
+            return
+        }
+        let sourceId = Unmanaged<CFString>.fromOpaque(rawPtr).takeUnretainedValue() as String
+        guard sourceId.hasPrefix("dev.otoha.inputmethod.Otoha") else {
+            return
+        }
+        pendingInputSourceSwitchTime = ProcessInfo.processInfo.systemUptime
+        if let ctrl = activeController {
+            ctrl.showModeToastIfPendingSwitch()
+        }
+    }
 
     func allocateWireId() -> UInt64 {
         let id = nextWireId
@@ -162,6 +190,7 @@ final class OtohaInputController: IMKInputController {
         super.activateServer(sender)
         let client = sender as? (any IMKTextInput)
         activeClient = client
+        shared.activeController = self
         shared.panel.onSelectIndex = { [weak self] index in
             guard let self = self, let c = self.activeClient ?? self.client() else {
                 return
@@ -171,12 +200,34 @@ final class OtohaInputController: IMKInputController {
         _ = shared.ensureSynced(forcePoll: true)
         let appId = clientBundleId(client)
         syncPrivacy(sensitive: isSensitiveInput(), excluded: isExcludedApp(appId))
+        showModeToastIfPendingSwitch()
     }
 
     override func deactivateServer(_ sender: Any!) {
         let client = (sender as? (any IMKTextInput)) ?? activeClient
+        if shared.activeController === self {
+            shared.activeController = nil
+        }
         clearSession(client: client, sendClear: true)
         super.deactivateServer(sender)
+    }
+
+    /// 检测到通过系统快捷键（中/英键、Control+Space、地球键）切入 Otoha 时，在光标旁短暂展示当前模式气泡。
+    func showModeToastIfPendingSwitch() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - shared.pendingInputSourceSwitchTime <= 0.6 else { return }
+        shared.pendingInputSourceSwitchTime = 0
+        let client = activeClient ?? self.client()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self = self, self.raw.isEmpty else { return }
+            let targetClient = client ?? self.activeClient ?? self.client()
+            let anchor = self.queryAnchorRect(client: targetClient)
+            self.shared.modeToast.show(
+                label: self.shared.asciiMode ? "英" : "中",
+                isChinese: !self.shared.asciiMode,
+                anchorRect: anchor
+            )
+        }
     }
 
     override func commitComposition(_ sender: Any!) {
@@ -203,25 +254,24 @@ final class OtohaInputController: IMKInputController {
         let modeTitle = shared.asciiMode
             ? "切换为中文输入（当前：英文）"
             : "切换为英文输入（当前：\(OtohaText.schemeDisplayName(shared.config.inputScheme))）"
+        // IMKInputController 菜单通过 XPC 转发，target 留空由系统路由至当前活跃控制器实例。
         let modeItem = NSMenuItem(title: modeTitle, action: #selector(toggleAsciiModeMenu(_:)), keyEquivalent: "")
-        modeItem.target = self
         menu.addItem(modeItem)
 
         menu.addItem(.separator())
 
         let studioItem = NSMenuItem(title: "打开 Otoha 控制面板", action: #selector(openStudioMenu(_:)), keyEquivalent: "")
-        studioItem.target = self
         menu.addItem(studioItem)
 
         let restartItem = NSMenuItem(title: "重启 OtohaRuntime 后端", action: #selector(restartRuntimeMenu(_:)), keyEquivalent: "")
-        restartItem.target = self
         menu.addItem(restartItem)
 
         return menu
     }
 
-    @objc private func toggleAsciiModeMenu(_ sender: Any?) {
-        let client = activeClient ?? self.client()
+    @objc func toggleAsciiModeMenu(_ sender: Any?) {
+        let cmdClient = (sender as? [AnyHashable: Any])?[kIMKCommandClientName] as? (any IMKTextInput)
+        let client = cmdClient ?? activeClient ?? self.client()
         if !raw.isEmpty {
             commitComposition(client)
         }
@@ -235,11 +285,11 @@ final class OtohaInputController: IMKInputController {
         )
     }
 
-    @objc private func openStudioMenu(_ sender: Any?) {
+    @objc func openStudioMenu(_ sender: Any?) {
         shared.openStudio()
     }
 
-    @objc private func restartRuntimeMenu(_ sender: Any?) {
+    @objc func restartRuntimeMenu(_ sender: Any?) {
         shared.restartRuntime()
     }
 
