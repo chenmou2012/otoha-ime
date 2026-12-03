@@ -67,11 +67,11 @@ export default defineConfig({
       { text: "模型与评测", link: "/models/catalog", activeMatch: "^/models/" },
       { text: "开发者", link: "/spec/omp-v1", activeMatch: "^/(spec|security)/" },
       {
-        text: "v0.4.0",
+        text: "v0.4.1",
         items: [
           {
-            text: "GitHub Release v0.4.0",
-            link: `${GITHUB_URL}/releases/tag/v0.4.0`,
+            text: "GitHub Release v0.4.1",
+            link: `${GITHUB_URL}/releases/tag/v0.4.1`,
           },
           {
             text: "线上签名更新目录",
@@ -124,6 +124,7 @@ export default defineConfig({
             { text: "更新、双签名与遥测协议", link: "/spec/update-protocol" },
             { text: "自托管更新与统计服务", link: "/spec/self-hosting-update-server" },
             { text: "从源码构建与测试", link: "/spec/building-from-source" },
+            { text: "发版标准流程（Release SOP）", link: "/spec/release-sop" },
             { text: "参与贡献与工程约定", link: "/spec/contributing" },
           ],
         },

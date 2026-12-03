@@ -55,7 +55,7 @@ Studio 拉取到的更新目录 JSON 由离线私钥签名，客户端验证通�
 | `client_id` | 随机 UUIDv4 | 开启时在本地随机生成，与硬件无关，可随时重置 |
 | `os` | `windows` / `linux` / `macos` | 操作系统 |
 | `arch` | `x86_64` | CPU 架构 |
-| `app_version` | `0.4.0` | 当前 Otoha 版本 |
+| `app_version` | `0.4.1` | 当前 Otoha 版本 |
 | `model_id` | `otoha-20261202y` | 当前启用的 `.omp` 模型标识 |
 | `channel` | `stable` | 更新通道 |
 

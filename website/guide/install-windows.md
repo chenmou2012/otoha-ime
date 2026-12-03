@@ -9,7 +9,7 @@ Windows 版基于独立编译的 Rime + Weasel 0.17.4 前端，所有 COM 标识
 
 ## 1. 下载与安装
 
-1. 在 [下载中心](/download) 下载 `Otoha-Setup-0.4.0-x64.exe`（默认优先提供 Cloudflare R2 镜像，也提供 GitHub Releases 备用链接）。
+1. 在 [下载中心](/download) 下载 `Otoha-Setup-0.4.1-x64.exe`（默认优先提供 Cloudflare R2 镜像，也提供 GitHub Releases 备用链接）。
 2. 双击运行安装向导，并在系统弹出 UAC 提示时点击确认。如果 Windows Defender SmartScreen 提示未知发布者，建议先按 [独立核验 SHA-256 与 GPG 签名](/security/verification) 核对哈希，确认一致后再选择「更多信息 -> 仍要运行」。
 3. 安装程序会部署三部分组件：
    - 独立 TSF 输入法前端（系统输入法列表中显示为 `Otoha 音羽输入法 (Rime + Weasel)`）

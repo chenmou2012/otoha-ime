@@ -76,4 +76,4 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
 powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -SkipWeaselBuild
 ```
 
-产物输出在 `packaging\dist\`，包含 `Otoha-Setup-0.4.0-x64.exe` 与配套 `.sha256` 文件。
+产物输出在 `packaging\dist\`，包含 `Otoha-Setup-0.4.1-x64.exe` 与配套 `.sha256` 文件。

@@ -18,7 +18,7 @@ pkgbase = otoha
 	options = !lto
 	source = otoha-ime-0.4.1.tar.gz::https://github.com/sakura-madoromi/otoha-ime/archive/refs/tags/v0.4.1.tar.gz
 	source = otoha-release-keys.json
-	sha256sums = SKIP
+	sha256sums = 9ee67293bcd067fe160ec20bf05d0b6813d7f5916eff07014cae5b4b55271ba2
 	sha256sums = 8706ad0803f445c821c546f323486814b94c392ca780159ef1a064952b9f235e
 
 pkgname = otoha-runtime

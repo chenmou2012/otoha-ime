@@ -31,7 +31,7 @@ source=(
   'otoha-release-keys.json'
 )
 sha256sums=(
-  'SKIP'
+  '9ee67293bcd067fe160ec20bf05d0b6813d7f5916eff07014cae5b4b55271ba2'
   '8706ad0803f445c821c546f323486814b94c392ca780159ef1a064952b9f235e'
 )
 

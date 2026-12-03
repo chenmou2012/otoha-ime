@@ -13,7 +13,7 @@ description: 使用系统自带的 Get-FileHash、sha256sum 与 gpg --verify 独
 
 ```powershell
 # 核验 Windows 安装包
-Get-FileHash .\Otoha-Setup-0.4.0-x64.exe -Algorithm SHA256
+Get-FileHash .\Otoha-Setup-0.4.1-x64.exe -Algorithm SHA256
 
 # 核验手动下载的 .omp 模型包
 Get-FileHash .\otoha-20261202y.omp -Algorithm SHA256
@@ -21,12 +21,12 @@ Get-FileHash .\otoha-20261202y.omp -Algorithm SHA256
 
 把输出的 64 位十六进制哈希与 [下载中心](/download) 或 [官方模型卡](/models/catalog) 公布的摘要逐字比对，也可以直接对照同源校验文件：
 
-- Windows 安装包校验文件：https://otoha-updates.xyber-nova.space/releases/v0.4.0/Otoha-Setup-0.4.0-x64.sha256
+- Windows 安装包校验文件：https://otoha-updates.xyber-nova.space/releases/v0.4.1/Otoha-Setup-0.4.1-x64.sha256
 
 ### Linux / macOS
 
 ```bash
-sha256sum Otoha-Setup-0.4.0-x64.exe
+sha256sum Otoha-Setup-0.4.1-x64.exe
 sha256sum otoha-20261202y.omp
 ```
 

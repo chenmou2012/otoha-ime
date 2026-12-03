@@ -1,6 +1,6 @@
 {
-  "catalog_seq": 1,
-  "published_at": "2026-12-02T12:15:26Z",
+  "catalog_seq": 3,
+  "published_at": "2026-12-03T06:21:21Z",
   "update_api_base": "https://otoha-api.xyber-nova.space",
   "r2_mirror_base": "https://otoha-updates.xyber-nova.space",
   "pgp_keys": [
@@ -16,27 +16,27 @@
     }
   ],
   "app": {
-    "version": "0.4.0",
+    "version": "0.4.1",
     "channel": "stable",
-    "published_at": "2026-12-02T12:15:26Z",
-    "notes": "OMP v1.0 单文件自包含模型包、跨平台 Otoha Studio 控制面板与 Windows 零冲突定制小狼毫前端。",
-    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.0",
+    "published_at": "2026-12-03T06:21:21Z",
+    "notes": "新增签名目录远程短词词库直出开关与 10 分钟轻量轮询（设置中可随时关闭或调整 1–4 字）、Linux Fcitx5 竖排预编辑光标编辑与 Ctrl+. 标点切换、拆分隐私直通与统计排除、Studio 版本不一致热重启与零模型一键引导，并合入 macOS 原生前端同步对齐。",
+    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.1",
     "linux_aur_cmd": "yay -Syu otoha",
     "windows": {
-      "filename": "Otoha-Setup-0.4.0-x64.exe",
-      "size_bytes": 13114037,
-      "sha256": "a39f7e20b51a7a99214d33899ec7d591b4b8a4d278bb353108a0f3526403ba0c",
-      "sha256_url": "https://otoha-updates.xyber-nova.space/releases/v0.4.0/Otoha-Setup-0.4.0-x64.sha256",
+      "filename": "Otoha-Setup-0.4.1-x64.exe",
+      "size_bytes": 13221739,
+      "sha256": "0ffddd77fbb0ca7380739ecb7d13b6bfc28f12660527e444f543855962c6728a",
+      "sha256_url": "https://otoha-updates.xyber-nova.space/releases/v0.4.1/Otoha-Setup-0.4.1-x64.sha256",
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/releases/v0.4.0/Otoha-Setup-0.4.0-x64.exe",
+          "url": "https://otoha-updates.xyber-nova.space/releases/v0.4.1/Otoha-Setup-0.4.1-x64.exe",
           "priority": 1,
           "region": "global"
         },
         {
           "name": "GitHub Releases",
-          "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.0/Otoha-Setup-0.4.0-x64.exe",
+          "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.1/Otoha-Setup-0.4.1-x64.exe",
           "priority": 2,
           "region": "global"
         }

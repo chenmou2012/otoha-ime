@@ -28,7 +28,7 @@ Otoha（音羽）是一款在本地 CPU 上运行整句神经模型的中文拼�
 ## 安装与启用流程
 
 1. 安装主程序：
-   - Windows 用户在 [下载中心](/download) 获取 `Otoha-Setup-0.4.0-x64.exe`，详细步骤见 [Windows 安装与卸载](/guide/install-windows)。
+   - Windows 用户在 [下载中心](/download) 获取 `Otoha-Setup-0.4.1-x64.exe`，详细步骤见 [Windows 安装与卸载](/guide/install-windows)。
    - Linux 用户通过官方签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`，详细步骤见 [Linux（Fcitx5）安装](/guide/install-linux)。
 2. 加载第一个 `.omp` 模型：
    - 刚装完还没有模型时，`otoha-runtime` 会停留在无模型待机状态。
