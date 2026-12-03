@@ -17,12 +17,15 @@ Windows 版采用 **独立零冲突定制版 Rime + Weasel 0.17.4** 架构，完
 ```text
 Otoha 音羽输入法 (over Rime + Weasel TSF 前端)
   └─ rime.dll (静态编入 frontends/windows-weasel/ 与 frontends/common/)
-       │  Windows Named Pipe (Overlapped 全双工异步 + SID/DACL): \\.\pipe\otoha-worker-<当前用户SID>
-       ▼  （管道离线时前端静默自拉起 otoha-runtime.exe，与 Otoha Studio 窗口生命周期解耦）
-otoha-runtime.exe (常驻本地推理 + OLEX v1 词库 + 配置中心 + 无模型待机模式 + 零明文统计)
+       │  热路径直连 Named Pipe (Overlapped + SID/DACL): \\.\pipe\otoha-worker-<当前用户SID>
+       ▼  （管道离线时非阻塞委托 otohactl.exe service ensure 拉起，与 Studio 生命周期解耦）
+otoha-runtime.exe (常驻本地推理 + OLEX v1 词库 + 主配置落盘 + 无模型待机模式 + 零明文统计)
        ▲  Windows Named Pipe: \\.\pipe\otoha-worker-<当前用户SID>
        │
-otoha-studio.exe (Tauri 2 系统托盘 + 本地模型导入与热切 + 参数配置与统计面板)
+otohactl.exe + otoha-launch.exe (必装统一控制面、Windows 计划任务 \OtohaRuntime / \OtohaUpdater 与唯一联网验签二进制)
+       ▲  子进程 --json / --json-stream 透传
+       │
+otoha-studio.exe (按需启动的 Tauri 2 图形薄壳，零直接网络依赖，可选托盘驻留)
 ```
 
 > 自 `0.4.0` 起，Otoha 采用 **OMP v1.0 自包含模型包（`.omp`，`tar + zstd`）**：安装包**不内嵌模型权重或独立词库**；向导支持从可配置 URL 在线下载默认 `.omp` 模型包（内含神经权重 + OLEX v1 经典词库）并由 `otoha-runtime.exe import` 完成纯 Rust 解包与校验。若离线或跳过下载，`otoha-runtime.exe` 将以「无模型待机模式」启动，直接在 **Otoha Studio → 本地模型** 导入单个 `.omp` 文件即可热激活，无需重启。

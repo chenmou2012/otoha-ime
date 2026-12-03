@@ -577,10 +577,10 @@ async fn remote_feature_flags_sync_preserves_local_override_and_validates_range(
     );
     svc.mark_runtime_feature_flags_synced(en1, max1);
 
-    // 3. 稳态 10 分钟轮询不应重复下发补丁，从而保护用户本地调成的 1..=4 字阈值
+    // 3. 稳态 6 小时周期轮询不应重复下发补丁，从而保护用户本地调成的 1..=4 字阈值
     assert!(svc.compute_runtime_feature_flag_patch(true).is_none());
 
-    // 3b. 用户在设置中手动关闭开关后，稳态 10 分钟轮询必须尊重本地关闭，不得强制重新开启
+    // 3b. 用户在设置中手动关闭开关后，稳态 6 小时周期轮询必须尊重本地关闭，不得强制重新开启
     assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
 
     // 4. 服务端将远程推荐阈值调整为 3 字（seq=3），若用户保持开启则仅下发 max_chars 变更
@@ -702,6 +702,130 @@ fn legacy_studio_updater_splits_into_config_and_state() {
     let state_raw = std::fs::read_to_string(&state_path).unwrap();
     assert!(state_raw.contains("11111111-2222-4333-8444-555555555555"));
     assert!(state_raw.contains("\"last_verified_seq\": 7"));
+
+    // 回归验证：更新通道与遥测开关时，不得误清空已有的 pinned_model_id 与 custom_endpoint
+    svc.update_settings(UpdaterSettingsPatch {
+        custom_endpoint: Some("https://mirror.example.com".to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let after_channel = svc
+        .update_settings(UpdaterSettingsPatch {
+            channel: Some("stable".to_owned()),
+            telemetry_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        after_channel.settings.pinned_model_id.as_deref(),
+        Some("otoha-20261129a-pro")
+    );
+    assert_eq!(
+        after_channel.settings.custom_endpoint.as_deref(),
+        Some("https://mirror.example.com")
+    );
+    assert_eq!(after_channel.settings.channel, "stable");
+
+    // 回归验证：跨进程持 update-task.lock 时，snapshot() 应反映忙碌状态
+    let _busy = crate::lock::try_lock_update_task(&state_path)
+        .unwrap()
+        .expect("测试应抢占任务锁");
+    let busy_snap = svc.snapshot();
+    assert!(busy_snap.checking);
+    assert!(busy_snap.busy_task.is_some());
+    drop(_busy);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn workflow_cycle_releases_task_lock_before_snapshot_and_clears_error() {
+    use crate::error::{CtlError, ErrorCode};
+    use crate::workflow;
+
+    let signing_key = SigningKey::from_bytes(&[19u8; 32]);
+    let pub_b64 = BASE64.encode(signing_key.verifying_key().to_bytes());
+    let mut keys = TrustedKeyRing::default();
+    keys.ed25519_keys.insert("k1".to_owned(), pub_b64);
+
+    let omp_bytes = b"workflow-lock-test-omp".to_vec();
+    let env_slot = Arc::new(Mutex::new(SignedCatalogEnvelope {
+        key_id: "k1".to_owned(),
+        sig_format: "ed25519".to_owned(),
+        signature: String::new(),
+        payload: String::new(),
+    }));
+    let (base_url, _cat_hits, _hb) = spawn_mock_server(env_slot.clone(), omp_bytes.clone()).await;
+    let cat = make_sample_catalog(2, &base_url, &omp_bytes, "0.4.0");
+    *env_slot.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat);
+
+    let tmp = std::env::temp_dir().join(format!("otoha-wf-lock-{}", uuid::Uuid::new_v4()));
+    let ep = tmp.join("offline.sock").to_string_lossy().into_owned();
+    let svc = UpdaterService::new_custom(
+        ep.clone(),
+        tmp.join("config.json"),
+        tmp.join("updater_state.json"),
+        tmp.join("cache"),
+        "0.4.0".to_owned(),
+        base_url.clone(),
+        keys,
+        true,
+    )
+    .unwrap();
+    svc.submit_consent(ConsentSubmission {
+        update_check_enabled: true,
+        telemetry_enabled: false,
+        auto_update_model: Some(false),
+    })
+    .unwrap();
+
+    // 1. run_update_cycle 返回的最终快照必须已释放任务锁，不能处于虚假忙碌态
+    let report = workflow::run_update_cycle(&ep, &svc, true, false, false, |_| {})
+        .await
+        .expect("更新检查应成功");
+    assert!(!report.snapshot.checking, "最终快照不应误报 checking=true");
+    assert!(
+        report.snapshot.busy_task.is_none(),
+        "最终快照不应误报 busy_task"
+    );
+
+    // 2. 写入模拟错误后，切回离线模式应清理陈旧 last_error
+    svc.record_auto_model_failure("m1", "模拟网络错误");
+    assert!(svc.snapshot().last_error.is_some());
+    let after_deny = svc
+        .submit_consent(ConsentSubmission {
+            update_check_enabled: false,
+            telemetry_enabled: false,
+            auto_update_model: None,
+        })
+        .unwrap();
+    assert!(
+        after_deny.last_error.is_none(),
+        "切回离线模式后应清除陈旧错误横幅"
+    );
+
+    // 3. 校验错误码精准分类（非 HTTPS 地址与缺少目录为 INVALID_ARGUMENT，回放为 SIGNATURE_INVALID）
+    let bad_url_err = svc
+        .update_settings(UpdaterSettingsPatch {
+            custom_endpoint: Some("http://example.com".to_owned()),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(
+        CtlError::from_anyhow(bad_url_err).code,
+        ErrorCode::InvalidArgument
+    );
+    let replay_err = verify_catalog_envelope_with_keys(
+        &env_slot.lock().unwrap(),
+        &svc.trusted_keys,
+        10,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(
+        CtlError::from_anyhow(replay_err).code,
+        ErrorCode::SignatureInvalid
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

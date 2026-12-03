@@ -1,17 +1,20 @@
 # Otoha 音羽输入法 — macOS 原生 InputMethodKit 版
 
-macOS 版采用 **原生 Swift `InputMethodKit` 极薄前端 + `otoha-runtime` 本地守护进程 + `Otoha Studio` 控制面板** 架构，与系统输入法、鼠须管（Squirrel）及其他第三方输入法 100% 零冲突共存。
+macOS 版采用 **原生 Swift `InputMethodKit` 极薄前端 + `otoha-runtime` 本地守护进程 + `otohactl` 统一控制面 + 按需启动的 `Otoha Studio` 图形薄壳** 架构，与系统输入法、鼠须管（Squirrel）及其他第三方输入法零冲突共存。
 
 ## 架构概览
 
 ```text
 Otoha.app (~/Library/Input Methods/Otoha.app · 原生 InputMethodKit + 无焦点悬浮候选窗)
-  │  Unix Domain Socket (0600 + getpeereid 同 UID 校验): ~/Library/Caches/otoha/worker.sock
-  ▼  （套接字离线时静默自拉起内嵌 Contents/MacOS/otoha-runtime）
-otoha-runtime (纯本地单核 CPU 推理 + OLEX v1 词库 + 配置中心 + 无模型待机态 + 零明文统计)
+  │  热路径直连 Unix Domain Socket (0600 + getpeereid 同 UID 校验): ~/Library/Caches/otoha/worker.sock
+  ▼  （套接字离线时非阻塞委托内嵌 Contents/MacOS/otohactl service ensure 拉起）
+otoha-runtime (纯本地单核 CPU 推理 + OLEX v1 词库 + 主配置落盘 + 无模型待机态 + 零明文统计)
   ▲
   │
-Otoha Studio (Tauri 2 + Vue 3 菜单栏与控制面板)
+otohactl (必装控制面、launchd LaunchAgent 服务与 6 小时定时更新器、唯一联网验签二进制)
+  ▲  子进程 --json / --json-stream 透传
+  │
+Otoha Studio (按需启动的 Tauri 2 + Vue 3 图形控制面板，零直接网络依赖)
 ```
 
 ## 前置依赖

@@ -460,7 +460,7 @@ def render_model_card(manifest: dict[str, Any], olex_info: dict[str, Any]) -> st
         f"- **项目主页**：{md.get('homepage', 'https://github.com/sakura-madoromi/otoha-ime')}\n\n"
         f"## 导入方式\n\n"
         f"- **Otoha Studio**：打开「本地模型」页，直接导入单文件 `.omp` 归档即可自动校验并热激活。\n"
-        f"- **命令行**：执行 `otoha-runtime import {md['model_id']}.omp` 或 "
+        f"- **命令行**：执行 `otohactl model import {md['model_id']}.omp --switch` 或 "
         f"`otoha-runtime check {md['model_id']}.omp`。\n"
     )
 

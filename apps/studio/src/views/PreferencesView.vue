@@ -120,8 +120,8 @@ function removeStatsExcludedApp(name: string) {
       </p>
     </div>
 
-    <div v-if="!config" class="panel-surface px-4 py-10 text-center text-xs text-text-muted">
-      {{ online ? "正在读取设置…" : "本地推理服务离线" }}
+    <div v-if="!config" class="panel-surface px-4 py-8 text-center text-xs text-text-muted">
+      {{ online ? "正在读取设置…" : "本地推理服务离线（下方 Studio 窗口与托盘偏好仍可独立调整）" }}
     </div>
 
     <template v-else>
@@ -412,36 +412,6 @@ function removeStatsExcludedApp(name: string) {
 
           <div class="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div class="text-[13px] font-semibold text-text">关闭窗口时最小化到系统托盘</div>
-              <div class="mt-0.5 text-xs text-text-muted">
-                关闭此开关后，关闭 Otoha Studio 窗口会直接退出以释放内存（不影响后台输入法与定时更新）
-              </div>
-            </div>
-            <ToggleSwitch
-              :model-value="Boolean(minimizeToTray)"
-              :disabled="saving"
-              label="关闭窗口时最小化到系统托盘"
-              @update:model-value="(v) => emit('toggle-minimize-to-tray', v)"
-            />
-          </div>
-
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <div>
-              <div class="text-[13px] font-semibold text-text">开机自动最小化驻留托盘</div>
-              <div class="mt-0.5 text-xs text-text-muted">
-                默认关闭；开启后系统登录时自动在托盘驻留 Studio 快捷菜单
-              </div>
-            </div>
-            <ToggleSwitch
-              :model-value="Boolean(autostartTray)"
-              :disabled="saving"
-              label="开机自动最小化驻留托盘"
-              @update:model-value="(v) => emit('toggle-autostart-tray', v)"
-            />
-          </div>
-
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <div>
               <div class="text-[13px] font-semibold text-text">本地零明文打字统计</div>
               <div class="mt-0.5 text-xs text-text-muted">仅记录字数与耗时统计用于「统计概览」展示，绝不保存任何文字</div>
             </div>
@@ -467,7 +437,12 @@ function removeStatsExcludedApp(name: string) {
                 class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-sunken px-2 py-0.5 text-xs text-text"
               >
                 {{ app }}
-                <button type="button" class="text-text-muted hover:text-error" @click="removeExcludedApp(app)">
+                <button
+                  type="button"
+                  :disabled="!online || saving"
+                  class="text-text-muted hover:text-error disabled:opacity-45"
+                  @click="removeExcludedApp(app)"
+                >
                   <X class="h-3 w-3" />
                 </button>
               </span>
@@ -506,7 +481,12 @@ function removeStatsExcludedApp(name: string) {
                 class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-sunken px-2 py-0.5 text-xs text-text"
               >
                 {{ app }}
-                <button type="button" class="text-text-muted hover:text-error" @click="removeStatsExcludedApp(app)">
+                <button
+                  type="button"
+                  :disabled="!online || saving"
+                  class="text-text-muted hover:text-error disabled:opacity-45"
+                  @click="removeStatsExcludedApp(app)"
+                >
                   <X class="h-3 w-3" />
                 </button>
               </span>
@@ -533,5 +513,43 @@ function removeStatsExcludedApp(name: string) {
         </div>
       </DisclosureSection>
     </template>
+
+    <!-- Studio 独立偏好（不依赖本地推理守护进程在线） -->
+    <section class="panel-surface overflow-hidden">
+      <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
+        <h2 class="text-[13px] font-semibold text-text">Otoha Studio 窗口与托盘行为</h2>
+      </header>
+      <div class="divide-y divide-border-subtle">
+        <div class="flex items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <div class="text-[13px] font-semibold text-text">关闭窗口时最小化到系统托盘</div>
+            <div class="mt-0.5 text-xs text-text-muted">
+              关闭此开关后，关闭 Otoha Studio 窗口会直接退出以释放内存（不影响后台输入法与定时更新）
+            </div>
+          </div>
+          <ToggleSwitch
+            :model-value="Boolean(minimizeToTray)"
+            :disabled="saving"
+            label="关闭窗口时最小化到系统托盘"
+            @update:model-value="(v) => emit('toggle-minimize-to-tray', v)"
+          />
+        </div>
+
+        <div class="flex items-center justify-between gap-4 px-4 py-3">
+          <div>
+            <div class="text-[13px] font-semibold text-text">开机自动最小化驻留托盘</div>
+            <div class="mt-0.5 text-xs text-text-muted">
+              默认关闭；开启后系统登录时自动在托盘驻留 Studio 快捷菜单
+            </div>
+          </div>
+          <ToggleSwitch
+            :model-value="Boolean(autostartTray)"
+            :disabled="saving"
+            label="开机自动最小化驻留托盘"
+            @update:model-value="(v) => emit('toggle-autostart-tray', v)"
+          />
+        </div>
+      </div>
+    </section>
   </div>
 </template>

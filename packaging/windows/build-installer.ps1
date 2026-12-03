@@ -1,12 +1,12 @@
-<#
+﻿<#
 .SYNOPSIS
   Windows 10/11 一键构建 Otoha 音羽输入法 (over Rime + Weasel) 安装包（不含模型权重）。
 
 .DESCRIPTION
   适用于本机 Windows 10/11 虚拟机或 GitHub Actions windows-latest 环境：
-  1. 编译 otoha-runtime.exe（Rust Release）；
+  1. 隔离编译 otoha-runtime.exe、otoha-studio.exe 与 otoha-launch.exe（不注入更新地址/公钥），再单独向 otohactl.exe 注入更新服务地址与双 OpenPGP 公钥编译；
   2. 下载并校验微软官方 ONNX Runtime 1.24.4 win-x64（onnxruntime.dll + MIT LICENSE）；
-  3. 编译 otoha-studio.exe（Vue 3 + Tauri 2）；
+  3. 归集全部 Rust 二进制与卸载脚本至安装暂存目录；
   4. 调用 build-weasel-otoha.ps1 编译独立零冲突定制版 Rime + Weasel 0.17.4；
   5. 汇总全部开源许可证，调用 Inno Setup 6 (ISCC.exe) 打出
      packaging/dist/Otoha-Setup-<Version>-x64.exe 及 SHA256SUMS.txt。
@@ -69,8 +69,42 @@ if ($HasPrebuiltRust) {
   } finally {
     Pop-Location
   }
-  & cargo build --release --locked -p otoha-runtime -p otoha-ctl -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
-  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime / otohactl / otoha-studio 失败" }
+  $SavedUrl = $env:OTOHA_UPDATE_BASE_URL
+  $SavedPub = $env:OTOHA_UPDATE_PUBKEYS_JSON
+  $SavedPgp = $env:OTOHA_UPDATE_PGP_KEYS_JSON
+  try {
+    # 先清空更新环境变量，确保零网络/零公钥隔离边界严格成立
+    Remove-Item Env:OTOHA_UPDATE_BASE_URL -ErrorAction SilentlyContinue
+    Remove-Item Env:OTOHA_UPDATE_PUBKEYS_JSON -ErrorAction SilentlyContinue
+    Remove-Item Env:OTOHA_UPDATE_PGP_KEYS_JSON -ErrorAction SilentlyContinue
+
+    & cargo build --release --locked -p otoha-runtime -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime / otoha-studio 失败" }
+    & cargo build --release --locked -p otoha-ctl --bin otoha-launch --manifest-path (Join-Path $RepoRoot "Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "编译 otoha-launch 失败" }
+
+    # 仅在编译 otohactl.exe 时注入更新服务地址与受信任 OpenPGP 公钥环
+    $KeysJsonPath = Join-Path $RepoRoot "packaging\aur\otoha\otoha-release-keys.json"
+    if ([string]::IsNullOrWhiteSpace($SavedUrl)) {
+      $env:OTOHA_UPDATE_BASE_URL = "https://otoha-api.xyber-nova.space"
+    } else {
+      $env:OTOHA_UPDATE_BASE_URL = $SavedUrl.Trim().TrimEnd('/')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SavedPub)) {
+      $env:OTOHA_UPDATE_PUBKEYS_JSON = $SavedPub
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SavedPgp)) {
+      $env:OTOHA_UPDATE_PGP_KEYS_JSON = $SavedPgp
+    } elseif (Test-Path $KeysJsonPath) {
+      $env:OTOHA_UPDATE_PGP_KEYS_JSON = (Get-Content -Raw -Encoding UTF8 $KeysJsonPath)
+    }
+    & cargo build --release --locked -p otoha-ctl --bin otohactl --manifest-path (Join-Path $RepoRoot "Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "编译 otohactl 失败" }
+  } finally {
+    if ($null -eq $SavedUrl) { Remove-Item Env:OTOHA_UPDATE_BASE_URL -ErrorAction SilentlyContinue } else { $env:OTOHA_UPDATE_BASE_URL = $SavedUrl }
+    if ($null -eq $SavedPub) { Remove-Item Env:OTOHA_UPDATE_PUBKEYS_JSON -ErrorAction SilentlyContinue } else { $env:OTOHA_UPDATE_PUBKEYS_JSON = $SavedPub }
+    if ($null -eq $SavedPgp) { Remove-Item Env:OTOHA_UPDATE_PGP_KEYS_JSON -ErrorAction SilentlyContinue } else { $env:OTOHA_UPDATE_PGP_KEYS_JSON = $SavedPgp }
+  }
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-runtime.exe") (Join-Path $StageDir "bin\otoha-runtime.exe")
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otohactl.exe") (Join-Path $StageDir "bin\otohactl.exe")
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-launch.exe") (Join-Path $StageDir "bin\otoha-launch.exe")
@@ -124,7 +158,7 @@ if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and (Test-Path (Join-Pat
   }
 }
 
-Write-Host "==> [3/5] Rust 运行时与 Otoha Studio 二进制已归集完毕"
+Write-Host "==> [3/5] Rust 运行时、控制面 otohactl / otoha-launch 与 Otoha Studio 二进制已归集完毕"
 
 # 4. 编译或复用独立零冲突版 Rime + Weasel 0.17.4
 Write-Host "==> [4/5] 准备独立零冲突定制版 Rime + Weasel..."

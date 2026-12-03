@@ -40,6 +40,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 python3 - "$repo_root" "$expected_version" <<'PY'
+import hashlib
 import json
 import pathlib
 import re
@@ -117,12 +118,47 @@ versions: dict[str, str] = {
     "packaging/aur/otoha/.SRCINFO": extract_regex(
         "packaging/aur/otoha/.SRCINFO", r"^\s*pkgver\s*=\s*([^\s]+)", "pkgver"
     ),
+    ".github/workflows/release.yml": extract_regex(
+        ".github/workflows/release.yml", r"default:\s*['\"]v([^'\"]+)['\"]", "release.yml default version"
+    ),
+    "website/.vitepress/config.mts (nav label)": extract_regex(
+        "website/.vitepress/config.mts", r'text:\s*"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"', "nav vX.Y.Z"
+    ),
+    "website/.vitepress/config.mts (release tag)": extract_regex(
+        "website/.vitepress/config.mts", r"releases/tag/v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)", "release tag vX.Y.Z"
+    ),
+    "frontends/macos/Tests/ipc_smoke_test.swift": extract_regex(
+        "frontends/macos/Tests/ipc_smoke_test.swift",
+        r'assertEqual\(st\["runtime_version"\] as\? String,\s*"([^"]+)"',
+        "runtime_version assertion",
+    ),
+    "apps/studio/src/App.vue (prop fallback)": extract_regex(
+        "apps/studio/src/App.vue",
+        r"runtime_version\s*\?\?\s*'([^']+)'",
+        "App.vue prop fallback",
+    ),
+    "apps/studio/src/App.vue (status fallback)": extract_regex(
+        "apps/studio/src/App.vue",
+        r'runtime_version\s*\?\?\s*"([^"]+)"',
+        "App.vue status fallback",
+    ),
+    "apps/studio/src/views/ModelsView.vue": extract_regex(
+        "apps/studio/src/views/ModelsView.vue",
+        r'app_version\s*\|\|\s*"([^"]+)"',
+        "ModelsView fallback",
+    ),
+    "apps/studio/src/components/ui/ConsentDialog.vue": extract_regex(
+        "apps/studio/src/components/ui/ConsentDialog.vue",
+        r'"app_version":\s*"([^"]+)"',
+        "ConsentDialog app_version",
+    ),
 }
 
 for json_rel, key_path in [
     ("apps/studio/package.json", ("version",)),
     ("apps/studio/src-tauri/tauri.conf.json", ("version",)),
     ("services/update-server/package.json", ("version",)),
+    ("website/package.json", ("version",)),
     ("website/data/releases.json", ("app", "version")),
 ]:
     txt = read_text(json_rel)
@@ -178,7 +214,7 @@ for rel in [
         if placeholder_re.search(line):
             errors.append(f"发现未替换占位符：{rel}:{lineno}: {line.strip()}")
 
-# 3. 核验编译期 OpenPGP 公钥文件格式合法
+# 3. 核验编译期 OpenPGP 公钥文件格式与 PKGBUILD / .SRCINFO 一致性
 keys_rel = "packaging/aur/otoha/otoha-release-keys.json"
 keys_txt = read_text(keys_rel)
 if keys_txt:
@@ -196,21 +232,51 @@ if keys_txt:
     except Exception as exc:
         errors.append(f"{keys_rel} JSON 解析失败：{exc}")
 
-# 4. 确认 services/update-server/wrangler.toml 未被暂存至 Git 索引
-staged = subprocess.run(
-    ["git", "-C", str(root), "diff", "--cached", "--name-only"],
+pkgbuild_txt = read_text("packaging/aur/otoha/PKGBUILD")
+srcinfo_txt = read_text("packaging/aur/otoha/.SRCINFO")
+if pkgbuild_txt and srcinfo_txt:
+    pb_rel = extract_regex("packaging/aur/otoha/PKGBUILD", r"^pkgrel=([^\s]+)", "PKGBUILD pkgrel")
+    si_rel = extract_regex("packaging/aur/otoha/.SRCINFO", r"^\s*pkgrel\s*=\s*([^\s]+)", ".SRCINFO pkgrel")
+    if pb_rel != si_rel:
+        errors.append(f"AUR pkgrel 不一致：PKGBUILD={pb_rel!r}，.SRCINFO={si_rel!r}")
+    m_sums = re.search(r"^sha256sums=\((.*?)\)", pkgbuild_txt, re.MULTILINE | re.DOTALL)
+    pb_sums = re.findall(r"'([0-9a-f]{64}|SKIP)'", m_sums.group(1)) if m_sums else []
+    si_sums = re.findall(r"^\s*sha256sums\s*=\s*([0-9a-f]{64}|SKIP)\s*$", srcinfo_txt, re.MULTILINE)
+    if len(pb_sums) < 2 or pb_sums != si_sums:
+        errors.append(f"AUR sha256sums 不一致或缺失：PKGBUILD={pb_sums!r}，.SRCINFO={si_sums!r}")
+    else:
+        keys_file = root / keys_rel
+        if keys_file.is_file():
+            actual_keys_sha = hashlib.sha256(keys_file.read_bytes()).hexdigest()
+            if pb_sums[1] != actual_keys_sha:
+                errors.append(
+                    f"{keys_rel} SHA-256 与 PKGBUILD 不一致（实际 {actual_keys_sha}，PKGBUILD {pb_sums[1]}）"
+                )
+            else:
+                print(f"  [OK      ] PKGBUILD 与 .SRCINFO 的 pkgrel/sha256sums 及公钥哈希一致")
+
+# 4. 确认 services/update-server/wrangler.toml 未被修改且仍为占位 database_id（同时覆盖 git 与 jj）
+wrangler_rel = "services/update-server/wrangler.toml"
+wrangler_status = subprocess.run(
+    ["git", "-C", str(root), "status", "--porcelain", "--", wrangler_rel],
     capture_output=True,
     text=True,
     check=False,
 )
-if staged.returncode == 0:
-    staged_files = {l.strip() for l in staged.stdout.splitlines() if l.strip()}
-    if "services/update-server/wrangler.toml" in staged_files:
-        errors.append("安全阻断：services/update-server/wrangler.toml 已加入 Git 暂存区，请立即 git reset 取消暂存！")
-    else:
-        print("  [OK      ] Git 暂存区未包含 services/update-server/wrangler.toml")
+if wrangler_status.returncode == 0 and wrangler_status.stdout.strip():
+    errors.append(
+        f"安全阻断：{wrangler_rel} 存在未提交改动或已暂存，请勿提交真实的 Cloudflare D1 配置！"
+    )
+wrangler_txt = read_text(wrangler_rel)
+if wrangler_txt:
+    if 'database_id = "00000000-0000-0000-0000-000000000000"' not in wrangler_txt:
+        errors.append(
+            f"安全阻断：{wrangler_rel} 的 database_id 不是占位符 00000000-0000-0000-0000-000000000000！"
+        )
+    elif wrangler_status.returncode == 0 and not wrangler_status.stdout.strip():
+        print(f"  [OK      ] {wrangler_rel} 保持干净且为占位符 database_id")
 
-# 5. 检查 Windows 打包脚本 UTF-8 BOM（防止 en-US Windows 下 PowerShell 5.1 / Inno Setup 6 乱码）
+# 5. 检查 Windows 打包脚本存在且具备 UTF-8 BOM（防止 en-US Windows 下 PowerShell 5.1 / Inno Setup 6 乱码）
 for win_rel in [
     "packaging/windows/build-installer.ps1",
     "packaging/windows/build-weasel-otoha.ps1",
@@ -218,20 +284,37 @@ for win_rel in [
     "packaging/windows/uninstall.ps1",
 ]:
     wp = root / win_rel
-    if wp.is_file():
-        if wp.read_bytes()[:3] != b"\xef\xbb\xbf":
-            errors.append(f"缺少 UTF-8 BOM：{win_rel}")
-        else:
-            print(f"  [OK      ] {win_rel}: UTF-8 BOM 完好")
+    if not wp.is_file():
+        errors.append(f"缺少关键 Windows 打包脚本：{win_rel}")
+    elif wp.read_bytes()[:3] != b"\xef\xbb\xbf":
+        errors.append(f"缺少 UTF-8 BOM：{win_rel}")
+    else:
+        print(f"  [OK      ] {win_rel}: UTF-8 BOM 完好")
 
-# 6. 检查 website/data/releases.json 中的安装包文件名是否与版本号对齐
+# 6. 检查 website/data/releases.json 中的安装包文件名与所有下载/校验链接是否与版本号对齐
 rel_json_txt = read_text("website/data/releases.json")
 if rel_json_txt:
     rel_data = json.loads(rel_json_txt)
-    win_fname = rel_data.get("app", {}).get("windows", {}).get("filename", "")
+    app_obj = rel_data.get("app", {})
+    win_obj = app_obj.get("windows", {})
+    win_fname = win_obj.get("filename", "")
     expected_fname = f"Otoha-Setup-{canonical}-x64.exe"
-    if win_fname and win_fname != expected_fname:
+    if win_fname != expected_fname:
         errors.append(f"website/data/releases.json windows.filename 为 {win_fname!r}，期望 {expected_fname!r}")
+    rel_page = app_obj.get("release_page_url", "")
+    if not rel_page.endswith(f"/releases/tag/v{canonical}"):
+        errors.append(f"website/data/releases.json app.release_page_url 未对齐 v{canonical}：{rel_page!r}")
+    sha_url = win_obj.get("sha256_url", "")
+    expected_sha_suffix = f"/v{canonical}/Otoha-Setup-{canonical}-x64.sha256"
+    if not sha_url.endswith(expected_sha_suffix):
+        errors.append(f"website/data/releases.json windows.sha256_url 未对齐 {expected_sha_suffix}：{sha_url!r}")
+    mirrors = win_obj.get("mirrors", [])
+    if not mirrors:
+        errors.append("website/data/releases.json windows.mirrors 不能为空")
+    for m in mirrors:
+        murl = m.get("url", "")
+        if not murl.endswith(f"/v{canonical}/{expected_fname}"):
+            errors.append(f"website/data/releases.json 镜像链接未对齐 v{canonical}：{murl!r}")
 
 if warnings:
     print("\n警告：")
@@ -249,12 +332,14 @@ PY
 
 if [[ "$check_zero_net" -eq 1 ]]; then
   echo "==> 检查 otoha-runtime 与 otoha-studio 双重零直接网络依赖约束..."
-  if (cd "$repo_root" && cargo tree -p otoha-runtime --locked | grep -iE 'reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf|pgp|otoha-ctl'); then
+  runtime_tree="$(cd "$repo_root" && cargo tree -p otoha-runtime --locked)"
+  if printf '%s\n' "$runtime_tree" | grep -iE '\b(reqwest|hyper|rustls|tokio|tokio-rustls|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
     echo "错误：检测到 otoha-runtime 引入了网络或控制面依赖！" >&2
     exit 1
   fi
   echo "  [OK      ] otoha-runtime 零网络依赖审计通过"
-  if (cd "$repo_root" && cargo tree -p otoha-studio --locked | grep -iE 'reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf|pgp|otoha-ctl'); then
+  studio_tree="$(cd "$repo_root" && cargo tree -p otoha-studio --locked)"
+  if printf '%s\n' "$studio_tree" | grep -iE '\b(reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
     echo "错误：检测到 otoha-studio 引入了直接网络或验签依赖！" >&2
     exit 1
   fi

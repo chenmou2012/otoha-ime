@@ -23,7 +23,7 @@ fi
 content_type_for() {
   local f="$1"
   case "$f" in
-    *.asc|*.repo|*/Release|*/InRelease|*/Packages)
+    *.asc|*.repo|*/Release|*/Release.gpg|*/InRelease|*/Packages)
       echo "text/plain; charset=utf-8" ;;
     *.gpg|*.sig)
       echo "application/pgp-signature" ;;
@@ -48,24 +48,33 @@ cache_control_for() {
     *.pkg.tar.zst|*.pkg.tar.zst.sig|*.deb|*.rpm|*/by-hash/*)
       # 带版本号的不可变软件包与内容寻址 by-hash 索引，允许 CDN 长效缓存
       echo "public, max-age=31536000, immutable" ;;
+    */repodata/*|*/dists/*|*/otoha.db*|*/otoha.files*)
+      # 软件源可变索引及其签名（含 Release / Release.gpg / InRelease / repomd.xml / repomd.xml.asc）统一短缓存，
+      # 防止签名文件与清单文件的 CDN TTL 错配导致验签失败
+      echo "public, max-age=60, must-revalidate" ;;
     *.asc|*.gpg|*.repo)
+      # 顶层公钥环与 .repo 配置文件
       echo "public, max-age=3600" ;;
     *)
-      # 软件源元数据（.db / .files / Release / InRelease / Packages / repodata）使用短缓存
       echo "public, max-age=60, must-revalidate" ;;
   esac
 }
 
-is_metadata_file() {
+# 将上传分为三阶段：
+# 1) 不可变软件包、by-hash 内容寻址索引、公钥环与 .repo 配置
+# 2) 次级索引文件（Packages / Packages.gz / repodata 哈希压缩表）
+# 3) 顶层清单与签名（Release / Release.gpg / InRelease / repomd.xml / repomd.xml.asc / otoha.db* / otoha.files*）
+classify_stage() {
   local rel="$1"
   case "$rel" in
     */by-hash/*)
-      # 内容寻址 by-hash 索引必须在 InRelease 之前上传
-      return 1 ;;
-    */otoha.db*|*/otoha.files*|*/dists/*|*/repodata/*)
-      return 0 ;;
+      echo "1" ;;
+    */Release|*/Release.gpg|*/InRelease|*/repodata/repomd.xml|*/repodata/repomd.xml.asc|*/otoha.db*|*/otoha.files*)
+      echo "3" ;;
+    */dists/*|*/repodata/*)
+      echo "2" ;;
     *)
-      return 1 ;;
+      echo "1" ;;
   esac
 }
 
@@ -87,25 +96,31 @@ upload_one() {
   )
 }
 
-pkg_files=()
-meta_files=()
+stage1_files=()
+stage2_files=()
+stage3_files=()
 
 while IFS= read -r -d '' f; do
   rel="${f#"$repos_dir"/}"
-  if is_metadata_file "$rel"; then
-    meta_files+=("$rel")
-  else
-    pkg_files+=("$rel")
-  fi
+  case "$(classify_stage "$rel")" in
+    1) stage1_files+=("$rel") ;;
+    2) stage2_files+=("$rel") ;;
+    3) stage3_files+=("$rel") ;;
+  esac
 done < <(find "$repos_dir" -type f -print0 | sort -z)
 
-echo "==> [1/2] 上传不可变软件包、公钥环与 .repo 配置文件（共 ${#pkg_files[@]} 个文件）..."
-for rel in "${pkg_files[@]}"; do
+echo "==> [1/3] 上传不可变软件包、by-hash 索引、公钥环与 .repo 配置（共 ${#stage1_files[@]} 个文件）..."
+for rel in "${stage1_files[@]}"; do
   upload_one "$rel"
 done
 
-echo "==> [2/2] 上传仓库索引元数据与签名（共 ${#meta_files[@]} 个文件）..."
-for rel in "${meta_files[@]}"; do
+echo "==> [2/3] 上传次级软件源索引文件（共 ${#stage2_files[@]} 个文件）..."
+for rel in "${stage2_files[@]}"; do
+  upload_one "$rel"
+done
+
+echo "==> [3/3] 上传顶层仓库清单与签名（共 ${#stage3_files[@]} 个文件）..."
+for rel in "${stage3_files[@]}"; do
   upload_one "$rel"
 done
 

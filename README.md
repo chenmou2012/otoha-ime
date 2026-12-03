@@ -49,7 +49,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 
 ## 快速开始
 
-- Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-ctl`、`otoha-studio` 和 `fcitx5-otoha`），启用 `systemctl --user enable --now otoha-worker.service otoha-update.timer`（或运行 `otohactl service install`），然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
+- Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-ctl`、`otoha-studio` 和 `fcitx5-otoha`），运行 `otohactl service install`（或手动执行 `systemctl --user enable --now otoha-worker.service`），然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
 - Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
 - 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过 `otohactl` 命令行导入：
 

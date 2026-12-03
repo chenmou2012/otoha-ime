@@ -5,7 +5,12 @@
 pub use otoha_protocol::types::UserPhrase;
 
 use anyhow::Result;
-use std::{collections::HashMap, fs, path::PathBuf, sync::RwLock};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::RwLock,
+};
 
 /// 线程安全的用户短语存储，内存按 `code` 建立精确索引。
 pub struct UserPhraseStore {
@@ -32,8 +37,12 @@ pub fn default_user_phrases_path() -> PathBuf {
 }
 
 fn sanitize_phrases(mut list: Vec<UserPhrase>) -> Vec<UserPhrase> {
-    let mut out = Vec::with_capacity(list.len());
-    for (idx, mut p) in list.drain(..).enumerate() {
+    let mut valid = Vec::with_capacity(list.len());
+    let mut reserved: HashSet<String> = HashSet::with_capacity(list.len());
+
+    // 第一遍：归一化各字段、剔除非法记录，并收集所有已声明的非空 ID，避免自动生成的新 ID 与既有条目撞车
+    for mut p in list.drain(..) {
+        p.id = p.id.trim().to_owned();
         p.code = p.code.trim().to_ascii_lowercase();
         p.text = p.text.trim().to_owned();
         p.scheme_filter = p.scheme_filter.trim().to_ascii_lowercase();
@@ -50,16 +59,36 @@ fn sanitize_phrases(mut list: Vec<UserPhrase>) -> Vec<UserPhrase> {
         {
             continue;
         }
-        if p.id.trim().is_empty() {
-            p.id = format!("up-{}", idx + 1);
+        if !p.id.is_empty() {
+            reserved.insert(p.id.clone());
+        }
+        valid.push(p);
+    }
+
+    // 第二遍：为空 ID 或重复 ID（例如多次 merge 导入产生的 imp-1）分配全局唯一的 up-N 标识
+    let mut out = Vec::with_capacity(valid.len());
+    let mut used: HashSet<String> = HashSet::with_capacity(valid.len());
+    let mut next_seq: usize = 1;
+    for mut p in valid {
+        if p.id.is_empty() || !used.insert(p.id.clone()) {
+            let mut cand = format!("up-{next_seq}");
+            while reserved.contains(&cand) || used.contains(&cand) {
+                next_seq += 1;
+                cand = format!("up-{next_seq}");
+            }
+            next_seq += 1;
+            used.insert(cand.clone());
+            p.id = cand;
         }
         out.push(p);
     }
+
     out.sort_by(|a, b| {
         a.code
             .cmp(&b.code)
             .then_with(|| b.weight.cmp(&a.weight))
             .then_with(|| a.text.cmp(&b.text))
+            .then_with(|| a.id.cmp(&b.id))
     });
     out
 }
@@ -216,5 +245,41 @@ mod tests {
             UserPhraseStore::parse_import_text("音羽输入法\totoha\t500\nmyaddr,1=北京市海淀区\n");
         assert_eq!(imported.len(), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_phrases_guarantees_unique_ids_on_collision_and_merge() {
+        let mut combined = UserPhraseStore::parse_import_text("第一批\tfirst\t100\n");
+        combined.extend(UserPhraseStore::parse_import_text("第二批\tsecond\t100\n"));
+        combined.push(UserPhrase {
+            id: "".into(),
+            code: "alpha".into(),
+            text: "空标识一".into(),
+            weight: 100,
+            scheme_filter: "".into(),
+            enabled: true,
+        });
+        combined.push(UserPhrase {
+            id: "up-1".into(),
+            code: "beta".into(),
+            text: "既有标识冲突".into(),
+            weight: 100,
+            scheme_filter: "".into(),
+            enabled: true,
+        });
+        combined.push(UserPhrase {
+            id: "".into(),
+            code: "gamma".into(),
+            text: "空标识二".into(),
+            weight: 100,
+            scheme_filter: "".into(),
+            enabled: true,
+        });
+
+        let clean = sanitize_phrases(combined);
+        assert_eq!(clean.len(), 5);
+        let unique_ids: HashSet<&str> = clean.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), 5, "所有短语 ID 必须全局唯一：{clean:?}");
+        assert!(clean.iter().all(|p| !p.id.is_empty()));
     }
 }

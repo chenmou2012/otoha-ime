@@ -75,11 +75,34 @@ fn offline_status_returns_stable_error_code_and_tick_exits_zero() {
     assert_eq!(v["ok"], false);
     assert_eq!(v["code"], "RUNTIME_OFFLINE");
 
-    // 2. 未授权状态下 update tick --json 零联网快速退出 0
+    // 2. 未授权状态下 update tick --json 零联网快速退出 0，且统一输出 skipped/reason/skipped_no_consent
     let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["update", "tick", "--json"], None);
     assert_eq!(code, 0, "未授权 update tick 退出码应为 0，stdout={stdout}");
     let v: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(v["ok"], true);
+    assert_eq!(v["skipped"], true);
+    assert_eq!(v["reason"], "no_consent");
+    assert_eq!(v["skipped_no_consent"], true);
+
+    // 2b. 非法方案名与非法短语 JSON 应直接返回 INVALID_ARGUMENT (2)，不得转发至离线 IPC 超时
+    let (code_bad_scheme, stdout_bad_scheme, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["scheme", "use", "nonexistent_scheme", "--json"],
+        None,
+    );
+    assert_eq!(code_bad_scheme, 2, "非法方案应返回退出码 2，stdout={stdout_bad_scheme}");
+    let (code_bad_ph, stdout_bad_ph, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["phrases", "save", "--stdin", "--json"],
+        Some(r#"{"bad":123}"#),
+    );
+    assert_eq!(code_bad_ph, 2, "非法短语 JSON 应返回退出码 2，stdout={stdout_bad_ph}");
 
     // 3. 离线经 --stdin 修改主配置，自动写入 config.json::updater
     let (code, stdout, _) = run_ctl(
@@ -117,6 +140,8 @@ fn offline_status_returns_stable_error_code_and_tick_exits_zero() {
         run_ctl(&cfg, &state, &cache, &sock, &["update", "tick", "--json"], None);
     assert_eq!(code_tick, 0, "任务锁冲突时定时 tick 应静默退出 0，stdout={stdout_tick}");
     let vt: Value = serde_json::from_str(stdout_tick.trim()).unwrap();
+    assert_eq!(vt["skipped"], true);
+    assert_eq!(vt["reason"], "busy");
     assert_eq!(vt["skipped_busy"], true);
 
     drop(_task_guard);
@@ -168,7 +193,7 @@ fn snapshot_and_doctor_talk_to_mock_unix_runtime() {
                 "list_models" => json!({"type": "models", "ok": true, "models": []}),
                 "get_config" => json!({"type": "config", "ok": true, "config_version": 1, "config": {}}),
                 "list_schemes" => json!({"type": "schemes", "ok": true, "schemes": []}),
-                "diagnostics" => json!({"type": "diagnostics", "ok": true, "checks": [{"id":"model","label":"模型","status":"ok","detail":"就绪"}]}),
+                "diagnostics" => json!({"type": "diagnostics", "ok": true, "checks": [{"id":"model","title":"模型","status":"ok","detail":"就绪","hint":""}]}),
                 _ => json!({"ok": false}),
             };
             let _ = writeln!(stream, "{reply}");
@@ -188,6 +213,8 @@ fn snapshot_and_doctor_talk_to_mock_unix_runtime() {
     assert_eq!(code, 0, "doctor --json 应成功，stdout={stdout}");
     let doc: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(doc["runtime_online"], true);
+    let checks = doc["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["title"].as_str().is_some_and(|t| !t.is_empty())), "{checks:?}");
     assert!(doc["checks"].as_array().unwrap().len() >= 3);
 
     let _ = otoha_ctl::ipc::shutdown_worker(&sock);

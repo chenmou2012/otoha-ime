@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -55,6 +56,36 @@ std::wstring parent_dir_w(const std::wstring& path) {
   const size_t pos = path.find_last_of(L"\\/");
   if (pos == std::wstring::npos) return {};
   return path.substr(0, pos);
+}
+
+/// 按 Win32 `CommandLineToArgvW` 规则转义单个宽字符命令行参数（处理空格、双引号与尾部反斜杠）。
+std::wstring quote_windows_arg_w(const std::wstring& arg) {
+  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+    return arg;
+  }
+  std::wstring out;
+  out.push_back(L'"');
+  size_t backslashes = 0;
+  for (wchar_t ch : arg) {
+    if (ch == L'\\') {
+      ++backslashes;
+    } else if (ch == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out.push_back(L'"');
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out.append(backslashes, L'\\');
+        backslashes = 0;
+      }
+      out.push_back(ch);
+    }
+  }
+  if (backslashes > 0) {
+    out.append(backslashes * 2, L'\\');
+  }
+  out.push_back(L'"');
+  return out;
 }
 
 /// 按优先级查找必装的 `otohactl.exe`：`OTOHA_CTL_BIN` → 模块同目录 → 上级 `bin/` → 子级 `bin/` → PATH。
@@ -118,8 +149,21 @@ std::string locate_unix_ctl_bin() {
 }
 
 /// 采用双 fork 脱离父进程组，后台非阻塞执行 `otohactl`，避免在输入法宿主进程中产生僵尸子进程。
+///
+/// 关键并发安全约束：在多线程宿主进程（如 `fcitx5`）内调用 `::fork()` 后，子进程仅允许调用
+/// async-signal-safe 系统调用，因此 `argv` 指针表必须在 `::fork()` 之前完成构造，且显式关闭继承的 fd >= 3。
 bool spawn_detached_unix(const std::string& bin, const std::vector<std::string>& args) {
   if (bin.empty()) return false;
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 2);
+  argv.push_back(const_cast<char*>(bin.c_str()));
+  for (const auto& a : args) {
+    argv.push_back(const_cast<char*>(a.c_str()));
+  }
+  argv.push_back(nullptr);
+  const long max_fd_raw = ::sysconf(_SC_OPEN_MAX);
+  const int max_fd = (max_fd_raw > 3 && max_fd_raw <= 4096) ? static_cast<int>(max_fd_raw) : 1024;
+
   pid_t first = ::fork();
   if (first < 0) return false;
   if (first == 0) {
@@ -133,20 +177,21 @@ bool spawn_detached_unix(const std::string& bin, const std::vector<std::string>&
         (void)::dup2(devnull, STDERR_FILENO);
         if (devnull > STDERR_FILENO) ::close(devnull);
       }
-      std::vector<char*> argv;
-      argv.reserve(args.size() + 2);
-      argv.push_back(const_cast<char*>(bin.c_str()));
-      for (const auto& a : args) {
-        argv.push_back(const_cast<char*>(a.c_str()));
+#if defined(__linux__) && defined(CLOSE_RANGE_UNSHARE)
+      if (::close_range(3, ~0U, 0) != 0) {
+        for (int fd = 3; fd < max_fd; ++fd) ::close(fd);
       }
-      argv.push_back(nullptr);
+#else
+      for (int fd = 3; fd < max_fd; ++fd) ::close(fd);
+#endif
       ::execvp(bin.c_str(), argv.data());
       ::_exit(127);
     }
     ::_exit(0);
   }
   int status = 0;
-  (void)::waitpid(first, &status, 0);
+  while (::waitpid(first, &status, 0) < 0 && errno == EINTR) {
+  }
   return true;
 }
 
@@ -170,7 +215,11 @@ bool probe_runtime_endpoint(const std::string& endpoint) {
 #else
   struct sockaddr_un addr {};
   if (endpoint.size() >= sizeof(addr.sun_path)) return false;
+#ifdef SOCK_CLOEXEC
+  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
   int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+#endif
   if (fd < 0) return false;
   addr.sun_family = AF_UNIX;
   std::memcpy(addr.sun_path, endpoint.c_str(), endpoint.size() + 1);
@@ -185,8 +234,8 @@ bool launch_otoha_runtime_once(const std::string& endpoint) {
 #ifdef _WIN32
   const std::wstring exe = locate_windows_ctl_exe();
   if (exe.empty()) return false;
-  std::wstring cmdline = L"\"" + exe + L"\" --endpoint \"" + utf8_to_wide(endpoint) +
-                         L"\" service ensure";
+  std::wstring cmdline = quote_windows_arg_w(exe) + L" --endpoint " +
+                         quote_windows_arg_w(utf8_to_wide(endpoint)) + L" service ensure";
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};

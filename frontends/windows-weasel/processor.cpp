@@ -111,12 +111,28 @@ class OtohaProcessor : public rime::Processor {
       return rime::kNoop;
     }
 
-    // 拦截离线或待机无模型只读提示项，防止用户误按空格或数字把提示文案上屏
+    // 拦截离线或待机无模型只读提示项，防止空格、数字、标点、翻页键或 Ctrl+Enter 误把只读提示文案上屏，
+    // 同时放行宿主应用修饰快捷键与编辑光标移动键。
     if (ctx->HasMenu()) {
       if (auto sel = ctx->GetSelectedCandidate()) {
         if (otoha::is_readonly_notice_type(rime::Candidate::GetGenuineCandidate(sel)->type())) {
-          if (kc == XK_space || (kc >= '1' && kc <= '9')) {
-            return rime::kAccepted;
+          if (key_event.ctrl() || key_event.alt() || key_event.super()) {
+            if (kc == XK_Return || kc == XK_KP_Enter) {
+              return rime::kAccepted;
+            }
+            if (!(kc == XK_BackSpace && key_event.ctrl() && !key_event.alt() &&
+                  !key_event.super())) {
+              return rime::kNoop;
+            }
+          } else {
+            const bool allow_passthrough =
+                kc == XK_Escape || kc == XK_Return || kc == XK_KP_Enter || kc == XK_BackSpace ||
+                kc == XK_Delete || kc == XK_Left || kc == XK_Right || kc == XK_Home ||
+                kc == XK_End || (kc >= 'a' && kc <= 'z') || kc == '\'' ||
+                (kc == ';' && g_rt.cfg.scheme_uses_semicolon);
+            if (!allow_passthrough) {
+              return rime::kAccepted;
+            }
           }
         }
       }

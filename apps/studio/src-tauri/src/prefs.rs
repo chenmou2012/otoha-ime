@@ -74,8 +74,12 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
             let exe = std::env::current_exe()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| "/usr/bin/otoha-studio".to_owned());
+            let escaped_exe = exe
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('%', "%%");
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=Otoha Studio\nExec=\"{exe}\" --minimized\nIcon=otoha-studio\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+                "[Desktop Entry]\nType=Application\nName=Otoha Studio\nExec=\"{escaped_exe}\" --minimized\nIcon=otoha-studio\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
             );
             fs::write(&entry, content).map_err(|e| e.to_string())?;
         } else if entry.is_file() {
@@ -94,8 +98,13 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
             let exe = std::env::current_exe()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| "otoha-studio".to_owned());
+            let escaped_exe = exe
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;");
             let content = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>space.xyber-nova.otoha.studio</string>\n  <key>ProgramArguments</key><array><string>{exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>space.xyber-nova.otoha.studio</string>\n  <key>ProgramArguments</key><array><string>{escaped_exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
             );
             fs::write(&plist, content).map_err(|e| e.to_string())?;
         } else if plist.is_file() {

@@ -1,10 +1,10 @@
-<#
+﻿<#
 .SYNOPSIS
   Otoha 音羽输入法 (over Rime + Weasel) Windows 独立卸载脚本（不影响系统已安装的官方小狼毫）。
 
 .DESCRIPTION
   适用于便携版/开发构建卸载，或在未通过安装程序安装时清理独立服务与注册表项：
-  1. 按正确依赖顺序优雅停止 otoha-studio.exe、OtohaWeaselServer.exe 与 otoha-runtime.exe；
+  1. 清理 Windows 计划任务并按依赖顺序优雅停止 otoha-studio.exe、OtohaWeaselServer.exe、otoha-runtime.exe、otohactl.exe 与 otoha-launch.exe；
   2. 调用 OtohaWeaselSetup.exe /u 反注册独立 CLSID 的 x86/x64 TSF 输入法；
   3. 清理开机自启项与 HKCU\Software\Otoha 隔离注册表根（绝不触碰官方 HKCU\Software\Rime）；
   4. 可选清理本地模型、配置与独立 Rime 用户目录（默认保留，传入 -PurgeUserData 时一并删除）。
@@ -96,6 +96,8 @@ if (Test-Path $RuntimeExe) {
 }
 Start-Sleep -Milliseconds 300
 Get-Process -Name "otoha-runtime" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "otohactl" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "otoha-launch" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 Write-Host "==> [2/4] 正在反注册 Otoha 独立 TSF 输入法服务..."
 $WeaselSetup = Join-Path $InstallDir "weasel\OtohaWeaselSetup.exe"

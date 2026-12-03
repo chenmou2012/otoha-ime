@@ -266,6 +266,6 @@ jj --no-pager git push --bookmark main
 
 ## 8. 应急响应与回滚预案
 
-- **模型短词或线上特性异常**：无需重发程序，直接通过签名目录开启或调整 `feature_flags` 并下发公告；在线客户端将在下一轮 10 分钟 `ETag` 轮询内自动同步生效。
+- **模型短词或线上特性异常**：无需重发程序，直接通过签名目录开启或调整 `feature_flags` 并下发公告；在线客户端将在下一轮 6 小时定时 `ETag` 轮询或手动检查内自动同步生效。
 - **程序新版本出现严重回归**：在签名目录中递增 `catalog_seq`，将问题版本标记为 `yanked: true`，把 `apps.preferred_version` 与 `apps.preferred_by_channel.stable` 切回上一稳定版本后重新 GPG 签名推送；Windows 自动下载与官网下载页将立即停止分发问题版本。
 - **Linux 软件源异常**：保留旧版软件包或在本地重新生成目标版本的签名索引后，执行 `packaging/repos/sign-repos.sh && packaging/repos/publish-r2.sh` 覆盖短缓存元数据（60 秒内全网生效），再用 `verify-live-repos.sh` 复检。

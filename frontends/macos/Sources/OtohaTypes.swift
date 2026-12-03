@@ -142,7 +142,7 @@ enum OtohaText {
         guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
         let v = scalar.value
         if v >= 0x30 && v <= 0x39 { return true }
-        return "+-*/().%^ ".unicodeScalars.contains(scalar)
+        return "+-*/().%^".unicodeScalars.contains(scalar)
     }
 
     static func isHexChar(_ ch: Character) -> Bool {

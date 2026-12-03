@@ -24,12 +24,14 @@ cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
 # Clippy 静态检查
 cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
 
-# 如需在 otohactl 内置官方更新服务与受信任 OpenPGP 公钥，构建前导出对应环境变量
-export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"
-export OTOHA_UPDATE_PGP_KEYS_JSON='{"4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0":"-----BEGIN PGP PUBLIC KEY BLOCK-----..."}'
+# 1. 构建纯离线推理守护进程（确保未继承更新环境变量）
+env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
+  cargo build --locked --release -p otoha-runtime
 
-# Release 构建（otoha-runtime 不含网络依赖，仅 otoha-ctl 注入上述环境变量）
-cargo build --locked --release -p otoha-runtime -p otoha-ctl
+# 2. 单独向控制面 otohactl 注入官方更新服务与受信任 OpenPGP 公钥编译
+OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space" \
+OTOHA_UPDATE_PGP_KEYS_JSON="$(< packaging/aur/otoha/otoha-release-keys.json)" \
+  cargo build --locked --release -p otoha-ctl --bin otohactl
 ```
 
 ### 原生 Fcitx5 插件

@@ -17,7 +17,7 @@ final class OtohaIPCClient {
     private var fd: Int32 = -1
     private var readBuffer = Data()
     private var backoffUntil: TimeInterval = 0
-    private var lastSpawnAttempt: TimeInterval = 0
+    private var lastSpawnAttempt: TimeInterval = -.infinity
 
     let endpoint: String
     private let autoSpawn: Bool
@@ -164,8 +164,8 @@ final class OtohaIPCClient {
     static func locateOtohactlExecutable() -> String? {
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
-        if let custom = env["OTOHA_CTL_BIN"], !custom.isEmpty, fm.isExecutableFile(atPath: custom) {
-            return custom
+        if let custom = env["OTOHA_CTL_BIN"], !custom.isEmpty {
+            return fm.isExecutableFile(atPath: custom) ? custom : nil
         }
         var candidates: [String] = []
         if let bundleMacOS = Bundle.main.executableURL?.deletingLastPathComponent() {
@@ -251,6 +251,7 @@ final class OtohaIPCClient {
 
         self.fd = sock
         self.readBuffer.removeAll(keepingCapacity: true)
+        self.lastSpawnAttempt = -.infinity
         setSocketTimeout(ms: 100)
         return true
     }

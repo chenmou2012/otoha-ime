@@ -38,22 +38,28 @@ void test_ipc_client_cooldown_and_recovery() {
 
   otoha::IpcClient client;
   uint32_t launches = 0;
+  // 使 launcher 返回 true 且 autostart_cooldown_us > reconnect_backoff，确保真正覆盖 autostart 冷却逻辑
   client.set_autostart_hooks_for_test(
       [&](const std::string& ep) {
         OTOHA_CHECK(ep == sock);
         ++launches;
-        return false;
+        return true;
       },
-      /*cooldown_us=*/30000ULL);
+      /*cooldown_us=*/120000ULL);
 
-  // 首次离线触发一次委托拉起，冷却期内再次连接不会重复触发
+  // 首次离线触发一次委托拉起，冷却期内即使再次触发连接也不得重复拉起
   OTOHA_CHECK(!client.ensure_connected());
   OTOHA_CHECK(launches == 1);
   OTOHA_CHECK(!client.ensure_connected());
   OTOHA_CHECK(launches == 1);
 
-  // 冷却期满后允许再次触发，且服务端恢复监听后热路径直连不再触发拉起
-  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  // 冷却期满且服务端仍未就绪时，应允许再次触发拉起
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  OTOHA_CHECK(!client.ensure_connected());
+  OTOHA_CHECK(launches == 2);
+
+  // 服务端恢复监听后，热路径直连不再触发拉起
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
   int srv = ::socket(AF_UNIX, SOCK_STREAM, 0);
   OTOHA_CHECK(srv >= 0);
   struct sockaddr_un addr {};
@@ -64,7 +70,7 @@ void test_ipc_client_cooldown_and_recovery() {
 
   OTOHA_CHECK(client.ensure_connected());
   OTOHA_CHECK(client.is_connected());
-  OTOHA_CHECK(launches == 1);
+  OTOHA_CHECK(launches == 2);
 
   client.disconnect(0);
   ::close(srv);
@@ -80,26 +86,34 @@ void test_launch_delegates_to_otohactl_env_override() {
   {
     std::ofstream out(script_path);
     out << "#!/bin/sh\n";
-    out << "printf '%s\\n' \"$*\" > \"" << log_path << "\"\n";
+    out << "printf '%s\\n' \"$@\" > \"" << log_path << "\"\n";
   }
   ::chmod(script_path.c_str(), 0755);
 
   ::setenv("OTOHA_CTL_BIN", script_path.c_str(), 1);
+  const std::string fake_ep = dir + "/worker with space.sock";
+
+  // 显式关闭自动拉起时不得调用 otohactl
+  ::setenv("OTOHA_NO_AUTOSTART", "1", 1);
+  OTOHA_CHECK(!otoha::launch_otoha_runtime_once(fake_ep));
+  OTOHA_CHECK(!fs::exists(log_path));
   ::unsetenv("OTOHA_NO_AUTOSTART");
 
-  const std::string fake_ep = dir + "/worker.sock";
   OTOHA_CHECK(otoha::launch_otoha_runtime_once(fake_ep));
 
   std::string recorded;
   for (int i = 0; i < 40; ++i) {
     if (fs::exists(log_path)) {
       std::ifstream in(log_path);
-      std::getline(in, recorded);
-      if (!recorded.empty()) break;
+      std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      if (!content.empty()) {
+        recorded = content;
+        break;
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
-  OTOHA_CHECK(recorded == "--endpoint " + fake_ep + " service ensure");
+  OTOHA_CHECK(recorded == "--endpoint\n" + fake_ep + "\nservice\nensure\n");
 
   ::unsetenv("OTOHA_CTL_BIN");
   fs::remove_all(dir);

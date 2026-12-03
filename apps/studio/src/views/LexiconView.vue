@@ -114,6 +114,14 @@ function submitPhraseForm() {
   const code = draft.code.trim().toLowerCase();
   const text = draft.text.trim();
   if (!code || !text) return;
+  if (!/^[a-z0-9;]{1,32}$/.test(code)) {
+    emit("notify", "触发编码仅支持 1～32 位小写字母、数字或分号");
+    return;
+  }
+  if (text.length > 256) {
+    emit("notify", "候选文本长度不能超过 256 字符");
+    return;
+  }
 
   const weight = Number.isFinite(draft.weight) ? Math.max(0, Math.round(draft.weight)) : 100;
   const next = [...props.phrases];
@@ -333,7 +341,8 @@ function submitImport() {
                   <button
                     type="button"
                     title="编辑"
-                    class="rounded-[4px] p-1 text-text-muted hover:bg-bg-sunken hover:text-primary"
+                    :disabled="!online || saving"
+                    class="rounded-[4px] p-1 text-text-muted hover:bg-bg-sunken hover:text-primary disabled:opacity-45"
                     @click="openEditForm(p)"
                   >
                     <Pencil class="h-3.5 w-3.5" />
@@ -341,7 +350,8 @@ function submitImport() {
                   <button
                     type="button"
                     title="删除"
-                    class="rounded-[4px] p-1 text-text-muted hover:bg-error-bg hover:text-error"
+                    :disabled="!online || saving"
+                    class="rounded-[4px] p-1 text-text-muted hover:bg-error-bg hover:text-error disabled:opacity-45"
                     @click="deletePhrase(p.id)"
                   >
                     <Trash2 class="h-3.5 w-3.5" />

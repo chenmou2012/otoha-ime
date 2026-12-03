@@ -19,7 +19,7 @@
 3. **禁止依赖研究仓目录**
    - 本仓库脚本、测试与打包流程不得硬编码 `outputs/`、`.venv/` 或其他研究仓私有路径；模型与动态库路径一律通过命令行参数或环境变量（如 `OTOHA_TEST_OMP_MODEL`、`ORT_DYLIB_PATH`）注入。
 4. **Windows 打包脚本编码约束**
-   - `packaging/windows/{build-installer.ps1,build-weasel-otoha.ps1,otoha-setup.iss}` 必须保留文件头 UTF-8 BOM（`\xef\xbb\xbf`），避免 en-US Windows 上 PowerShell 5.1 与 Inno Setup 6 解析中文出错。
+   - `packaging/windows/{build-installer.ps1,build-weasel-otoha.ps1,otoha-setup.iss,uninstall.ps1}` 必须保留文件头 UTF-8 BOM（`\xef\xbb\xbf`），避免 en-US Windows 上 PowerShell 5.1 与 Inno Setup 6 解析中文出错。
 5. **零明文隐私原则**
    - 绝不落盘任何用户输入的汉字、拼音或原始按键字符；本地统计库仅允许保存纯数值聚合计数。
 6. **版本号变更审批红线**

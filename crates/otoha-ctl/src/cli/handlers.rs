@@ -111,9 +111,12 @@ pub(super) async fn dispatch(cli: Cli) -> CtlResult<()> {
                 if let Some(arr) = report["checks"].as_array() {
                     for c in arr {
                         let st = c["status"].as_str().unwrap_or("info");
-                        let label = c["label"].as_str().unwrap_or("");
+                        let title = c["title"]
+                            .as_str()
+                            .or_else(|| c["label"].as_str())
+                            .unwrap_or("");
                         let detail = c["detail"].as_str().unwrap_or("");
-                        lines.push(format!("  [{st}] {label}: {detail}"));
+                        lines.push(format!("  [{st}] {title}: {detail}"));
                     }
                 }
                 Some(lines.join("\n"))
@@ -273,24 +276,32 @@ async fn handle_model(mode: OutputMode, ep: &str, action: ModelCmd) -> CtlResult
             Ok(())
         }
         ModelCmd::Import { path, switch } => {
-            let res = ipc::import_model(ep, &path).map_err(map_ipc_err)?;
+            let mut res = ipc::import_model(ep, &path).map_err(map_ipc_err)?;
             if !res["ok"].as_bool().unwrap_or(false) {
                 return Err(CtlError::internal(
                     res["error"].as_str().unwrap_or("导入模型失败"),
                 ));
             }
-            if switch
-                && let Some(mid) = res["model_id"].as_str().filter(|s| !s.is_empty())
-            {
-                let sw = ipc::switch_model(ep, mid).map_err(map_ipc_err)?;
-                if !sw["ok"].as_bool().unwrap_or(false) {
-                    return Err(CtlError::internal(
-                        sw["error"].as_str().unwrap_or("热激活导入模型失败"),
-                    ));
+            let auto_activated = res["auto_activated"].as_bool().unwrap_or(false);
+            let mut switched = auto_activated;
+            if let Some(mid) = res["model_id"].as_str().filter(|s| !s.is_empty()) {
+                if switch && !auto_activated {
+                    let sw = ipc::switch_model(ep, mid).map_err(map_ipc_err)?;
+                    if !sw["ok"].as_bool().unwrap_or(false) {
+                        return Err(CtlError::internal(
+                            sw["error"].as_str().unwrap_or("热激活导入模型失败"),
+                        ));
+                    }
+                    switched = true;
                 }
-                if let Ok(updater) = build_updater(ep) {
+                if switched
+                    && let Ok(updater) = build_updater(ep)
+                {
                     updater.note_manual_model_switch(mid);
                 }
+            }
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("switched".to_owned(), json!(switched));
             }
             emit_result(mode, &res, Some("模型包已导入"));
             Ok(())
@@ -373,12 +384,51 @@ fn handle_config(mode: OutputMode, ep: &str, action: ConfigCmd) -> CtlResult<()>
             Ok(())
         }
         ConfigCmd::Set { key, value } => {
+            const VALID_CONFIG_PATCH_KEYS: &[&str] = &[
+                "enabled",
+                "input_scheme",
+                "fuzzy_pinyin",
+                "beam_width",
+                "beam_prune_gap",
+                "max_segmentation_paths",
+                "second_sentence_margin",
+                "max_word_candidates",
+                "partial_completion_enabled",
+                "abbr_pinyin_enabled",
+                "sentence_cycle_key",
+                "sentence_cycle_diff_badge",
+                "sentence_cycle_hint_margin",
+                "sentence_cycle_hint_delay_ms",
+                "traditional_chinese",
+                "punct_auto_commit",
+                "punct_auto_commit_keys",
+                "smart_number_punct",
+                "comma_period_paging",
+                "select_char_brackets",
+                "candidate_nav_mode",
+                "candidate_page_size",
+                "inline_preedit",
+                "candidate_underline",
+                "tools_enabled",
+                "stats_enabled",
+                "excluded_apps",
+                "stats_excluded_apps",
+                "classic_short_lexicon_enabled",
+                "classic_short_lexicon_max_chars",
+                "updater",
+            ];
+            let trimmed_key = key.trim();
+            if !VALID_CONFIG_PATCH_KEYS.contains(&trimmed_key) {
+                return Err(CtlError::invalid_argument(format!(
+                    "未知或不可写配置项：{trimmed_key}"
+                )));
+            }
             let parsed = parse_cli_scalar_value(&value);
             let mut map = serde_json::Map::new();
-            map.insert(key.clone(), parsed);
+            map.insert(trimmed_key.to_owned(), parsed);
             let (_, resp) = config_bridge::patch_runtime_config(ep, &cfg_path, Value::Object(map))
                 .map_err(CtlError::from_anyhow)?;
-            let msg = format!("已更新配置项 {key}");
+            let msg = format!("已更新配置项 {trimmed_key}");
             emit_result(mode, &resp, Some(&msg));
             Ok(())
         }
@@ -405,20 +455,39 @@ fn handle_scheme(mode: OutputMode, ep: &str, action: SchemeCmd) -> CtlResult<()>
             Ok(())
         }
         SchemeCmd::Use { scheme_id } => {
+            const VALID_SCHEMES: &[&str] = &[
+                "full_pinyin",
+                "flypy",
+                "zrm",
+                "mspy",
+                "sogou",
+                "abc",
+                "ziguang",
+                "jiajia",
+                "custom",
+            ];
+            let normalized = scheme_id.trim().to_ascii_lowercase();
+            if !VALID_SCHEMES.contains(&normalized.as_str()) {
+                return Err(CtlError::invalid_argument(format!(
+                    "未知输入方案：{scheme_id}（可选值：{}）",
+                    VALID_SCHEMES.join(", ")
+                )));
+            }
             let cfg_path = paths::default_config_path();
             let (_, resp) = config_bridge::patch_runtime_config(
                 ep,
                 &cfg_path,
-                json!({ "input_scheme": scheme_id }),
+                json!({ "input_scheme": normalized }),
             )
             .map_err(CtlError::from_anyhow)?;
-            let msg = format!("已切换输入方案为 {scheme_id}");
+            let msg = format!("已切换输入方案为 {normalized}");
             emit_result(mode, &resp, Some(&msg));
             Ok(())
         }
         SchemeCmd::Keymap { action } => match action {
             KeymapCmd::Get => {
                 let res = ipc::get_custom_keymap(ep).map_err(map_ipc_err)?;
+                ensure_ipc_ok(&res, "读取自定义双拼键位失败")?;
                 emit_result(mode, &res, None);
                 Ok(())
             }
@@ -428,8 +497,11 @@ fn handle_scheme(mode: OutputMode, ep: &str, action: SchemeCmd) -> CtlResult<()>
                         "scheme keymap set 需要通过 --stdin 传入键位 JSON",
                     ));
                 }
-                let km: Value = read_stdin_json()?;
-                let res = ipc::save_custom_keymap(ep, km).map_err(map_ipc_err)?;
+                let km: otoha_protocol::DoublePinyinDef = read_stdin_json()?;
+                let km_val = serde_json::to_value(&km)
+                    .map_err(|e| CtlError::invalid_argument(format!("序列化键位 JSON 失败：{e}")))?;
+                let res = ipc::save_custom_keymap(ep, km_val).map_err(map_ipc_err)?;
+                ensure_ipc_ok(&res, "保存自定义双拼键位失败")?;
                 emit_result(mode, &res, Some("已保存自定义双拼键位"));
                 Ok(())
             }
@@ -437,10 +509,19 @@ fn handle_scheme(mode: OutputMode, ep: &str, action: SchemeCmd) -> CtlResult<()>
     }
 }
 
+fn ensure_ipc_ok(res: &Value, default_msg: &str) -> CtlResult<()> {
+    if res.get("ok").and_then(Value::as_bool) == Some(false) {
+        let msg = res["error"].as_str().unwrap_or(default_msg);
+        return Err(CtlError::internal(msg));
+    }
+    Ok(())
+}
+
 fn handle_phrases(mode: OutputMode, ep: &str, action: PhrasesCmd) -> CtlResult<()> {
     match action {
         PhrasesCmd::List => {
             let res = ipc::get_user_phrases(ep).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "读取用户短语失败")?;
             emit_result(mode, &res, None);
             Ok(())
         }
@@ -450,8 +531,22 @@ fn handle_phrases(mode: OutputMode, ep: &str, action: PhrasesCmd) -> CtlResult<(
                     "phrases save 需要通过 --stdin 传入短语 JSON 数组",
                 ));
             }
-            let phrases: Value = read_stdin_json()?;
-            let res = ipc::save_user_phrases(ep, phrases).map_err(map_ipc_err)?;
+            let raw_val: Value = read_stdin_json()?;
+            let arr_val = if raw_val.is_array() {
+                raw_val
+            } else if let Some(inner) = raw_val.get("phrases").filter(|v| v.is_array()) {
+                inner.clone()
+            } else {
+                return Err(CtlError::invalid_argument(
+                    "phrases save 仅接受短语 JSON 数组或 {\"phrases\": [...]}",
+                ));
+            };
+            let parsed: Vec<otoha_protocol::UserPhrase> = serde_json::from_value(arr_val)
+                .map_err(|e| CtlError::invalid_argument(format!("解析用户短语 JSON 失败：{e}")))?;
+            let validated = serde_json::to_value(&parsed)
+                .map_err(|e| CtlError::internal(e.to_string()))?;
+            let res = ipc::save_user_phrases(ep, validated).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "保存用户短语失败")?;
             emit_result(mode, &res, Some("已保存用户短语"));
             Ok(())
         }
@@ -463,6 +558,7 @@ fn handle_phrases(mode: OutputMode, ep: &str, action: PhrasesCmd) -> CtlResult<(
             }
             let raw_text = read_stdin_string()?;
             let res = ipc::import_user_phrases(ep, &raw_text, merge).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "导入用户短语失败")?;
             emit_result(mode, &res, Some("已导入用户短语"));
             Ok(())
         }
@@ -473,16 +569,19 @@ fn handle_stats(mode: OutputMode, ep: &str, action: StatsCmd) -> CtlResult<()> {
     match action {
         StatsCmd::Show { range } => {
             let res = ipc::get_stats(ep, &range).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "查询打字统计失败")?;
             emit_result(mode, &res, None);
             Ok(())
         }
         StatsCmd::Export { range, format } => {
             let res = ipc::export_stats(ep, &range, &format).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "导出打字统计失败")?;
             emit_result(mode, &res, None);
             Ok(())
         }
         StatsCmd::Reset => {
             let res = ipc::reset_stats(ep).map_err(map_ipc_err)?;
+            ensure_ipc_ok(&res, "清空打字统计失败")?;
             emit_result(mode, &res, Some("已清空本地脱敏打字统计"));
             Ok(())
         }
@@ -599,7 +698,9 @@ async fn handle_update(mode: OutputMode, ep: &str, action: UpdateCmd) -> CtlResu
             .await?;
             let val = serde_json::to_value(&report.snapshot)
                 .map_err(|e| CtlError::internal(e.to_string()))?;
-            let msg = if let Some(mid) = &report.auto_swapped_model_id {
+            let msg = if report.skipped_no_consent {
+                "未开启联网更新，已跳过".to_owned()
+            } else if let Some(mid) = &report.auto_swapped_model_id {
                 format!("更新完成：已自动热切换至模型 {mid}")
             } else if let Some(ver) = &report.staged_app_version {
                 format!("更新完成：v{ver} 安装包已下载并校验就绪")
@@ -610,21 +711,42 @@ async fn handle_update(mode: OutputMode, ep: &str, action: UpdateCmd) -> CtlResu
             Ok(())
         }
         UpdateCmd::Tick => {
-            // 定时器冷唤醒快速路径：先只读主配置，未授权直接退出码 0（零网络、零唤醒 runtime）
+            // 定时器冷唤醒快速路径：先只读主配置，未授权且无需旧文件迁移时直接退出码 0（零网络、零唤醒 runtime）
             let cfg_path = paths::default_config_path();
             let state_path = paths::default_updater_state_path();
-            if state_path.is_file() {
+            let legacy_path = paths::legacy_studio_updater_path_for(&cfg_path);
+            if state_path.is_file() || !legacy_path.is_file() {
                 let cfg = config_bridge::load_config_from_disk_readonly(&cfg_path);
                 if !cfg.updater.consent_decided || !cfg.updater.update_check_enabled {
-                    let val = json!({"ok": true, "skipped": "no_consent"});
+                    let val = json!({
+                        "ok": true,
+                        "skipped": true,
+                        "reason": "no_consent",
+                        "skipped_no_consent": true,
+                        "skipped_busy": false,
+                        "auto_swapped_model_id": Value::Null,
+                        "staged_app_version": Value::Null,
+                        "feature_flags_synced": false,
+                        "app_update_available": false,
+                    });
                     emit_result(mode, &val, Some("未开启联网更新，已静默跳过"));
                     return Ok(());
                 }
             }
             let updater = build_updater(ep)?;
             let report = workflow::run_update_tick(ep, &updater).await?;
+            let skipped = report.skipped_no_consent || report.skipped_busy;
+            let reason = if report.skipped_no_consent {
+                Value::String("no_consent".to_owned())
+            } else if report.skipped_busy {
+                Value::String("busy".to_owned())
+            } else {
+                Value::Null
+            };
             let val = json!({
                 "ok": true,
+                "skipped": skipped,
+                "reason": reason,
                 "skipped_no_consent": report.skipped_no_consent,
                 "skipped_busy": report.skipped_busy,
                 "auto_swapped_model_id": report.auto_swapped_model_id,

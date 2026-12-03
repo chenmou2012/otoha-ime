@@ -1,4 +1,4 @@
-/** 与 apps/studio/src-tauri/src/updater/types.rs 严格对齐的更新、多版本目录与遥测类型定义。 */
+/** 与 crates/otoha-ctl/src/updater/types.rs 严格对齐的更新、多版本目录与遥测类型定义。 */
 
 export interface MirrorUrl {
   name: string;

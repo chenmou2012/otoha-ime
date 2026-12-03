@@ -74,13 +74,21 @@ if [[ -d "$rpm_fedora_dir" ]]; then
     exit 1
   fi
 
+  tmp_gnupg=""
+  cleanup_rpm_gnupg() {
+    if [[ -n "${tmp_gnupg:-}" && -d "$tmp_gnupg" ]]; then
+      rm -rf "$tmp_gnupg"
+    fi
+  }
+  trap cleanup_rpm_gnupg EXIT
+
   for ver_dir in "$rpm_fedora_dir"/*/x86_64; do
     [[ -d "$ver_dir" ]] || continue
     fver="$(basename "$(dirname "$ver_dir")")"
     builder_img="otoha-rpm-builder-fc${fver}:latest"
     if ! docker image inspect "$builder_img" >/dev/null 2>&1; then
-      # 回退使用任意已存在的 otoha-rpm-builder 镜像
-      builder_img="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^otoha-rpm-builder-fc' | head -n1)"
+      # 回退使用任意已存在的 otoha-rpm-builder 镜像（用 sed -n '1p' 避免 pipefail 下 head 触发 SIGPIPE）
+      builder_img="$(docker images --filter 'reference=otoha-rpm-builder-fc*' --format '{{.Repository}}:{{.Tag}}' | sed -n '1p')"
     fi
     if [[ -z "$builder_img" ]]; then
       echo "错误：未找到 Fedora 构建镜像用于执行 rpmsign / createrepo_c。" >&2
@@ -118,6 +126,7 @@ MACROS
         createrepo_c --no-database /rpmrepo
       '
     rm -rf "$tmp_gnupg"
+    tmp_gnupg=""
 
     # 在宿主机为 repodata/repomd.xml 生成 ASCII 独立签名
     rm -f "$ver_dir/repodata/repomd.xml.asc"

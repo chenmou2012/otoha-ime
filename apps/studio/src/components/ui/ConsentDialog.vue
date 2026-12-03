@@ -63,7 +63,7 @@ function submitOffline() {
 
       <div class="space-y-3.5 px-5 py-4 text-xs leading-relaxed text-text-secondary">
         <p class="rounded-[6px] border border-signal/35 bg-signal-bg px-3.5 py-2.5 text-xs text-text">
-          打字推理引擎本身<strong>永不联网</strong>，也不会采集任何输入的文字。以下开关仅控制 Otoha Studio 控制面板。
+          打字推理引擎与输入法前端本身<strong>永不联网</strong>，也不会采集任何输入的文字。以下开关仅控制独立控制面 <code class="font-mono">otohactl</code> 的更新检测与可选统计。
         </p>
 
         <p
@@ -135,7 +135,7 @@ function submitOffline() {
             class="mt-2 overflow-x-auto rounded-[6px] border border-border bg-bg-sunken p-2.5 font-mono text-[11px] text-text-secondary"
           >{
   "client_id": "&lt;本地可重置随机 UUID&gt;",
-  "os": "windows | linux",
+  "os": "windows | linux | macos",
   "arch": "x86_64 | aarch64",
   "app_version": "0.4.1",
   "model_id": "otoha-20261202y",

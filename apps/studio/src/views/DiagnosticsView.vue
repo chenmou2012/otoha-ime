@@ -118,13 +118,13 @@ async function copyHint(id: string, text: string) {
 
     <!-- 离线排查提示 -->
     <div v-if="!online" class="panel-surface space-y-2.5 p-4 text-xs text-text-secondary">
-      <div>可以在终端运行以下命令查看详细启动日志：</div>
+      <div>可以在终端运行以下命令查看完整环境与服务诊断信息：</div>
       <div class="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-2 font-mono text-primary">
-        <span class="break-all">otoha-runtime diagnostics</span>
+        <span class="break-all">otohactl doctor</span>
         <button
           type="button"
           class="shrink-0 text-text-muted hover:text-primary"
-          @click="copyHint('offline_cmd', 'otoha-runtime diagnostics')"
+          @click="copyHint('offline_cmd', 'otohactl doctor')"
         >
           <Check v-if="copiedId === 'offline_cmd'" class="h-3.5 w-3.5 text-signal" />
           <Copy v-else class="h-3.5 w-3.5" />
@@ -132,8 +132,8 @@ async function copyHint(id: string, text: string) {
       </div>
     </div>
 
-    <!-- 异常与提醒项（出现时直接置顶高亮展示） -->
-    <section v-if="online && issueChecks.length > 0" class="panel-surface overflow-hidden">
+    <!-- 异常与提醒项（离线与在线均置顶高亮展示） -->
+    <section v-if="issueChecks.length > 0" class="panel-surface overflow-hidden">
       <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
         <h2 class="text-[13px] font-semibold text-text">需要注意的项目（{{ issueChecks.length }}）</h2>
       </header>
@@ -169,7 +169,7 @@ async function copyHint(id: string, text: string) {
 
     <!-- 通过项默认折叠，保持页面清爽 -->
     <DisclosureSection
-      v-if="online && okChecks.length > 0"
+      v-if="okChecks.length > 0"
       title="查看全部健康检查明细"
       :summary="`${okChecks.length} 项全部正常`"
     >

@@ -456,6 +456,7 @@ onBeforeUnmount(() => {
             :config="runtime.config.value"
             :updater-state="updater.updaterState.value"
             :update-progress="updater.updateProgress.value"
+            :checking-updates="updater.checkingUpdates.value"
             :loading="runtime.loadingModels.value"
             :saving="saving"
             :online="runtime.online.value"
@@ -482,15 +483,19 @@ onBeforeUnmount(() => {
             @patch-config="(p) => runtime.patchConfig(p, '偏好设置已保存')"
             @toggle-minimize-to-tray="
               (v) =>
-                void setMinimizeToTray(v).then(() =>
-                  notify(v ? '关闭窗口时将最小化至托盘' : '关闭窗口将直接退出释放内存'),
-                )
+                void setMinimizeToTray(v)
+                  .then(() =>
+                    notify(v ? '关闭窗口时将最小化至托盘' : '关闭窗口将直接退出释放内存'),
+                  )
+                  .catch((e) => notify(`保存托盘偏好失败：${String(e)}`))
             "
             @toggle-autostart-tray="
               (v) =>
-                void setAutostartTray(v).then(() =>
-                  notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
-                )
+                void setAutostartTray(v)
+                  .then(() =>
+                    notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
+                  )
+                  .catch((e) => notify(`更新开机自启失败：${String(e)}`))
             "
           />
 

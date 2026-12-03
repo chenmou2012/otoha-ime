@@ -64,7 +64,6 @@ pkgname = fcitx5-otoha
 
 pkgname = otoha
 	pkgdesc = 音羽本地神经网络中文输入法完整套件（运行时 + 控制面 + 图形面板 + Fcitx5 原生插件）
-	install = otoha.install
 	arch = any
 	depends = otoha-runtime
 	depends = otoha-ctl

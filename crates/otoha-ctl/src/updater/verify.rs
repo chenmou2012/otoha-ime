@@ -2,8 +2,11 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::updater::types::{
-    AnnouncementEntry, CatalogPayload, ModelReleaseEntry, SignedCatalogEnvelope,
+use crate::{
+    error::CtlError,
+    updater::types::{
+        AnnouncementEntry, CatalogPayload, ModelReleaseEntry, SignedCatalogEnvelope,
+    },
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -19,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
-    io::{self, Read},
+    io::Read,
     path::Path,
 };
 
@@ -113,9 +116,12 @@ fn verify_ed25519_envelope(
     envelope: &SignedCatalogEnvelope,
     trusted_keys: &BTreeMap<String, String>,
 ) -> Result<()> {
-    let pub_b64 = trusted_keys
-        .get(&envelope.key_id)
-        .ok_or_else(|| anyhow!("未信任的 Ed25519 公钥标识：{}", envelope.key_id))?;
+    let pub_b64 = trusted_keys.get(&envelope.key_id).ok_or_else(|| {
+        anyhow::Error::new(CtlError::signature_invalid(format!(
+            "未信任的 Ed25519 公钥标识：{}",
+            envelope.key_id
+        )))
+    })?;
 
     let pub_bytes = BASE64
         .decode(pub_b64.trim())
@@ -134,9 +140,11 @@ fn verify_ed25519_envelope(
         .map_err(|_| anyhow!("目录 Ed25519 签名长度必须为 64 字节"))?;
     let signature = Signature::from_bytes(&sig_arr);
 
-    verifying_key
-        .verify(envelope.payload.as_bytes(), &signature)
-        .map_err(|_| anyhow!("目录 Ed25519 签名校验失败，载荷可能被篡改"))
+    verifying_key.verify(envelope.payload.as_bytes(), &signature).map_err(|_| {
+        anyhow::Error::new(CtlError::signature_invalid(
+            "目录 Ed25519 签名校验失败，载荷可能被篡改",
+        ))
+    })
 }
 
 fn is_key_expired(created_secs: u32, key_exp: Option<pgp::types::Duration>, now_secs: u64) -> bool {
@@ -153,9 +161,11 @@ fn verify_openpgp_envelope(
     trusted_pgp_keys: &BTreeMap<String, String>,
 ) -> Result<()> {
     let expected_fpr = envelope.key_id.trim().to_ascii_uppercase();
-    let armored_pub = trusted_pgp_keys
-        .get(&expected_fpr)
-        .ok_or_else(|| anyhow!("未信任的 OpenPGP 主密钥指纹：{expected_fpr}"))?;
+    let armored_pub = trusted_pgp_keys.get(&expected_fpr).ok_or_else(|| {
+        anyhow::Error::new(CtlError::signature_invalid(format!(
+            "未信任的 OpenPGP 主密钥指纹：{expected_fpr}"
+        )))
+    })?;
 
     let (pubkey, _) = SignedPublicKey::from_string(armored_pub)
         .map_err(|e| anyhow!("解析内置 OpenPGP 公钥失败：{e}"))?;
@@ -167,14 +177,16 @@ fn verify_openpgp_envelope(
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect();
-    ensure!(
-        actual_fpr == expected_fpr,
-        "内置 OpenPGP 公钥指纹不匹配（预期 {expected_fpr}，实际 {actual_fpr}）"
-    );
-    ensure!(
-        pubkey.details.revocation_signatures.is_empty(),
-        "内置 OpenPGP 主密钥已包含吊销记录，拒绝验签"
-    );
+    if actual_fpr != expected_fpr {
+        return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
+            "内置 OpenPGP 公钥指纹不匹配（预期 {expected_fpr}，实际 {actual_fpr}）"
+        ))));
+    }
+    if !pubkey.details.revocation_signatures.is_empty() {
+        return Err(anyhow::Error::new(CtlError::signature_invalid(
+            "内置 OpenPGP 主密钥已包含吊销记录，拒绝验签",
+        )));
+    }
 
     // 验证主密钥与所有子密钥的密码学绑定签名（包含签名子密钥的反向绑定）
     pubkey
@@ -222,11 +234,12 @@ fn verify_openpgp_envelope(
         .filter(|s| is_primary_self_sig(s))
         .max_by_key(|s| s.created().map_or(0, |t| t.as_secs()));
     let latest_primary_self_sig = latest_direct_self_sig.or(latest_uid_self_sig);
-    if let Some(psig) = latest_primary_self_sig {
-        ensure!(
-            !is_key_expired(primary_created, psig.key_expiration_time(), now_secs),
-            "内置 OpenPGP 主密钥已过期，拒绝验签"
-        );
+    if let Some(psig) = latest_primary_self_sig
+        && is_key_expired(primary_created, psig.key_expiration_time(), now_secs)
+    {
+        return Err(anyhow::Error::new(CtlError::signature_invalid(
+            "内置 OpenPGP 主密钥已过期，拒绝验签",
+        )));
     }
 
     let (detached, _) = DetachedSignature::from_string(envelope.signature.trim())
@@ -321,11 +334,12 @@ pub fn verify_catalog_envelope_with_keys(
         catalog.schema_version
     );
     ensure!(catalog.catalog_seq >= 1, "catalog_seq 必须为正整数");
-    ensure!(
-        catalog.catalog_seq >= min_seq,
-        "检测到旧序号目录回放（本地已验证 seq={min_seq}，收到 seq={}）",
-        catalog.catalog_seq
-    );
+    if catalog.catalog_seq < min_seq {
+        return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
+            "检测到旧序号目录回放（本地已验证 seq={min_seq}，收到 seq={}）",
+            catalog.catalog_seq
+        ))));
+    }
     DateTime::parse_from_rfc3339(&catalog.published_at)
         .context("catalog.published_at 时间格式非法")?;
 
@@ -598,11 +612,11 @@ pub fn verify_file_sha256_and_size(
     let meta = std::fs::metadata(path)
         .with_context(|| format!("读取待校验文件元数据失败：{}", path.display()))?;
     if meta.len() != expected_size {
-        bail!(
+        return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
             "文件体积不匹配：预期 {} 字节，实际 {} 字节",
             expected_size,
             meta.len()
-        );
+        ))));
     }
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -617,7 +631,9 @@ pub fn verify_file_sha256_and_size(
     let digest = hasher.finalize();
     let actual_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     if actual_hex != expected_sha256 {
-        bail!("SHA-256 校验不匹配：预期 {expected_sha256}，实际 {actual_hex}");
+        return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
+            "SHA-256 校验不匹配：预期 {expected_sha256}，实际 {actual_hex}"
+        ))));
     }
     Ok(())
 }
@@ -631,18 +647,4 @@ pub fn hex_sha256_bytes(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-pub fn ensure_valid_https_url(url: &str) -> Result<()> {
-    if !is_allowed_url(url, false) {
-        bail!("仅允许打开安全的 https:// 链接");
-    }
-    Ok(())
-}
-
-pub fn copy_into_file(src: &Path, dst: &Path) -> io::Result<u64> {
-    if let Some(p) = dst.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    std::fs::copy(src, dst)
 }

@@ -209,7 +209,7 @@ function detectPreset(items: WidgetLayoutItem[]): DashboardPresetId | "custom" {
 export function useDashboardLayout() {
   const { theme, setTheme } = useTheme();
 
-  const persist = async () => {
+  const persist = async (throwOnError = false) => {
     try {
       localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(layout.value));
       localStorage.setItem(LEGACY_MIGRATION_FLAG, "1");
@@ -225,8 +225,8 @@ export function useDashboardLayout() {
       };
       try {
         await api.saveStudioUiPrefs(prefs);
-      } catch {
-        // 忽略落盘瞬时失败
+      } catch (e) {
+        if (throwOnError) throw e;
       }
     }
   };
@@ -311,16 +311,30 @@ export function useDashboardLayout() {
   };
 
   const setMinimizeToTray = async (enabled: boolean) => {
+    const prev = minimizeToTray.value;
     minimizeToTray.value = enabled;
-    await persist();
+    try {
+      await persist(true);
+    } catch (e) {
+      minimizeToTray.value = prev;
+      throw e;
+    }
   };
 
   const setAutostartTray = async (enabled: boolean) => {
+    const prevAutostart = autostartTray.value;
+    const prevMinimize = minimizeToTray.value;
     autostartTray.value = enabled;
     if (enabled) {
       minimizeToTray.value = true;
     }
-    await persist();
+    try {
+      await persist(true);
+    } catch (e) {
+      autostartTray.value = prevAutostart;
+      minimizeToTray.value = prevMinimize;
+      throw e;
+    }
   };
 
   return {

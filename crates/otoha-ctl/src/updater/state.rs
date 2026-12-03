@@ -63,6 +63,9 @@ pub struct UpdaterPersistedState {
     /// 最近一次已同步到 `otoha-runtime` 的远程短词直出默认字数上限。
     #[serde(default)]
     pub last_synced_short_lexicon_max_chars: Option<u8>,
+    /// 最近一次更新检测或下载失败的错误摘要（供短生命周期 `otohactl` 跨进程透出至 Studio 界面）。
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 impl UpdaterPersistedState {
@@ -214,6 +217,15 @@ pub fn migrate_legacy_studio_updater_if_needed(
     };
 
     if !cfg.consent_decided {
+        // 迁移旧版 custom_endpoint 时仅保留合法的 https:// 地址，丢弃明文 http:// 等非法配置。
+        let sanitized_endpoint = legacy.custom_endpoint.and_then(|ep| {
+            let trimmed = ep.trim().trim_end_matches('/').to_owned();
+            if trimmed.starts_with("https://") {
+                Some(trimmed)
+            } else {
+                None
+            }
+        });
         let patch = UpdaterConfigPatch {
             consent_decided: Some(legacy.consent_decided),
             update_check_enabled: Some(legacy.update_check_enabled),
@@ -223,7 +235,7 @@ pub fn migrate_legacy_studio_updater_if_needed(
             auto_download_app_update: Some(legacy.auto_download_app_update),
             channel: Some(legacy.channel),
             pinned_model_id: Some(legacy.pinned_model_id),
-            custom_endpoint: Some(legacy.custom_endpoint),
+            custom_endpoint: Some(sanitized_endpoint),
         };
         cfg = patch_updater_config(endpoint, config_path, patch)?;
     }
@@ -243,6 +255,7 @@ pub fn migrate_legacy_studio_updater_if_needed(
         staged_app_update: legacy.staged_app_update,
         last_synced_short_lexicon_enabled: legacy.last_synced_short_lexicon_enabled,
         last_synced_short_lexicon_max_chars: legacy.last_synced_short_lexicon_max_chars,
+        last_error: None,
     };
     state.sanitize(cfg.telemetry_enabled);
     write_atomic_json_private(state_path, &state)?;

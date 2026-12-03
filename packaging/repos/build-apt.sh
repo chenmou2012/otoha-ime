@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在干净 Ubuntu 24.04 (noble) 与 Debian 13 (trixie) Docker 容器中构建 Otoha 拆分 .deb 包
+# 在干净 Ubuntu 24.04 (noble) / 26.04 (resolute) 与 Debian 13 (trixie) Docker 容器中构建 Otoha 拆分 .deb 包
 # （内置微软官方 ONNX Runtime 1.24.4 动态库至 /usr/lib/otoha/，不污染系统库目录），
 # 并生成标准 APT 仓库目录结构（pool + dists/<suite>/Release；GPG 签名由宿主机 sign-repos.sh 统一完成）。
 #
@@ -30,6 +30,15 @@ mkdir -p "$out_root/pool/main/o/otoha" "$cache_dir/cargo" "$cache_dir/pnpm"
 if [[ ! -f "$cache_dir/$tarball_name" ]]; then
   echo "==> 下载官方源码归档 ${tarball_name}..."
   curl -fL --retry 3 "$tarball_url" -o "$cache_dir/$tarball_name"
+fi
+
+expected_tar_sha="$(sed -n "/^sha256sums=(/,/)/p" "$repo_root/packaging/aur/otoha/PKGBUILD" | grep -oE "'([0-9a-f]{64}|SKIP)'" | head -n1 | tr -d "'")"
+if [[ "$expected_tar_sha" =~ ^[0-9a-f]{64}$ ]]; then
+  actual_tar_sha="$(sha256sum "$cache_dir/$tarball_name" | awk '{print $1}')"
+  if [[ "$actual_tar_sha" != "$expected_tar_sha" ]]; then
+    echo "错误：${tarball_name} SHA-256 校验不匹配（预期 ${expected_tar_sha}，实际 ${actual_tar_sha}）" >&2
+    exit 1
+  fi
 fi
 
 if [[ ! -f "$ort_dir/libonnxruntime.so" ]]; then
@@ -178,10 +187,12 @@ EOF
       tar -xf /work/in/node.tar.xz -C /opt/node --strip-components=1
       export PATH="/root/.cargo/bin:/opt/node/bin:${PATH}"
       corepack enable
-      corepack prepare pnpm@10 --activate
+      corepack prepare pnpm@12 --activate
 
       tar -xzf "/work/in/otoha-ime-${PKGVER}.tar.gz" -C /build
       cd "/build/otoha-ime-${PKGVER}"
+
+      unset OTOHA_UPDATE_BASE_URL OTOHA_UPDATE_PUBKEYS_JSON OTOHA_UPDATE_PGP_KEYS_JSON
 
       # 1. 构建 otoha-runtime
       cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
@@ -199,7 +210,7 @@ EOF
       )
       cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
-      # 3. 构建 fcitx5-otoha 原生插件并执行测试
+      # 4. 构建 fcitx5-otoha 原生插件并执行测试
       cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr \
@@ -207,7 +218,7 @@ EOF
       cmake --build frontends/fcitx5/build
       ctest --test-dir frontends/fcitx5/build --output-on-failure
 
-      # 4. 利用 dpkg-shlibdeps 计算各二进制在当前发行版下的精确运行期共享库依赖
+      # 5. 利用 dpkg-shlibdeps 计算各二进制在当前发行版下的精确运行期共享库依赖
       mkdir -p /tmp/shlib/debian
       cat > /tmp/shlib/debian/control <<CTRL
 Source: otoha
@@ -264,7 +275,7 @@ Section: utils
 Priority: optional
 Installed-Size: ${size_kb}
 Depends: ${runtime_shlibs}, libstdc++6, libgcc-s1
-Recommends: fcitx5-otoha, otoha-studio
+Recommends: otoha-ctl, fcitx5-otoha, otoha-studio
 Homepage: https://otoha.xyber-nova.space
 Description: 音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0）
  纯本地离线单核 CPU 神经整句推理守护进程，内置兼容的 ONNX Runtime ${ORT_VER} 私有动态库。
@@ -349,7 +360,13 @@ CTRL
       cat > "$stage/DEBIAN/postinst" <<POST
 #!/bin/sh
 set -e
-cat <<MSG
+if [ "\$1" = "configure" ] && [ -n "\${2:-}" ]; then
+  cat <<MSG
+==> Otoha 音羽输入法已升级，建议执行以下命令重载后台服务与 Fcitx5 插件：
+  otohactl service restart
+MSG
+elif [ "\$1" = "configure" ]; then
+  cat <<MSG
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
   1. 启用后台推理服务：
        otohactl service install
@@ -358,6 +375,7 @@ cat <<MSG
        （也可运行 otohactl model import /path/to/otoha-*.omp --switch 或打开 Otoha Studio 导入）
   3. 重载 Fcitx5 并在 fcitx5-configtool 中添加「Otoha（音羽）」输入法（主题可选 otoha-light / otoha-dark）。
 MSG
+fi
 POST
       chmod 0755 "$stage/DEBIAN/postinst"
       dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/fcitx5-otoha_${DEBVER}_amd64.deb"
@@ -417,8 +435,8 @@ CTRL
       mkdir -p "dists/${SUITE}/main/binary-amd64/by-hash/SHA256" "dists/${SUITE}/main/binary-amd64/by-hash/SHA512"
       for idx in Packages Packages.gz; do
         src="dists/${SUITE}/main/binary-amd64/${idx}"
-        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA256/$(sha256sum "$src" | awk '{print $1}')"
-        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA512/$(sha512sum "$src" | awk '{print $1}')"
+        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA256/$(sha256sum "$src" | awk "{print \$1}")"
+        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA512/$(sha512sum "$src" | awk "{print \$1}")"
       done
     '
 }

@@ -85,8 +85,9 @@ Source: "{#StageDir}\bin\WebView2Loader.dll"; DestDir: "{app}\bin"; Flags: ignor
 Source: "{#StageDir}\bin\uninstall.ps1"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
 
 ; 2. 零冲突独立定制版 Rime + Weasel（内嵌 librime-otoha）
-Source: "{#StageDir}\weasel\otoha_weasel.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion
-Source: "{#StageDir}\weasel\otoha_weaselx64.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion
+; TSF 进程内 DLL 可能被桌面宿主程序锁定，启用 restartreplace/uninsrestartdelete 支持无阻塞替换与清理
+Source: "{#StageDir}\weasel\otoha_weasel.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\weasel\otoha_weaselx64.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\weasel\OtohaWeaselServer.exe"; DestDir: "{app}\weasel"; Flags: ignoreversion
 Source: "{#StageDir}\weasel\OtohaWeaselDeployer.exe"; DestDir: "{app}\weasel"; Flags: ignoreversion
 Source: "{#StageDir}\weasel\OtohaWeaselSetup.exe"; DestDir: "{app}\weasel"; Flags: ignoreversion
@@ -115,9 +116,9 @@ Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
 [Run]
 ; 1. 静默注册独立 CLSID 的 x86/x64 TSF 输入法（不覆盖官方小狼毫）
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/s"; StatusMsg: "正在注册 Otoha 音羽输入法 (Rime + Weasel) TSF 服务..."; Flags: runhidden waituntilterminated
-; 2. 仅部署独立用户目录 %APPDATA%\OtohaRime
-Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusMsg: "正在初始化 Otoha 独立 Rime 方案..."; Flags: runhidden waituntilterminated
-; 3. 通过 otohactl 注册当前用户级计划任务（\Otoha\OtohaRuntime 与 \Otoha\OtohaUpdater）
+; 2. 仅部署独立用户目录 %APPDATA%\OtohaRime（必须以原始登录用户身份运行，避免 UAC 提权写入管理员目录）
+Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusMsg: "正在初始化 Otoha 独立 Rime 方案..."; Flags: runhidden waituntilterminated runasoriginaluser
+; 3. 通过 otohactl 注册当前用户级计划任务（\OtohaRuntime 与 \OtohaUpdater）
 Filename: "{app}\bin\otohactl.exe"; Parameters: "service install"; StatusMsg: "正在注册 Otoha 后台推理服务与定时更新任务..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autostart
 ; 4. 独立拉起 otoha-runtime 推理后台与 Weasel 前端服务（与 Otoha Studio 解耦，关闭托盘窗口不影响打字）
 Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "serve --auto"; StatusMsg: "正在启动 OtohaRuntime 推理后台..."; Flags: runhidden nowait runasoriginaluser
@@ -128,12 +129,15 @@ Filename: "{app}\bin\otoha-studio.exe"; Parameters: "--minimized"; Flags: nowait
 
 [UninstallRun]
 ; 卸载前先清理计划任务，再按依赖顺序停止全部 Otoha 专属进程（绝不触碰官方 WeaselServer.exe）
-Filename: "{app}\bin\otohactl.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated runasoriginaluser; RunOnceId: "UninstallOtohaTasks"
+; 注意：[UninstallRun] 节禁止使用 runasoriginaluser，卸载程序本身以管理员权限运行可直接清理计划任务
+Filename: "{app}\bin\otohactl.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallOtohaTasks"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-studio.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaStudio"
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; Parameters: "/q"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaWeasel"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM OtohaWeaselServer.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaWeasel"
 Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "shutdown"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaRuntime"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-runtime.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaRuntime"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM otohactl.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaCtl"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-launch.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaLaunch"
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/u"; Flags: runhidden waituntilterminated; RunOnceId: "UnregOtohaWeasel"
 
 [UninstallDelete]
@@ -205,7 +209,11 @@ var
   Rc: Integer;
 begin
   Result := '';
-  // 升级安装前按依赖顺序停止已有 Otoha 进程，避免 DLL/EXE 文件占用
+  // 升级安装前先结束计划任务实例，再按依赖顺序停止已有 Otoha 进程，避免 DLL/EXE 文件占用
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN \OtohaRuntime', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN \OtohaUpdater', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN \Otoha\OtohaRuntime', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN \Otoha\OtohaUpdater', '', SW_HIDE, ewWaitUntilTerminated, Rc);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otoha-studio.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
   if FileExists(ExpandConstant('{app}\weasel\OtohaWeaselServer.exe')) then
     Exec(ExpandConstant('{app}\weasel\OtohaWeaselServer.exe'), '/q', '', SW_HIDE, ewWaitUntilTerminated, Rc);
@@ -213,6 +221,8 @@ begin
   if FileExists(ExpandConstant('{app}\bin\otoha-runtime.exe')) then
     Exec(ExpandConstant('{app}\bin\otoha-runtime.exe'), 'shutdown', '', SW_HIDE, ewWaitUntilTerminated, Rc);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otoha-runtime.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otohactl.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM otoha-launch.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Rc);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -269,12 +279,33 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   RuntimeExe: String;
+  StagedOmp: String;
   Rc: Integer;
+  Ok: Boolean;
 begin
   if (CurStep = ssPostInstall) and (ModelDownloadedOmp <> '') and FileExists(ModelDownloadedOmp) then begin
     RuntimeExe := ExpandConstant('{app}\bin\otoha-runtime.exe');
-    // 由 otoha-runtime.exe 内置纯 Rust 解包器完成 .omp 校验、版本门禁检查与原子安装
-    if not Exec(RuntimeExe, Format('import "%s"', [ModelDownloadedOmp]), '', SW_HIDE, ewWaitUntilTerminated, Rc) or (Rc <> 0) then begin
+    // 先复制到普通用户可读的 {app} 临时路径，避免标准账户经管理员提权安装时无法读取管理员 {tmp}
+    StagedOmp := ExpandConstant('{app}\{#DefaultModelId}.omp.tmp');
+    if not CopyFile(ModelDownloadedOmp, StagedOmp, False) then begin
+      Log('复制已下载的 OMP 模型包至暂存路径失败');
+      MsgBox('已下载 .omp 模型包，但准备自动导入失败。请稍后在 Otoha Studio 中手动导入。', mbInformation, MB_OK);
+      Exit;
+    end;
+    Rc := -1;
+    Ok := False;
+    try
+      try
+        // 使用原始交互用户身份执行导入，确保标准账户经管理员提权安装时模型落盘至本人 %LOCALAPPDATA%\Otoha\models
+        Ok := ExecAsOriginalUser(RuntimeExe, Format('import "%s"', [StagedOmp]), '', SW_HIDE, ewWaitUntilTerminated, Rc);
+      except
+        Log('以原始用户身份调用 otoha-runtime.exe import 异常：' + GetExceptionMessage);
+        Ok := False;
+      end;
+    finally
+      DeleteFile(StagedOmp);
+    end;
+    if (not Ok) or (Rc <> 0) then begin
       Log(Format('导入 OMP 模型包失败，退出码：%d', [Rc]));
       MsgBox('已下载 .omp 模型包，但自动导入或校验失败。请稍后在 Otoha Studio 中手动导入。', mbInformation, MB_OK);
     end;

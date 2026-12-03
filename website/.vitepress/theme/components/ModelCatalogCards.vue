@@ -40,7 +40,7 @@ async function copyValue(key: string, text: string) {
 }
 
 function importCmd(m: ModelRelease): string {
-  return `otoha-runtime import ${m.filename} && otoha-runtime switch-model ${m.model_id}`;
+  return `otohactl model import ${m.filename} --switch`;
 }
 </script>
 

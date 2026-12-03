@@ -64,11 +64,10 @@ Otoha Studio 是按需启动的跨平台图形控制面板（底层全部委托�
 
 ```bash
 # 校验 .omp 模型包完整性与清单格式（不导入）
-otohactl model check path/to/otoha-20261202y.omp
+otoha-runtime check path/to/otoha-20261202y.omp
 
 # 导入并切换模型
-otohactl model import path/to/otoha-20261202y.omp
-otohactl model switch otoha-20261202y
+otohactl model import path/to/otoha-20261202y.omp --switch
 
 # 或直接按签名目录在线下载并激活（需先通过 otohactl update consent --allow-check 同意联网）
 otohactl model install otoha-20261202y

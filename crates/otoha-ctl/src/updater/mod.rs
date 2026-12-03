@@ -21,6 +21,7 @@ mod tests;
 use self::sync::FetchCatalogResult;
 use crate::{
     config_bridge::patch_updater_config,
+    error::CtlError,
     paths::{default_config_path, default_updater_state_path, default_updates_cache_dir},
     updater::{
         download::{build_http_client, download_verified_asset},
@@ -43,7 +44,7 @@ use crate::{
         },
     },
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result};
 use chrono::Utc;
 use otoha_protocol::{UpdaterConfig, UpdaterConfigPatch};
 use std::{path::PathBuf, sync::Mutex};
@@ -171,6 +172,7 @@ impl UpdaterService {
             None => (None, None, None),
         };
 
+        let persisted_err = state.last_error.clone();
         let http = build_http_client()?;
         Ok(Self {
             runtime_endpoint,
@@ -190,7 +192,7 @@ impl UpdaterService {
                 verified_key_id,
                 checking: false,
                 busy_task: None,
-                last_error: None,
+                last_error: persisted_err,
             }),
         })
     }
@@ -264,6 +266,18 @@ impl UpdaterService {
             }
         }
 
+        // 短生命周期子进程查询快照时，通过非阻塞探测 update-task.lock 反映跨进程忙碌状态。
+        let (checking, busy_task) = if g.checking || g.busy_task.is_some() {
+            (g.checking, g.busy_task.clone())
+        } else {
+            let other_busy = matches!(crate::lock::try_lock_update_task(&self.state_path), Ok(None));
+            if other_busy {
+                (true, Some("update_task_running".to_owned()))
+            } else {
+                (false, None)
+            }
+        };
+
         UpdaterStateSnapshot {
             app_version: self.app_version.clone(),
             os: os.to_owned(),
@@ -272,10 +286,10 @@ impl UpdaterService {
             can_uninstall_from_studio: can_uninstall_from_studio(),
             endpoint_configured: !effective_endpoint.is_empty(),
             effective_endpoint,
-            checking: g.checking,
-            busy_task: g.busy_task.clone(),
+            checking,
+            busy_task,
             last_checked_at: g.state.last_checked_at.clone(),
-            last_error: g.last_error.clone(),
+            last_error: g.last_error.clone().or_else(|| g.state.last_error.clone()),
             verified_sig_format: g.verified_sig_format.clone(),
             verified_key_id: g.verified_key_id.clone(),
             verified_catalog_seq: g.state.last_verified_seq,
@@ -304,11 +318,14 @@ impl UpdaterService {
             ..Default::default()
         };
         let next_cfg = patch_updater_config(&self.runtime_endpoint, &self.config_path, patch)?;
-        let next_state = mutate_persisted_state(&self.state_path, next_cfg.telemetry_enabled, |_| {})?;
+        let next_state = mutate_persisted_state(&self.state_path, next_cfg.telemetry_enabled, |st| {
+            st.last_error = None;
+        })?;
         {
             let mut g = self.inner.lock().unwrap();
             g.cfg = next_cfg;
             g.state = next_state;
+            g.last_error = None;
         }
         Ok(self.snapshot())
     }
@@ -319,7 +336,9 @@ impl UpdaterService {
         let custom_endpoint_patch = if let Some(ep) = patch.custom_endpoint {
             let trimmed = ep.trim().trim_end_matches('/').to_owned();
             if !trimmed.is_empty() && !is_allowed_url(&trimmed, self.allow_loopback_http) {
-                bail!("自定义更新服务地址必须为合法 https:// 链接");
+                return Err(anyhow::Error::new(CtlError::invalid_argument(
+                    "自定义更新服务地址必须为合法 https:// 链接",
+                )));
             }
             reset_etag = true;
             Some(if trimmed.is_empty() { None } else { Some(trimmed) })
@@ -341,15 +360,22 @@ impl UpdaterService {
             custom_endpoint: custom_endpoint_patch,
         };
         let next_cfg = patch_updater_config(&self.runtime_endpoint, &self.config_path, cfg_patch)?;
+        let clear_err = !next_cfg.update_check_enabled || reset_etag;
         let next_state = mutate_persisted_state(&self.state_path, next_cfg.telemetry_enabled, |st| {
             if reset_etag {
                 st.last_etag = None;
+            }
+            if clear_err {
+                st.last_error = None;
             }
         })?;
         {
             let mut g = self.inner.lock().unwrap();
             g.cfg = next_cfg;
             g.state = next_state;
+            if clear_err {
+                g.last_error = None;
+            }
         }
         Ok(self.snapshot())
     }
@@ -357,10 +383,11 @@ impl UpdaterService {
     /// 立即重置本地匿名随机 UUIDv4。
     pub fn reset_telemetry_id(&self) -> Result<UpdaterStateSnapshot> {
         let telemetry_enabled = self.inner.lock().unwrap().cfg.telemetry_enabled;
-        ensure!(
-            telemetry_enabled,
-            "匿名活跃统计当前处于关闭状态，未分配匿名 ID"
-        );
+        if !telemetry_enabled {
+            return Err(anyhow::Error::new(CtlError::invalid_argument(
+                "匿名活跃统计当前处于关闭状态，未分配匿名 ID",
+            )));
+        }
         let next_state = mutate_persisted_state(&self.state_path, true, |st| {
             st.client_id = Some(uuid::Uuid::new_v4().to_string());
             st.last_telemetry_utc_day = None;
@@ -477,26 +504,48 @@ impl UpdaterService {
             }
             st.last_auto_updated_model_id = Some(new_model_id.to_owned());
             st.failed_model_attempts.remove(new_model_id);
+            st.last_error = None;
         }) {
-            self.inner.lock().unwrap().state = next_state;
+            let mut g = self.inner.lock().unwrap();
+            g.state = next_state;
+            g.last_error = None;
         }
     }
 
-    /// 记录自动模型更新失败次数（满 3 次自动退避）。
+    /// 记录自动模型更新失败次数（满 3 次自动退避）并落盘错误摘要。
     pub fn record_auto_model_failure(&self, model_id: &str, err_msg: &str) {
         let telemetry = self.inner.lock().unwrap().cfg.telemetry_enabled;
+        let err_owned = err_msg.to_owned();
         let next_state = mutate_persisted_state(&self.state_path, telemetry, |st| {
             let entry = st
                 .failed_model_attempts
                 .entry(model_id.to_owned())
                 .or_insert(0);
             *entry = entry.saturating_add(1);
+            st.last_error = Some(err_owned.clone());
         });
         let mut g = self.inner.lock().unwrap();
         if let Ok(st) = next_state {
             g.state = st;
         }
-        g.last_error = Some(err_msg.to_owned());
+        g.last_error = Some(err_owned);
+    }
+
+    /// 清除内存与磁盘持久化的最近一次错误摘要（用于手动安装模型或切换状态成功后复位）。
+    pub fn clear_last_error(&self) {
+        let telemetry = self.inner.lock().unwrap().cfg.telemetry_enabled;
+        self.persist_last_error(telemetry, None);
+    }
+
+    fn persist_last_error(&self, telemetry_enabled: bool, err: Option<String>) {
+        let next_state = mutate_persisted_state(&self.state_path, telemetry_enabled, |st| {
+            st.last_error = err.clone();
+        });
+        let mut g = self.inner.lock().unwrap();
+        if let Ok(st) = next_state {
+            g.state = st;
+        }
+        g.last_error = err;
     }
 
     /// 执行一次更新目录拉取、验签与可选匿名心跳上报。
@@ -510,7 +559,9 @@ impl UpdaterService {
             let mut g = self.inner.lock().unwrap();
             if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
                 if force_manual {
-                    bail!("当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」");
+                    return Err(anyhow::Error::new(CtlError::consent_required(
+                        "当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」",
+                    )));
                 }
                 return Ok(CheckOutcome {
                     skipped_no_consent: true,
@@ -522,7 +573,9 @@ impl UpdaterService {
             }
             let ep = self.effective_endpoint_from(&g.cfg);
             if ep.is_empty() {
-                g.last_error = Some("尚未配置更新服务端点地址".to_owned());
+                let telemetry = g.cfg.telemetry_enabled;
+                drop(g);
+                self.persist_last_error(telemetry, Some("尚未配置更新服务端点地址".to_owned()));
                 return Ok(CheckOutcome {
                     skipped_no_consent: false,
                     skipped_no_endpoint: true,
@@ -531,8 +584,17 @@ impl UpdaterService {
                     auto_app_target: None,
                 });
             }
+            if !is_allowed_url(&ep, self.allow_loopback_http) {
+                let msg = format!("拒绝不安全的更新服务地址（仅允许 https://）：{ep}");
+                let telemetry = g.cfg.telemetry_enabled;
+                drop(g);
+                self.persist_last_error(telemetry, Some(msg.clone()));
+                return Err(anyhow::Error::new(CtlError::invalid_argument(msg)));
+            }
             if g.checking {
-                bail!("更新检查正在进行中，请稍候");
+                return Err(anyhow::Error::new(CtlError::task_busy(
+                    "更新检查正在进行中，请稍候",
+                )));
             }
             g.checking = true;
             g.last_error = None;
@@ -583,6 +645,7 @@ impl UpdaterService {
                 let today_utc = Utc::now().format("%Y-%m-%d").to_string();
                 let next_state = mutate_persisted_state(&self.state_path, telemetry_enabled, |st| {
                     st.last_checked_at = Some(now_iso);
+                    st.last_error = None;
                     if telemetry_sent {
                         st.last_telemetry_utc_day = Some(today_utc);
                     }
@@ -591,6 +654,7 @@ impl UpdaterService {
                 if let Ok(st) = next_state {
                     g.state = st;
                 }
+                g.last_error = None;
                 let auto_model_target =
                     self.decide_auto_model_target_locked(&g, active_model_id, runtime_version);
                 let auto_app_target = self.decide_auto_app_download_locked(&g);
@@ -618,6 +682,7 @@ impl UpdaterService {
                     st.last_checked_at = Some(now_iso);
                     st.last_etag = new_etag;
                     st.cached_envelope = Some(env_for_state);
+                    st.last_error = None;
                     if telemetry_sent {
                         st.last_telemetry_utc_day = Some(today_utc);
                     }
@@ -642,7 +707,7 @@ impl UpdaterService {
                 }
             }
             Err(e) => {
-                self.inner.lock().unwrap().last_error = Some(e.to_string());
+                self.persist_last_error(telemetry_enabled, Some(e.to_string()));
                 return Err(e);
             }
         };
@@ -663,21 +728,30 @@ impl UpdaterService {
         let model = {
             let mut g = self.inner.lock().unwrap();
             if g.busy_task.is_some() {
-                bail!("已有其他更新下载任务正在执行，请稍候");
+                return Err(anyhow::Error::new(CtlError::task_busy(
+                    "已有其他更新下载任务正在执行，请稍候",
+                )));
             }
-            let cat = g
-                .catalog
-                .as_ref()
-                .ok_or_else(|| anyhow!("尚未获取签名更新目录，请先检查更新"))?;
+            let cat = g.catalog.as_ref().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "尚未获取签名更新目录，请先检查更新",
+                ))
+            })?;
             let m = cat
                 .models
                 .releases
                 .iter()
                 .find(|x| x.model_id == model_id)
                 .cloned()
-                .ok_or_else(|| anyhow!("在线目录中未找到模型：{model_id}"))?;
+                .ok_or_else(|| {
+                    anyhow::Error::new(CtlError::invalid_argument(format!(
+                        "在线目录中未找到模型：{model_id}"
+                    )))
+                })?;
             if let Err(reason) = check_model_runtime_compat(&m, runtime_version) {
-                bail!("模型 {model_id} 与当前运行时不兼容：{reason}");
+                return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
+                    "模型 {model_id} 与当前运行时不兼容：{reason}"
+                ))));
             }
             g.busy_task = Some(format!("model:{model_id}"));
             m
@@ -699,7 +773,8 @@ impl UpdaterService {
         .await;
 
         if let Err(e) = &res {
-            self.inner.lock().unwrap().last_error = Some(e.to_string());
+            let telemetry = self.inner.lock().unwrap().cfg.telemetry_enabled;
+            self.persist_last_error(telemetry, Some(e.to_string()));
         }
 
         let verified_path = res?;
@@ -716,31 +791,43 @@ impl UpdaterService {
         F: FnMut(UpdateProgressEvent),
     {
         if !can_auto_update_app() {
-            bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha");
+            let msg = if cfg!(target_os = "macos") {
+                "macOS 端暂不支持程序本体自动覆盖更新，请下载新版安装包或运行 frontends/macos/install.sh 升级"
+            } else {
+                "Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha"
+            };
+            return Err(anyhow::Error::new(CtlError::unsupported(msg)));
         }
 
         let (rel, asset, telemetry) = {
             let mut g = self.inner.lock().unwrap();
             if g.busy_task.is_some() {
-                bail!("已有其他更新下载任务正在执行，请稍候");
+                return Err(anyhow::Error::new(CtlError::task_busy(
+                    "已有其他更新下载任务正在执行，请稍候",
+                )));
             }
-            let cat = g
-                .catalog
-                .as_ref()
-                .ok_or_else(|| anyhow!("尚未获取签名更新目录，请先检查更新"))?;
+            let cat = g.catalog.as_ref().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "尚未获取签名更新目录，请先检查更新",
+                ))
+            })?;
             let rel = cat
                 .apps
                 .releases
                 .iter()
                 .find(|r| r.version == version && !r.yanked)
                 .cloned()
-                .ok_or_else(|| anyhow!("目录中未找到可用程序版本：{version}"))?;
+                .ok_or_else(|| {
+                    anyhow::Error::new(CtlError::invalid_argument(format!(
+                        "目录中未找到可用程序版本：{version}"
+                    )))
+                })?;
             let asset_key = format!("{}-{}", current_os(), current_arch());
-            let asset = rel
-                .assets
-                .get(&asset_key)
-                .cloned()
-                .ok_or_else(|| anyhow!("版本 {version} 未提供 {asset_key} 安装包"))?;
+            let asset = rel.assets.get(&asset_key).cloned().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(format!(
+                    "版本 {version} 未提供 {asset_key} 安装包"
+                )))
+            })?;
             g.busy_task = Some(format!("app:{version}"));
             (rel, asset, g.cfg.telemetry_enabled)
         };
@@ -763,7 +850,7 @@ impl UpdaterService {
         let path = match res {
             Ok(p) => p,
             Err(e) => {
-                self.inner.lock().unwrap().last_error = Some(e.to_string());
+                self.persist_last_error(telemetry, Some(e.to_string()));
                 return Err(e);
             }
         };
@@ -779,6 +866,7 @@ impl UpdaterService {
         let staged_clone = staged.clone();
         let next_state = mutate_persisted_state(&self.state_path, telemetry, |st| {
             st.staged_app_update = Some(staged_clone);
+            st.last_error = None;
         })?;
         {
             let mut g = self.inner.lock().unwrap();
@@ -791,48 +879,59 @@ impl UpdaterService {
     /// 对照已验签目录二次校验本地暂存 Windows 安装包后拉起安装程序。
     pub fn apply_staged_windows_update(&self, version: &str, relaunch_studio: bool) -> Result<()> {
         if !can_auto_update_app() {
-            bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器升级");
+            let msg = if cfg!(target_os = "macos") {
+                "macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包升级"
+            } else {
+                "Linux 端不支持程序本体自动更新，请使用系统包管理器升级"
+            };
+            return Err(anyhow::Error::new(CtlError::unsupported(msg)));
         }
         let (staged, auth_asset) = {
             let g = self.inner.lock().unwrap();
-            let staged = g
-                .state
-                .staged_app_update
-                .clone()
-                .ok_or_else(|| anyhow!("当前没有已下载就绪的 Windows 安装包"))?;
-            let cat = g
-                .catalog
-                .as_ref()
-                .ok_or_else(|| anyhow!("尚未加载经数字签名核验的目录，拒绝执行提权安装"))?;
+            let staged = g.state.staged_app_update.clone().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "当前没有已下载就绪的 Windows 安装包",
+                ))
+            })?;
+            let cat = g.catalog.as_ref().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "尚未加载经数字签名核验的目录，拒绝执行提权安装",
+                ))
+            })?;
             let asset_key = format!("{}-{}", current_os(), current_arch());
             let rel = cat
                 .apps
                 .releases
                 .iter()
                 .find(|r| r.version == version && !r.yanked)
-                .ok_or_else(|| anyhow!("已验签目录中不存在可用版本：{version}"))?;
-            let asset = rel
-                .assets
-                .get(&asset_key)
-                .cloned()
-                .ok_or_else(|| anyhow!("已验签目录中缺少 {asset_key} 安装包校验信息"))?;
+                .ok_or_else(|| {
+                    anyhow::Error::new(CtlError::invalid_argument(format!(
+                        "已验签目录中不存在可用版本：{version}"
+                    )))
+                })?;
+            let asset = rel.assets.get(&asset_key).cloned().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(format!(
+                    "已验签目录中缺少 {asset_key} 安装包校验信息"
+                )))
+            })?;
             (staged, asset)
         };
         if staged.version != version {
-            bail!(
+            return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
                 "待安装版本不匹配：请求 {version}，当前已就绪 {}",
                 staged.version
-            );
+            ))));
         }
 
         let cache_canon = std::fs::canonicalize(&self.cache_dir)
             .with_context(|| format!("定位更新缓存目录失败：{}", self.cache_dir.display()))?;
         let path_canon = std::fs::canonicalize(&staged.path)
             .with_context(|| format!("待安装文件不存在：{}", staged.path))?;
-        ensure!(
-            path_canon.starts_with(&cache_canon),
-            "待安装文件路径越界，已拒绝 UAC 提权执行"
-        );
+        if !path_canon.starts_with(&cache_canon) {
+            return Err(anyhow::Error::new(CtlError::signature_invalid(
+                "待安装文件路径越界，已拒绝 UAC 提权执行",
+            )));
+        }
         verify_file_sha256_and_size(&path_canon, &auth_asset.sha256, auth_asset.size_bytes)
             .context("执行安装前对照已验签目录二次校验 SHA-256 失败，已中止升级")?;
         launch_windows_installer(&path_canon, relaunch_studio)

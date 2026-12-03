@@ -53,7 +53,7 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 
 无需认证。响应带 `Cache-Control: public, max-age=300, stale-while-revalidate=600` 和 `ETag`，支持 `If-None-Match` 返回 `304 Not Modified`。响应体为已签名的 `SignedCatalogEnvelope` JSON。
 
-客户端轮询策略：用户在首次授权同意「检查更新与官方公告」后，由操作系统原生用户级定时器（Linux `systemd` `otoha-update.timer`、macOS `launchd` `StartInterval=600`、Windows Task Scheduler `OtohaUpdateTick` 经无黑窗 `otoha-launch.exe` 触发）定期拉起一次性进程 `otohactl update tick`（登录约 30–60 秒后首次执行，之后每 **10 分钟**携带 `If-None-Match` 轮询一次，未变更时直接命中 `304` 零重复下载）；无需在后台常驻图形界面。匿名活跃心跳不受轮询频率影响，仍严格每 UTC 自然日至多发送 1 次。
+客户端轮询策略：用户在首次授权同意「检查更新与官方公告」后，由操作系统原生用户级定时器（Linux `systemd` `otoha-update.timer`（用户会话启动 2 分钟后首次执行、`OnUnitActiveSec=6h`）、macOS `launchd` `StartInterval=21600`、Windows Task Scheduler `\OtohaUpdater`（`PT6H`，经无黑窗 `otoha-launch.exe` 触发））定期拉起一次性进程 `otohactl update tick` 携带 `If-None-Match` 轮询目录（未变更时直接命中 `304` 零重复下载）；无需在后台常驻图形界面，用户亦可随时通过 Studio 或 `otohactl update run` 手动立即检查。匿名活跃心跳不受轮询频率影响，仍严格每 UTC 自然日至多发送 1 次。
 
 ### 3.1.1 可选签名特性开关（`feature_flags`）
 
@@ -69,8 +69,8 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 ```
 
 - `short_lexicon_only`：临时缓解模型短词缺陷的开关。
-  - `enabled`（必填布尔）：开启后，`otohactl` 通过本地 IPC（或在守护进程离线时持有 `config.lock` 原子更新主配置）将开关同步给离线 `otoha-runtime`，对不超过 `max_chars` 字的短输入跳过神经网络推理并直出内置 OLEX 传统词库，超过该字数的句子仍使用神经网络整句推理；关闭或移除该字段后客户端在下次 10 分钟定时轮询时自动恢复全长度神经网络推理。
-  - `max_chars`（可选整数，范围 `1..=4`，默认 `2`）：服务端推荐的短词直出字数阈值。开启期间用户亦可在 Studio「手感与隐私」中按需微调为 `1–4` 字或手动选择「关闭」，稳态 10 分钟轮询不会覆盖用户本地微调值或关闭选择，仅当服务端关闭并重新开启开关时重新生效。
+  - `enabled`（必填布尔）：开启后，`otohactl` 通过本地 IPC（或在守护进程离线时持有 `config.lock` 原子更新主配置）将开关同步给离线 `otoha-runtime`，对不超过 `max_chars` 字的短输入跳过神经网络推理并直出内置 OLEX 传统词库，超过该字数的句子仍使用神经网络整句推理；关闭或移除该字段后客户端在下次定时轮询（每 6 小时）或手动检查时自动恢复全长度神经网络推理。
+  - `max_chars`（可选整数，范围 `1..=4`，默认 `2`）：服务端推荐的短词直出字数阈值。开启期间用户亦可在 Studio「手感与隐私」中按需微调为 `1–4` 字或手动选择「关闭」，稳态定时轮询不会覆盖用户本地微调值或关闭选择，仅当服务端关闭并重新开启开关时重新生效。
 
 ### 3.2 `POST /v1/telemetry/heartbeat`（仅 Opt-in 用户每日至多 1 次）
 

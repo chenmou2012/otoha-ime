@@ -10,8 +10,8 @@
 
 <!-- 请列出已执行的测试或构建命令及结果 -->
 
-- [ ] `cargo test --locked -p otoha-protocol -p otoha-runtime`
-- [ ] `cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime`
+- [ ] `cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl`
+- [ ] `cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings`
 - [ ] `(cd apps/studio && pnpm install --frozen-lockfile && pnpm build)` 与 `cargo test --locked -p otoha-studio`
 - [ ] Linux `cmake -S frontends/fcitx5 ... && ctest --test-dir frontends/fcitx5/build --output-on-failure`（涉及 `frontends/fcitx5/` 或 `frontends/common/` 时）
 - [ ] Windows 脚本 UTF-8 BOM 校验（涉及 `packaging/windows/` 时）

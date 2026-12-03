@@ -20,15 +20,17 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "[1/4] 编译 otoha-runtime 与控制面 otohactl（release）..."
-cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
+env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
 KEYS_JSON="$ROOT/packaging/aur/otoha/otoha-release-keys.json"
-if [[ -z "${OTOHA_UPDATE_BASE_URL:-}" ]]; then
-  export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"
+CTL_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
+CTL_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
+if [[ -z "$CTL_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
+  CTL_PGP_KEYS="$(< "$KEYS_JSON")"
 fi
-if [[ -z "${OTOHA_UPDATE_PGP_KEYS_JSON:-}" && -f "$KEYS_JSON" ]]; then
-  export OTOHA_UPDATE_PGP_KEYS_JSON="$(< "$KEYS_JSON")"
-fi
-cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
+OTOHA_UPDATE_BASE_URL="$CTL_UPDATE_URL" \
+OTOHA_UPDATE_PGP_KEYS_JSON="$CTL_PGP_KEYS" \
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
 echo "[2/4] 组装 Otoha.app 目录结构与图标资源..."
 rm -rf "$APP_BUNDLE"

@@ -267,6 +267,7 @@ export interface DiagnosticCheck {
 
 export interface DiagnosticsReport {
   ok: boolean;
+  runtime_online?: boolean;
   lexicon: LexiconInfo | null;
   checks: DiagnosticCheck[];
 }

@@ -20,6 +20,7 @@ body:
         - 其他 Linux 发行版（X11）
         - Windows 11
         - Windows 10
+        - macOS（Apple Silicon / Intel）
     validations:
       required: true
 
@@ -30,8 +31,10 @@ body:
       options:
         - fcitx5-otoha（Linux 原生插件）
         - Windows 前端（Otoha over Rime + Weasel）
+        - macOS 原生输入法（Otoha.app）
         - otoha-runtime（本地推理与守护进程）
-        - otoha-studio（系统托盘与控制面板）
+        - otoha-ctl / otohactl（统一控制面、服务托管与签名更新）
+        - otoha-studio（按需启动的图形控制面板）
         - 安装包 / AUR / 构建脚本
         - OMP 模型包导入或校验
     validations:
@@ -41,8 +44,8 @@ body:
     id: versions
     attributes:
       label: Otoha 版本与模型包 ID
-      description: 可在 Otoha Studio「诊断」页或执行 `otoha-runtime status` 查看
-      placeholder: 例如：otoha 0.4.0 / otoha-20261202a
+      description: 可在 Otoha Studio「诊断」页或执行 `otohactl status` 查看
+      placeholder: 例如：otoha 0.4.1 / otoha-20261202y
     validations:
       required: true
 
@@ -72,7 +75,7 @@ body:
     id: diagnostics
     attributes:
       label: 诊断信息或错误日志（可选）
-      description: 可粘贴 `otoha-runtime diagnostics` 输出或报错日志（请确认已移除个人敏感路径或隐私内容）
+      description: 可粘贴 `otohactl doctor` 输出或报错日志（请确认已移除个人敏感路径或隐私内容）
       render: text
 
   - type: checkboxes

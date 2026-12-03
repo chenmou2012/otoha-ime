@@ -92,7 +92,7 @@ const quickOs = ref<"windows" | "linux">("windows");
             </div>
             <h3>推理引擎不联网</h3>
             <p>
-              打字守护进程与输入法前端不含网络库，也不上传拼音或汉字；更新检测与公告只在控制面板经你同意后运行。
+              打字守护进程、输入法前端与图形面板均不含直接网络库，也不上传拼音或汉字；更新检测与公告只在独立控制面 <code>otohactl</code> 经你同意后运行。
             </p>
             <a href="/security/privacy-architecture" class="inline-link">
               查看隐私隔离方式

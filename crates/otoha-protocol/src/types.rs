@@ -271,23 +271,31 @@ impl UpdaterConfig {
 /// 在线更新偏好增量补丁（`pinned_model_id` / `custom_endpoint` 区分省略与显式置 `null`）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdaterConfigPatch {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent_decided: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_check_enabled: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_enabled: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_update_model: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_update_scope: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_download_app_update: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub pinned_model_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub custom_endpoint: Option<Option<String>>,
 }
 
@@ -616,37 +624,67 @@ impl RuntimeConfig {
 /// 增量配置补丁（仅更新非 `None` 字段）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuzzy_pinyin: Option<FuzzyPinyinConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_prune_gap: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_segmentation_paths: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_sentence_margin: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_word_candidates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial_completion_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abbr_pinyin_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_cycle_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_cycle_diff_badge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_cycle_hint_margin: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_cycle_hint_delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traditional_chinese: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punct_auto_commit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub punct_auto_commit_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smart_number_punct: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comma_period_paging: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select_char_brackets: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_nav_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_page_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_preedit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_enabled: Option<ToolsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excluded_apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats_excluded_apps: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classic_short_lexicon_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classic_short_lexicon_max_chars: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updater: Option<UpdaterConfigPatch>,
 }
 
@@ -654,6 +692,7 @@ pub struct ConfigPatch {
 /// 单条用户自定义短语配置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPhrase {
+    #[serde(default)]
     pub id: String,
     /// 触发编码（小写 ASCII 字母/数字，最长 32 字符）。
     pub code: String,
@@ -881,6 +920,24 @@ mod tests {
         assert_eq!(cfg.updater.pinned_model_id, None);
         assert!(!cfg.updater.update_check_enabled);
         assert!(!cfg.updater.telemetry_enabled);
+
+        // 回归验证：Rust 侧构造 UpdaterConfigPatch 序列化后再反序列化，未设置的 Option<Option<String>> 不得输出 null 误清旧值
+        cfg.updater.pinned_model_id = Some("otoha-pin-keep".into());
+        cfg.updater.custom_endpoint = Some("https://mirror.keep.example".into());
+        let rust_patch = UpdaterConfigPatch {
+            channel: Some("stable".into()),
+            ..Default::default()
+        };
+        let serialized = serde_json::to_value(&rust_patch).unwrap();
+        assert!(serialized.get("pinned_model_id").is_none(), "{serialized}");
+        assert!(serialized.get("custom_endpoint").is_none(), "{serialized}");
+        let roundtrip: UpdaterConfigPatch = serde_json::from_value(serialized).unwrap();
+        cfg.updater.apply_patch(roundtrip);
+        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-pin-keep"));
+        assert_eq!(
+            cfg.updater.custom_endpoint.as_deref(),
+            Some("https://mirror.keep.example")
+        );
     }
 }
 

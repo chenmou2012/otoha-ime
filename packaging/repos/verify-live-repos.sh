@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 在全新官方发行版容器（Arch / Ubuntu 24.04 / Debian 13 / Fedora 42 / Fedora 43）中，
-# 直接从线上 Cloudflare R2 静态源安装 otoha，并端到端校验签名、动态库链接、推理与全绿体检。
+# 在全新官方发行版容器（Arch / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）中，
+# 直接从线上 Cloudflare R2 静态源安装 otoha，并端到端校验签名、动态库链接、推理与体检。
 #
 # 许可证：GPL-3.0-or-later
 set -euo pipefail
@@ -51,16 +51,25 @@ test -f /usr/share/fcitx5/themes/otoha-dark/theme.conf
 test -f /usr/share/applications/otoha-studio.desktop
 ! test -e /etc/xdg/autostart/otoha-studio.desktop
 
-libotoha="$(find /usr/lib /usr/lib64 -path '*/fcitx5/libotoha.so' 2>/dev/null | head -n1)"
+libotoha=""
+for cand in /usr/lib/fcitx5/libotoha.so /usr/lib64/fcitx5/libotoha.so /usr/lib/x86_64-linux-gnu/fcitx5/libotoha.so; do
+  if [[ -f "$cand" ]]; then
+    libotoha="$cand"
+    break
+  fi
+done
 test -n "$libotoha"
 ldd "$libotoha" | grep -q libFcitx5Core
 ! ldd "$libotoha" | grep -q "not found"
+! ldd /usr/bin/otoha-runtime | grep -q "not found"
 ! ldd /usr/bin/otohactl | grep -q "not found"
 ! ldd /usr/bin/otoha-studio | grep -q "not found"
 grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otohactl
 grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otohactl
+grep -qa "A44733CFF7E1E7F0E8BD18BD8FD936DEB084DF7B" /usr/bin/otohactl
 ! grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
 ! grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otoha-studio
+! grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-runtime
 
 export XDG_RUNTIME_DIR="/tmp/otoha-run"
 export XDG_CONFIG_HOME="/tmp/otoha-cfg"
@@ -81,30 +90,40 @@ for _ in $(seq 1 50); do
 done
 cat /tmp/status.json
 
-# 未授权状态下 update tick 必须静默返回且不触网
+# 未授权状态下 update tick 必须静默返回且不触网；不依赖测试模型即可先验收 snapshot/tick/doctor
 otohactl update tick --json >/tmp/tick.json
 otohactl snapshot --json >/tmp/snapshot.json
+otohactl doctor --json >/tmp/diag.json
+
+python3 - /tmp/diag.json /tmp/tick.json /tmp/snapshot.json <<'PY'
+import json, sys
+diag = json.load(open(sys.argv[1]))
+by_id = {c["id"]: c for c in diag["checks"]}
+assert by_id["ort"]["status"] == "ok", by_id["ort"]
+assert by_id["rime_adapter"]["status"] == "ok", by_id["rime_adapter"]
+assert by_id["updater_keys"]["status"] == "ok", by_id["updater_keys"]
+assert "OpenPGP 公钥 2 把" in by_id["updater_keys"]["detail"], by_id["updater_keys"]
+assert all(c.get("title") for c in diag["checks"]), diag["checks"]
+tick = json.load(open(sys.argv[2]))
+assert tick.get("skipped") is True and tick.get("reason") == "no_consent" and tick.get("skipped_no_consent") is True, tick
+snap = json.load(open(sys.argv[3]))
+assert snap["runtime_online"] is True, snap
+assert snap["updater"]["endpoint_configured"] is True, snap["updater"]
+print("OK:", by_id["ort"]["detail"], "|", by_id["updater_keys"]["detail"])
+PY
 
 if [[ -f /tmp/test-model.omp ]]; then
-  otohactl model import /tmp/test-model.omp --json >/tmp/import.json
+  otohactl model import /tmp/test-model.omp --switch --json >/tmp/import.json
   otoha-runtime compose wshizgr >/tmp/compose.json
   cat /tmp/compose.json
-  otohactl doctor --json >/tmp/diag.json
-  python3 - /tmp/compose.json /tmp/diag.json /tmp/tick.json /tmp/snapshot.json <<'PY'
+  otohactl doctor --json >/tmp/diag-with-model.json
+  python3 - /tmp/compose.json /tmp/diag-with-model.json <<'PY'
 import json, sys
 comp = json.load(open(sys.argv[1]))
 assert comp["error"] is None, comp
 assert comp["candidates"][0]["text"] == "我是中国人", comp
 diag = json.load(open(sys.argv[2]))
 assert diag["ok"] is True, diag
-by_id = {c["id"]: c for c in diag["checks"]}
-assert by_id["ort"]["status"] == "ok", by_id["ort"]
-assert by_id["rime_adapter"]["status"] == "ok", by_id["rime_adapter"]
-tick = json.load(open(sys.argv[3]))
-assert tick.get("skipped") is True and tick.get("reason") == "consent_required", tick
-snap = json.load(open(sys.argv[4]))
-assert snap["runtime_online"] is True, snap
-print("OK:", by_id["ort"]["detail"], "|", by_id["rime_adapter"]["detail"])
 PY
 fi
 
@@ -179,7 +198,7 @@ EOF
     fc42|fc43|fc44|fc45)
       local fver="${target#fc}"
       local mirror_cmd="true"
-      [[ "$use_cn_mirrors" == "1" ]] && mirror_cmd="for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo /usr/share/dnf5/repos.d/fedora.repo /usr/share/dnf5/repos.d/fedora-updates.repo; do [ -f \"\$f\" ] && sed -e 's|^metalink=|#metalink=|g' -e 's|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://mirrors.ustc.edu.cn/fedora|g' -i \"\$f\"; done"
+      [[ "$use_cn_mirrors" == "1" ]] && mirror_cmd="for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo /usr/share/dnf5/repos.d/fedora.repo /usr/share/dnf5/repos.d/fedora-updates.repo; do if [ -f \"\$f\" ]; then sed -e 's|^metalink=|#metalink=|g' -e 's|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://mirrors.ustc.edu.cn/fedora|g' -i \"\$f\"; fi; done"
       docker run --rm "${docker_net_args[@]}" "${omp_mount[@]}" \
         -e "BASE_URL=${base_url}" \
         "fedora:${fver}" bash -euo pipefail -c "
@@ -202,4 +221,4 @@ for t in "${targets[@]}"; do
 done
 
 echo ""
-echo "==> 全部目标发行版线上 R2 软件源验收圆满通过！"
+echo "==> 全部目标发行版线上 R2 软件源验收通过！"

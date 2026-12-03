@@ -19,6 +19,7 @@ const props = defineProps<{
   config: RuntimeConfig | null;
   updaterState: UpdaterStateSnapshot | null;
   updateProgress: UpdateProgressEvent | null;
+  checkingUpdates?: boolean;
   loading: boolean;
   saving: boolean;
   online: boolean;
@@ -147,11 +148,14 @@ function handleImport() {
         <button
           v-if="updaterState?.settings.update_check_enabled"
           type="button"
-          :disabled="updaterState.checking || saving"
+          :disabled="Boolean(checkingUpdates) || updaterState.checking || saving"
           class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
           @click="emit('check-updates')"
         >
-          <RefreshCw class="h-3.5 w-3.5" :class="updaterState.checking ? 'animate-spin' : ''" />
+          <RefreshCw
+            class="h-3.5 w-3.5"
+            :class="Boolean(checkingUpdates) || updaterState.checking ? 'animate-spin' : ''"
+          />
           刷新在线目录
         </button>
         <button

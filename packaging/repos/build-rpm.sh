@@ -32,6 +32,15 @@ if [[ ! -f "$cache_dir/$tarball_name" ]]; then
   curl -fL --retry 3 "$tarball_url" -o "$cache_dir/$tarball_name"
 fi
 
+expected_tar_sha="$(sed -n "/^sha256sums=(/,/)/p" "$repo_root/packaging/aur/otoha/PKGBUILD" | grep -oE "'([0-9a-f]{64}|SKIP)'" | head -n1 | tr -d "'")"
+if [[ "$expected_tar_sha" =~ ^[0-9a-f]{64}$ ]]; then
+  actual_tar_sha="$(sha256sum "$cache_dir/$tarball_name" | awk '{print $1}')"
+  if [[ "$actual_tar_sha" != "$expected_tar_sha" ]]; then
+    echo "错误：${tarball_name} SHA-256 校验不匹配（预期 ${expected_tar_sha}，实际 ${actual_tar_sha}）" >&2
+    exit 1
+  fi
+fi
+
 if [[ ! -f "$ort_dir/libonnxruntime.so" ]]; then
   if [[ ! -f "$ort_nupkg" ]]; then
     echo "==> 下载微软官方 ONNX Runtime ${ort_ver} NuGet 包..."
@@ -89,7 +98,7 @@ build_fedora() {
     local mirror_cmd="true"
     local rustup_env=""
     if [[ "$use_cn_mirrors" == "1" ]]; then
-      mirror_cmd="for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo /usr/share/dnf5/repos.d/fedora.repo /usr/share/dnf5/repos.d/fedora-updates.repo; do [ -f \"\$f\" ] && sed -e 's|^metalink=|#metalink=|g' -e 's|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://mirrors.ustc.edu.cn/fedora|g' -i \"\$f\"; done"
+      mirror_cmd="for f in /etc/yum.repos.d/fedora.repo /etc/yum.repos.d/fedora-updates.repo /usr/share/dnf5/repos.d/fedora.repo /usr/share/dnf5/repos.d/fedora-updates.repo; do if [ -f \"\$f\" ]; then sed -e 's|^metalink=|#metalink=|g' -e 's|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://mirrors.ustc.edu.cn/fedora|g' -i \"\$f\"; fi; done"
       rustup_env="RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup"
     fi
     cat > "$df_dir/Dockerfile" <<EOF
@@ -204,6 +213,7 @@ cp -f %{SOURCE3} LICENSE-ONNXRUNTIME-MIT
 %build
 export PATH="/root/.cargo/bin:/opt/node/bin:${PATH}"
 export CARGO_TARGET_DIR=target
+unset OTOHA_UPDATE_BASE_URL OTOHA_UPDATE_PUBKEYS_JSON OTOHA_UPDATE_PGP_KEYS_JSON
 
 # 1. 构建 otoha-runtime
 cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
@@ -221,7 +231,7 @@ OTOHA_UPDATE_PGP_KEYS_JSON="$(< %{SOURCE1})" \
 )
 cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
-# 3. 构建 fcitx5-otoha 原生插件并运行测试
+# 4. 构建 fcitx5-otoha 原生插件并运行测试
 cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=%{_prefix} \
@@ -259,7 +269,13 @@ for theme in otoha-light otoha-dark; do
 done
 
 %post -n fcitx5-otoha
-cat <<'MSG'
+if [ "$1" -ge 2 ]; then
+  cat <<'MSG'
+==> Otoha 音羽输入法已升级，建议执行以下命令重载后台服务与 Fcitx5 插件：
+  otohactl service restart
+MSG
+else
+  cat <<'MSG'
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
   1. 启用后台推理服务：
        otohactl service install
@@ -268,6 +284,7 @@ cat <<'MSG'
        （也可运行 otohactl model import /path/to/otoha-*.omp --switch 或打开 Otoha Studio 导入）
   3. 重载 Fcitx5 并在 fcitx5-configtool 中添加「Otoha（音羽）」输入法（主题可选 otoha-light / otoha-dark）。
 MSG
+fi
 
 %files
 %license NOTICE
@@ -324,7 +341,7 @@ SPEC
       tar -xf /work/in/node.tar.xz -C /opt/node --strip-components=1
       export PATH="/root/.cargo/bin:/opt/node/bin:${PATH}"
       corepack enable
-      corepack prepare pnpm@10 --activate
+      corepack prepare pnpm@12 --activate
 
       cp /work/in/otoha-ime-*.tar.gz /root/rpmbuild/SOURCES/
       cp /work/in/otoha-release-keys.json /root/rpmbuild/SOURCES/

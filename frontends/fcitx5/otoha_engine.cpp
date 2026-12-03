@@ -97,7 +97,8 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
           }
           ::_exit(0);
         } else if (pid > 0) {
-          ::waitpid(pid, nullptr, 0);
+          while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+          }
         }
       }));
 

@@ -120,6 +120,7 @@ export function useUpdaterStore(deps: UpdaterStoreDeps) {
     } catch (e) {
       notify(`检查更新失败：${String(e)}`);
     } finally {
+      updateProgress.value = null;
       checkingUpdates.value = false;
     }
   }
@@ -161,6 +162,7 @@ export function useUpdaterStore(deps: UpdaterStoreDeps) {
     } catch (e) {
       notify(`获取官方模型失败：${String(e)}`);
     } finally {
+      updateProgress.value = null;
       checkingUpdates.value = false;
       saving.value = false;
     }

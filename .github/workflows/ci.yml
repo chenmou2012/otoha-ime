@@ -23,7 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Audit otoha-runtime zero network dependencies
         run: |
-          if cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+          tree_out="$(cargo tree --locked -p otoha-runtime)"
+          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|tokio|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
             echo "错误：otoha-runtime 禁止引入任何 HTTP/网络/控制面依赖！"
             exit 1
           fi
@@ -61,7 +62,8 @@ jobs:
           pnpm build
       - name: Audit otoha-studio zero direct network dependencies
         run: |
-          if cargo tree -p otoha-studio | grep -iE '\b(reqwest|hyper|rustls|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+          tree_out="$(cargo tree --locked -p otoha-studio)"
+          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
             echo "错误：otoha-studio 禁止直接引入网络/验签依赖（请经 otohactl 子进程执行）！"
             exit 1
           fi

@@ -129,12 +129,17 @@ where
                             .unwrap_or("导入模型失败")
                             .to_owned());
                     }
-                    let sw = ipc::switch_model(endpoint, &model_id).map_err(|e| e.to_string())?;
-                    if !sw["ok"].as_bool().unwrap_or(false) {
-                        return Err(sw["error"]
-                            .as_str()
-                            .unwrap_or("热切换模型失败")
-                            .to_owned());
+                    let already_active = imp["auto_activated"].as_bool().unwrap_or(false)
+                        && imp["model_id"].as_str() == Some(model_id.as_str());
+                    if !already_active {
+                        let sw =
+                            ipc::switch_model(endpoint, &model_id).map_err(|e| e.to_string())?;
+                        if !sw["ok"].as_bool().unwrap_or(false) {
+                            return Err(sw["error"]
+                                .as_str()
+                                .unwrap_or("热切换模型失败")
+                                .to_owned());
+                        }
                     }
                     Ok(())
                 })();
@@ -221,6 +226,9 @@ where
             }
         }
     }
+
+    // 在构造最终快照前显式释放任务锁，避免 snapshot() 误将本进程尚持有的锁识别为跨进程忙碌态
+    drop(_task_guard);
 
     Ok(UpdateCycleReport {
         snapshot: updater.snapshot(),
@@ -321,7 +329,7 @@ where
     });
 
     let omp_str = omp_path.to_string_lossy().to_string();
-    let import_res: CtlResult<()> = (|| {
+    let import_res: CtlResult<bool> = (|| {
         let imp = ipc::import_model(endpoint, &omp_str)
             .map_err(|e| CtlError::runtime_offline(e.to_string()))?;
         if !imp["ok"].as_bool().unwrap_or(false) {
@@ -329,7 +337,9 @@ where
                 imp["error"].as_str().unwrap_or("导入模型失败"),
             ));
         }
-        if auto_switch {
+        let auto_activated = imp["auto_activated"].as_bool().unwrap_or(false)
+            && imp["model_id"].as_str() == Some(model_id.as_str());
+        if auto_switch && !auto_activated {
             let sw = ipc::switch_model(endpoint, &model_id)
                 .map_err(|e| CtlError::runtime_offline(e.to_string()))?;
             if !sw["ok"].as_bool().unwrap_or(false) {
@@ -338,16 +348,17 @@ where
                 ));
             }
         }
-        Ok(())
+        Ok(auto_activated)
     })();
 
     let _ = fs::remove_file(&omp_path);
     drop(busy_guard);
-    import_res?;
+    let auto_activated = import_res?;
 
-    if auto_switch {
+    if auto_switch || auto_activated {
         updater.note_manual_model_switch(&model_id);
     }
+    updater.clear_last_error();
     on_progress(UpdateProgressEvent {
         kind: "model".to_owned(),
         target_id: model_id.clone(),
@@ -362,6 +373,8 @@ where
             format!("模型 {} 已安装至本地仓库", entry.display_name)
         },
     });
+    // 显式释放任务锁后再生成最终快照，防止返回虚假的忙碌态
+    drop(_task_guard);
     Ok(updater.snapshot())
 }
 
@@ -414,6 +427,8 @@ where
         percent: 100.0,
         message: format!("v{} 安装包已下载并完成校验", staged.version),
     });
+    // 显式释放任务锁后再生成最终快照，防止返回虚假的忙碌态
+    drop(_task_guard);
     Ok((staged, updater.snapshot()))
 }
 
@@ -486,16 +501,17 @@ pub fn run_doctor(endpoint: &str, updater: &UpdaterService) -> Value {
             0,
             json!({
                 "id": "runtime_ipc",
-                "label": "本地推理引擎连接",
+                "title": "本地推理引擎连接",
                 "status": "error",
-                "detail": format!("otoha-runtime 未响应（{endpoint}），请运行 otohactl service start"),
+                "detail": format!("otoha-runtime 未响应（{endpoint}）"),
+                "hint": "可点击顶部「立即启动」或运行 otohactl service start 拉起守护进程。",
             }),
         );
     }
 
     checks.push(json!({
         "id": "service_manager",
-        "label": "系统服务托管状态",
+        "title": "系统服务托管状态",
         "status": if service_status.runtime_service_enabled { "ok" } else { "warn" },
         "detail": format!(
             "托管器 {} · runtime 服务{}（{}）· 定时更新{}（{}）",
@@ -505,11 +521,16 @@ pub fn run_doctor(endpoint: &str, updater: &UpdaterService) -> Value {
             if service_status.update_timer_installed { "已安装" } else { "未安装" },
             if service_status.update_timer_enabled { "已启用" } else { "未启用" },
         ),
+        "hint": if service_status.runtime_service_enabled {
+            ""
+        } else {
+            "可运行 otohactl service install 注册系统级守护进程与定时更新任务。"
+        },
     }));
 
     checks.push(json!({
         "id": "updater_keys",
-        "label": "更新目录数字签名公钥环",
+        "title": "更新目录数字签名公钥环",
         "status": if ed25519_count + pgp_count > 0 { "ok" } else { "warn" },
         "detail": format!(
             "内置 OpenPGP 公钥 {pgp_count} 把、Ed25519 公钥 {ed25519_count} 把 · 更新源：{}",
@@ -519,9 +540,19 @@ pub fn run_doctor(endpoint: &str, updater: &UpdaterService) -> Value {
                 &updater_snap.effective_endpoint
             }
         ),
+        "hint": if ed25519_count + pgp_count > 0 {
+            ""
+        } else {
+            "当前为开发构建（未注入官方发版公钥），仅影响在线签名目录校验。"
+        },
     }));
 
     let has_error = checks.iter().any(|c| c["status"] == "error");
+    let lexicon = runtime_diag
+        .as_ref()
+        .and_then(|d| d.get("lexicon"))
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({
         "ok": !has_error,
         "runtime_online": runtime_diag.is_some(),
@@ -530,6 +561,7 @@ pub fn run_doctor(endpoint: &str, updater: &UpdaterService) -> Value {
         "state_path": updater.state_path(),
         "service": service_status,
         "checks": checks,
+        "lexicon": lexicon,
         "runtime_diagnostics": runtime_diag,
     })
 }

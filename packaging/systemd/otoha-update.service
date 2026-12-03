@@ -1,6 +1,5 @@
 [Unit]
 Description=Otoha periodic signed catalog and model update check
-After=network-online.target
 
 [Service]
 Type=oneshot

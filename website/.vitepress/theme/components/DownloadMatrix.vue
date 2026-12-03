@@ -184,7 +184,7 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
       </div>
 
       <p class="dl-footnote">
-        装好后运行 <code>systemctl --user enable --now otoha-worker.service</code>，并在 Otoha Studio 内下载模型。完整步骤见 <a href="/guide/install-linux">Linux 安装指南</a>。
+        装好后运行 <code>otohactl service install</code>（或 <code>systemctl --user enable --now otoha-worker.service</code>），并在 Otoha Studio 内下载模型。完整步骤见 <a href="/guide/install-linux">Linux 安装指南</a>。
       </p>
     </div>
 

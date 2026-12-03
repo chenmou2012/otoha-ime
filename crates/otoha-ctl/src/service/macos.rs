@@ -11,7 +11,8 @@ use anyhow::{Context, Result, bail};
 #[cfg(target_os = "macos")]
 use std::{
     fs,
-    path::PathBuf,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -159,33 +160,53 @@ fn is_agent_loaded(label: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn using_custom_override() -> bool {
-    std::env::var("OTOHA_WORKER_SOCKET").is_ok_and(|v| !v.is_empty())
+fn using_custom_override(ep: &str) -> bool {
+    ep != ipc::default_endpoint()
+        || std::env::var("OTOHA_WORKER_SOCKET").is_ok_and(|v| !v.is_empty())
         || std::env::var("OTOHA_RUNTIME_BIN").is_ok_and(|v| !v.is_empty())
 }
 
 #[cfg(target_os = "macos")]
+fn run_launchctl(args: &[&str]) -> Result<std::process::Output> {
+    Command::new("launchctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("调用 launchctl {} 失败", args.join(" ")))
+}
+
+/// 执行 `launchctl bootstrap` 并在刚 `bootout` 后的短暂竞态下重试。
+#[cfg(target_os = "macos")]
+fn bootstrap_agent(domain: &str, plist_path: &str) -> Result<()> {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        let out = run_launchctl(&["bootstrap", domain, plist_path])?;
+        if out.status.success() {
+            return Ok(());
+        }
+        last_err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        if last_err.is_empty() {
+            last_err = format!("退出码 {}", out.status);
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    bail!("launchctl bootstrap {domain} {plist_path} 失败：{last_err}")
+}
+
+#[cfg(target_os = "macos")]
 pub fn spawn_worker(ep: &str) -> Result<()> {
-    if !using_custom_override()
+    if !using_custom_override(ep)
         && let Ok(plist) = runtime_plist_path()
         && plist.is_file()
     {
         let domain = gui_domain();
         let target = format!("{domain}/{RUNTIME_AGENT_LABEL}");
         if !is_agent_loaded(RUNTIME_AGENT_LABEL) {
-            let _ = Command::new("launchctl")
-                .args(["bootstrap", &domain, &plist.to_string_lossy()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = bootstrap_agent(&domain, &plist.to_string_lossy());
         }
-        let _ = Command::new("launchctl")
-            .args(["kickstart", "-k", &target])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_launchctl(&["kickstart", "-k", &target]);
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             if ipc::get_status(ep).is_ok() {
@@ -201,6 +222,7 @@ pub fn spawn_worker(ep: &str) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .with_context(|| format!("无法拉起 {}", bin.display()))?;
 
@@ -219,27 +241,24 @@ pub fn spawn_worker(ep: &str) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 pub fn stop_via_launchd(ep: &str) -> Result<Option<String>> {
-    if using_custom_override() || !is_agent_loaded(RUNTIME_AGENT_LABEL) {
+    if using_custom_override(ep) || !is_agent_loaded(RUNTIME_AGENT_LABEL) {
         return Ok(None);
     }
     let domain = gui_domain();
     let target = format!("{domain}/{RUNTIME_AGENT_LABEL}");
-    let _ = Command::new("launchctl")
-        .args(["bootout", &target])
-        .stdin(Stdio::null())
-        .status();
+    let _ = run_launchctl(&["bootout", &target]);
     for _ in 0..25 {
         if ipc::get_status(ep).is_err() {
-            break;
+            return Ok(Some(format!("已通过 launchd 停止 {RUNTIME_AGENT_LABEL}")));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
-    Ok(Some(format!("已通过 launchd 停止 {RUNTIME_AGENT_LABEL}")))
+    Ok(None)
 }
 
 #[cfg(target_os = "macos")]
 pub fn restart_via_launchd(ep: &str) -> Result<Option<String>> {
-    if using_custom_override() {
+    if using_custom_override(ep) {
         return Ok(None);
     }
     let Ok(plist) = runtime_plist_path() else {
@@ -251,16 +270,10 @@ pub fn restart_via_launchd(ep: &str) -> Result<Option<String>> {
     let domain = gui_domain();
     let target = format!("{domain}/{RUNTIME_AGENT_LABEL}");
     if !is_agent_loaded(RUNTIME_AGENT_LABEL) {
-        let _ = Command::new("launchctl")
-            .args(["bootstrap", &domain, &plist.to_string_lossy()])
-            .stdin(Stdio::null())
-            .status();
+        let _ = bootstrap_agent(&domain, &plist.to_string_lossy());
     }
-    let status = Command::new("launchctl")
-        .args(["kickstart", "-k", &target])
-        .stdin(Stdio::null())
-        .status()?;
-    if !status.success() {
+    let out = run_launchctl(&["kickstart", "-k", &target])?;
+    if !out.status.success() {
         return Ok(None);
     }
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -294,28 +307,32 @@ pub fn query_status(runtime_online: bool) -> ServiceStatus {
 }
 
 #[cfg(target_os = "macos")]
+fn is_executable_file(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_absolute_exec(path: &Path, label: &str) -> Result<String> {
+    if !path.is_absolute() || !is_executable_file(path) {
+        bail!("未找到可执行的 {label} 绝对路径（当前候选：{}）", path.display());
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "macos")]
 pub fn install_services(enable_timer: bool) -> Result<String> {
     let dir = launch_agents_dir()?;
     fs::create_dir_all(&dir)?;
 
     let runtime_bin = locate_runtime_bin()?;
+    let runtime_abs = ensure_absolute_exec(&runtime_bin, "otoha-runtime")?;
     let runtime_plist = runtime_plist_path()?;
-    fs::write(
-        &runtime_plist,
-        render_runtime_plist(&runtime_bin.to_string_lossy()),
-    )?;
+    fs::write(&runtime_plist, render_runtime_plist(&runtime_abs))?;
 
     let domain = gui_domain();
-    let _ = Command::new("launchctl")
-        .args(["bootout", &format!("{domain}/{RUNTIME_AGENT_LABEL}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = Command::new("launchctl")
-        .args(["bootstrap", &domain, &runtime_plist.to_string_lossy()])
-        .stdin(Stdio::null())
-        .status();
+    let _ = run_launchctl(&["bootout", &format!("{domain}/{RUNTIME_AGENT_LABEL}")]);
+    bootstrap_agent(&domain, &runtime_plist.to_string_lossy())?;
 
     sync_update_timer(enable_timer)?;
     Ok("已注册 macOS launchd 后台推理服务与定时更新配置".to_owned())
@@ -328,12 +345,7 @@ pub fn uninstall_services() -> Result<String> {
         (UPDATER_AGENT_LABEL, updater_plist_path()),
         (RUNTIME_AGENT_LABEL, runtime_plist_path()),
     ] {
-        let _ = Command::new("launchctl")
-            .args(["bootout", &format!("{domain}/{label}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_launchctl(&["bootout", &format!("{domain}/{label}")]);
         if let Ok(p) = path_res
             && p.is_file()
         {
@@ -350,26 +362,14 @@ pub fn sync_update_timer(enabled: bool) -> Result<String> {
     if enabled {
         let dir = launch_agents_dir()?;
         fs::create_dir_all(&dir)?;
-        let ctl_bin = current_ctl_bin_string();
-        fs::write(&plist, render_updater_plist(&ctl_bin))?;
-        let _ = Command::new("launchctl")
-            .args(["bootout", &format!("{domain}/{UPDATER_AGENT_LABEL}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("launchctl")
-            .args(["bootstrap", &domain, &plist.to_string_lossy()])
-            .stdin(Stdio::null())
-            .status();
+        let ctl_path = PathBuf::from(current_ctl_bin_string());
+        let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
+        fs::write(&plist, render_updater_plist(&ctl_abs))?;
+        let _ = run_launchctl(&["bootout", &format!("{domain}/{UPDATER_AGENT_LABEL}")]);
+        bootstrap_agent(&domain, &plist.to_string_lossy())?;
         Ok(format!("已启用 launchd 定时更新 {UPDATER_AGENT_LABEL}"))
     } else {
-        let _ = Command::new("launchctl")
-            .args(["bootout", &format!("{domain}/{UPDATER_AGENT_LABEL}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_launchctl(&["bootout", &format!("{domain}/{UPDATER_AGENT_LABEL}")]);
         if plist.is_file() {
             let _ = fs::remove_file(&plist);
         }

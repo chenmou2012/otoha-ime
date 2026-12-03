@@ -137,7 +137,8 @@ function handleSaveCustom(def: DoublePinyinDef) {
           <div v-if="sc.id === 'custom'" class="mt-2">
             <button
               type="button"
-              class="text-xs font-medium text-primary hover:underline"
+              :disabled="!online || saving"
+              class="text-xs font-medium text-primary hover:underline disabled:opacity-45"
               @click.stop="openCustomModal"
             >
               编辑键位映射

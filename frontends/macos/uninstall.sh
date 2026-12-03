@@ -3,11 +3,21 @@
 # 许可证：GPL-3.0-or-later
 set -euo pipefail
 
+APP_CTL="$HOME/Library/Input Methods/Otoha.app/Contents/MacOS/otohactl"
 if command -v otohactl >/dev/null 2>&1; then
   otohactl service uninstall >/dev/null 2>&1 || true
 elif [[ -x "$HOME/.local/bin/otohactl" ]]; then
   "$HOME/.local/bin/otohactl" service uninstall >/dev/null 2>&1 || true
+elif [[ -x "$APP_CTL" ]]; then
+  "$APP_CTL" service uninstall >/dev/null 2>&1 || true
 fi
+
+# 回退清理：即使 otohactl 已被提前移除，也确保卸载并删除 LaunchAgent plist
+GUI_DOMAIN="gui/$(id -u)"
+for label in space.xyber-nova.otoha.updater space.xyber-nova.otoha.runtime; do
+  launchctl bootout "${GUI_DOMAIN}/${label}" >/dev/null 2>&1 || true
+  rm -f "$HOME/Library/LaunchAgents/${label}.plist"
+done
 
 pkill -x Otoha 2>/dev/null || true
 pkill -x otoha-runtime 2>/dev/null || true

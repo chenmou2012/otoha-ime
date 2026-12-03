@@ -10,7 +10,7 @@ use crate::ipc;
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -52,14 +52,31 @@ fn user_systemd_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config/systemd/user"))
 }
 
+fn system_unit_exists(unit: &str) -> bool {
+    Path::new("/usr/lib/systemd/user").join(unit).is_file()
+        || Path::new("/etc/systemd/user").join(unit).is_file()
+}
+
 fn unit_exists_anywhere(unit: &str) -> bool {
     if let Some(dir) = user_systemd_dir()
         && dir.join(unit).is_file()
     {
         return true;
     }
-    Path::new("/usr/lib/systemd/user").join(unit).is_file()
-        || Path::new("/etc/systemd/user").join(unit).is_file()
+    system_unit_exists(unit)
+}
+
+/// 按 systemd `ExecStart` 规则转义可执行路径（双引号包裹含空白字符的路径并转义 `%` 与 `\`）。
+fn escape_systemd_exec_path(path: &str) -> String {
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    if escaped.chars().any(char::is_whitespace) {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
 }
 
 fn is_unit_enabled(unit: &str) -> bool {
@@ -132,13 +149,16 @@ pub fn locate_runtime_bin() -> Result<PathBuf> {
     Ok(PathBuf::from("otoha-runtime"))
 }
 
-fn using_custom_runtime_override() -> bool {
-    std::env::var("OTOHA_WORKER_SOCKET").is_ok_and(|v| !v.is_empty())
+fn using_custom_runtime_override(ep: &str) -> bool {
+    ep != ipc::default_endpoint()
+        || std::env::var("OTOHA_WORKER_SOCKET").is_ok_and(|v| !v.is_empty())
         || std::env::var("OTOHA_RUNTIME_BIN").is_ok_and(|v| !v.is_empty())
 }
 
 pub fn spawn_worker(ep: &str) -> Result<()> {
-    if !using_custom_runtime_override() && has_systemd_user_bus() && unit_exists_anywhere(WORKER_UNIT)
+    if !using_custom_runtime_override(ep)
+        && has_systemd_user_bus()
+        && unit_exists_anywhere(WORKER_UNIT)
     {
         run_systemctl(&["start", WORKER_UNIT])?;
         let deadline = Instant::now() + Duration::from_millis(3500);
@@ -152,11 +172,13 @@ pub fn spawn_worker(ep: &str) -> Result<()> {
     }
 
     let bin = locate_runtime_bin()?;
+    // 脱离调用方进程组，避免关闭交互终端或 Ctrl+C 向后台守护进程传播 SIGHUP/SIGINT。
     let mut child = Command::new(&bin)
         .args(["serve", "--auto", ep])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .with_context(|| format!("无法拉起 {}", bin.display()))?;
 
@@ -174,7 +196,7 @@ pub fn spawn_worker(ep: &str) -> Result<()> {
 }
 
 pub fn stop_via_systemd(ep: &str) -> Result<Option<String>> {
-    if using_custom_runtime_override()
+    if using_custom_runtime_override(ep)
         || !has_systemd_user_bus()
         || !unit_exists_anywhere(WORKER_UNIT)
     {
@@ -183,15 +205,16 @@ pub fn stop_via_systemd(ep: &str) -> Result<Option<String>> {
     run_systemctl(&["stop", WORKER_UNIT])?;
     for _ in 0..25 {
         if ipc::get_status(ep).is_err() {
-            break;
+            return Ok(Some(format!("已通过 systemd 停止 {WORKER_UNIT}")));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
-    Ok(Some(format!("已通过 systemd 停止 {WORKER_UNIT}")))
+    // 若守护进程是以非 systemd 方式直接拉起的，返回 None 以便上层回退到 IPC shutdown。
+    Ok(None)
 }
 
 pub fn restart_via_systemd(ep: &str) -> Result<Option<String>> {
-    if using_custom_runtime_override()
+    if using_custom_runtime_override(ep)
         || !has_systemd_user_bus()
         || !unit_exists_anywhere(WORKER_UNIT)
     {
@@ -230,8 +253,20 @@ pub fn query_status(runtime_online: bool) -> ServiceStatus {
     }
 }
 
-fn ensure_user_unit_if_missing(unit: &str, rendered: &str) -> Result<()> {
-    if unit_exists_anywhere(unit) {
+/// 同步单个用户级 systemd 单元：
+/// - 若已通过系统包安装（`/usr/lib/systemd/user/<unit>` 存在且二进制位于发行版路径），清理可能残留的旧 `~/.config/systemd/user/<unit>` 覆盖文件与旧启用软链；
+/// - 否则写入或刷新 `~/.config/systemd/user/<unit>`。
+fn sync_user_unit(unit: &str, rendered: &str, use_system_unit: bool) -> Result<()> {
+    if use_system_unit && system_unit_exists(unit) {
+        if let Some(dir) = user_systemd_dir() {
+            let stale = dir.join(unit);
+            if stale.is_file() {
+                if has_systemd_user_bus() {
+                    let _ = run_systemctl(&["disable", unit]);
+                }
+                let _ = fs::remove_file(stale);
+            }
+        }
         return Ok(());
     }
     let dir = user_systemd_dir().context("无法确定 ~/.config/systemd/user 目录")?;
@@ -240,29 +275,53 @@ fn ensure_user_unit_if_missing(unit: &str, rendered: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_packaged_worker_bin(abs: &str) -> bool {
+    matches!(
+        abs,
+        "/usr/bin/otoha-runtime"
+            | "/usr/lib/otoha/otoha-runtime"
+            | "/usr/lib64/otoha/otoha-runtime"
+    )
+}
+
+fn is_packaged_ctl_bin(abs: &str) -> bool {
+    abs == "/usr/bin/otohactl"
+}
+
+fn ensure_absolute_exec(path: &Path, label: &str) -> Result<String> {
+    if !path.is_absolute() || !is_executable_file(path) {
+        bail!("未找到可执行的 {label} 绝对路径（当前候选：{}）", path.display());
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 pub fn install_services(enable_timer: bool) -> Result<String> {
     let runtime_bin = locate_runtime_bin()?;
-    let ctl_bin = current_ctl_bin_string();
+    let runtime_abs = ensure_absolute_exec(&runtime_bin, "otoha-runtime")?;
+    let ctl_path = PathBuf::from(current_ctl_bin_string());
+    let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
 
+    let use_sys_worker = is_packaged_worker_bin(&runtime_abs);
+    let use_sys_ctl = is_packaged_ctl_bin(&ctl_abs);
     let worker_content = WORKER_SERVICE_TEMPLATE.replace(
         "/usr/bin/otoha-runtime",
-        &runtime_bin.to_string_lossy(),
+        &escape_systemd_exec_path(&runtime_abs),
     );
     let update_svc_content =
-        UPDATE_SERVICE_TEMPLATE.replace("/usr/bin/otohactl", &ctl_bin);
+        UPDATE_SERVICE_TEMPLATE.replace("/usr/bin/otohactl", &escape_systemd_exec_path(&ctl_abs));
 
-    ensure_user_unit_if_missing(WORKER_UNIT, &worker_content)?;
-    ensure_user_unit_if_missing(UPDATE_SERVICE_UNIT, &update_svc_content)?;
-    ensure_user_unit_if_missing(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE)?;
+    sync_user_unit(WORKER_UNIT, &worker_content, use_sys_worker)?;
+    sync_user_unit(UPDATE_SERVICE_UNIT, &update_svc_content, use_sys_ctl)?;
+    sync_user_unit(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE, use_sys_ctl)?;
 
     if !has_systemd_user_bus() {
         return Ok("已写入用户级 systemd 单元文件（当前会话未检测到 systemd --user，跳过立即启用）".to_owned());
     }
 
     run_systemctl(&["daemon-reload"])?;
-    run_systemctl(&["enable", "--now", WORKER_UNIT])?;
+    run_systemctl(&["enable", "--force", "--now", WORKER_UNIT])?;
     if enable_timer {
-        run_systemctl(&["enable", "--now", UPDATE_TIMER_UNIT])?;
+        run_systemctl(&["enable", "--force", "--now", UPDATE_TIMER_UNIT])?;
     } else {
         let _ = run_systemctl(&["disable", "--now", UPDATE_TIMER_UNIT]);
     }
@@ -297,13 +356,15 @@ pub fn sync_update_timer(enabled: bool) -> Result<String> {
         return Ok("当前会话未检测到 systemd --user，已跳过定时器同步".to_owned());
     }
     if enabled {
-        let ctl_bin = current_ctl_bin_string();
-        let update_svc_content =
-            UPDATE_SERVICE_TEMPLATE.replace("/usr/bin/otohactl", &ctl_bin);
-        ensure_user_unit_if_missing(UPDATE_SERVICE_UNIT, &update_svc_content)?;
-        ensure_user_unit_if_missing(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE)?;
+        let ctl_path = PathBuf::from(current_ctl_bin_string());
+        let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
+        let use_sys_ctl = is_packaged_ctl_bin(&ctl_abs);
+        let update_svc_content = UPDATE_SERVICE_TEMPLATE
+            .replace("/usr/bin/otohactl", &escape_systemd_exec_path(&ctl_abs));
+        sync_user_unit(UPDATE_SERVICE_UNIT, &update_svc_content, use_sys_ctl)?;
+        sync_user_unit(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE, use_sys_ctl)?;
         run_systemctl(&["daemon-reload"])?;
-        run_systemctl(&["enable", "--now", UPDATE_TIMER_UNIT])?;
+        run_systemctl(&["enable", "--force", "--now", UPDATE_TIMER_UNIT])?;
         Ok(format!("已启用 {UPDATE_TIMER_UNIT}"))
     } else {
         if unit_exists_anywhere(UPDATE_TIMER_UNIT) {

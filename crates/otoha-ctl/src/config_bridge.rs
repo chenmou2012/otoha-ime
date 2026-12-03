@@ -8,8 +8,8 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::{ipc, lock, weasel};
-use anyhow::{Context, Result};
+use crate::{error::CtlError, ipc, lock, weasel};
+use anyhow::{Context, Result, bail};
 use otoha_protocol::{ConfigPatch, RuntimeConfig, UpdaterConfig, UpdaterConfigPatch};
 use serde_json::Value;
 use std::{
@@ -87,30 +87,47 @@ pub fn patch_runtime_config(
     config_path: &Path,
     patch_val: Value,
 ) -> Result<(bool, Value)> {
-    let parsed_patch: ConfigPatch =
-        serde_json::from_value(patch_val.clone()).context("解析配置补丁 JSON 失败")?;
+    let parsed_patch: ConfigPatch = serde_json::from_value(patch_val.clone()).map_err(|e| {
+        anyhow::Error::new(CtlError::invalid_argument(format!(
+            "解析配置补丁 JSON 失败：{e}"
+        )))
+    })?;
     let should_sync_weasel =
         parsed_patch.inline_preedit.is_some() || parsed_patch.candidate_nav_mode.is_some();
 
-    if let Ok(resp) = ipc::update_config(endpoint, patch_val.clone())
-        && resp["ok"].as_bool().unwrap_or(false)
-    {
+    if let Ok(resp) = ipc::update_config(endpoint, patch_val.clone()) {
+        if !resp["ok"].as_bool().unwrap_or(false) {
+            let msg = resp["error"]
+                .as_str()
+                .unwrap_or("运行时拒绝应用配置补丁");
+            bail!("{msg}");
+        }
         if should_sync_weasel && let Some(cfg) = resp.get("config") {
             let inline_preedit = cfg["inline_preedit"].as_bool().unwrap_or(false);
-            let horizontal = cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal") != "vertical";
+            let horizontal =
+                cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal") != "vertical";
             weasel::sync_windows_weasel_style(inline_preedit, horizontal);
         }
         return Ok((true, resp));
     }
 
-    // 离线回退：持共用 config.lock 后二次确认仍离线，再原子更新磁盘 config.json。
-    let _guard = lock::lock_config(config_path)?;
-    if let Ok(resp) = ipc::update_config(endpoint, patch_val)
-        && resp["ok"].as_bool().unwrap_or(false)
-    {
+    // 离线回退：持共用 config.lock 后使用不竞争 config.lock 的只读 status 二次确认在线态，
+    // 防止在持锁期间回调 update_config 与 otoha-runtime 产生跨进程死锁。
+    let guard = lock::lock_config(config_path)?;
+    if ipc::get_status(endpoint).is_ok() {
+        drop(guard);
+        let resp = ipc::update_config(endpoint, patch_val)
+            .context("检测到 otoha-runtime 已上线，但通过 IPC 更新配置失败")?;
+        if !resp["ok"].as_bool().unwrap_or(false) {
+            let msg = resp["error"]
+                .as_str()
+                .unwrap_or("运行时拒绝应用配置补丁");
+            bail!("{msg}");
+        }
         if should_sync_weasel && let Some(cfg) = resp.get("config") {
             let inline_preedit = cfg["inline_preedit"].as_bool().unwrap_or(false);
-            let horizontal = cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal") != "vertical";
+            let horizontal =
+                cfg["candidate_nav_mode"].as_str().unwrap_or("horizontal") != "vertical";
             weasel::sync_windows_weasel_style(inline_preedit, horizontal);
         }
         return Ok((true, resp));
@@ -119,6 +136,7 @@ pub fn patch_runtime_config(
     let mut cfg = load_config_from_disk_readonly(config_path);
     cfg.apply_patch(parsed_patch);
     write_atomic_json_private(config_path, &cfg)?;
+    drop(guard);
     if should_sync_weasel {
         weasel::sync_windows_weasel_style(cfg.inline_preedit, cfg.candidate_nav_mode != "vertical");
     }

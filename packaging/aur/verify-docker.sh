@@ -35,14 +35,17 @@ if [[ "${OTOHA_AUR_USE_LOCAL_TREE:-0}" == "1" ]]; then
     --exclude='apps/studio/node_modules' \
     --exclude='apps/studio/dist' \
     --exclude='apps/studio/src-tauri/target' \
+    --exclude='services/update-server/node_modules' \
+    --exclude='services/update-server/.wrangler' \
+    --exclude='services/update-server/wrangler.toml' \
     --exclude='website/node_modules' \
     --exclude='website/.vitepress/dist' \
     --exclude='packaging/dist' \
     --exclude='packaging/windows/work' \
     -cf - . | tar -C "$src_stage" -xf -
   tar -C "$work_dir" -czf "$work_dir/aur-otoha/otoha-ime-${pkgver}.tar.gz" "otoha-ime-${pkgver}"
-  # 本地源码树模式跳过源码包哈希校验
-  sed -i "s/'[0-9a-f]\{64\}'/'SKIP'/" "$work_dir/aur-otoha/PKGBUILD"
+  # 本地源码树模式仅跳过首个源码归档哈希，保持 otoha-release-keys.json 哈希严格校验
+  sed -i "0,/'[0-9a-f]\{64\}'/s//'SKIP'/" "$work_dir/aur-otoha/PKGBUILD"
 fi
 
 if [[ -n "$omp_src" && -f "$omp_src" ]]; then
@@ -119,7 +122,8 @@ docker run --rm \
     grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otohactl
     grep -qa "A44733CFF7E1E7F0E8BD18BD8FD936DEB084DF7B" /usr/bin/otohactl
     ! grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
-    echo "otohactl 编译期更新地址与双 OpenPGP 公钥注入核验通过，Studio 保持零直接联网配置！"
+    ! grep -qa "https://otoha-api.xyber-nova.space" /usr/lib/otoha/otoha-runtime
+    echo "otohactl 编译期更新地址与双 OpenPGP 公钥注入核验通过，Runtime 与 Studio 保持零直接联网配置！"
 
     echo "--- 启动 /usr/bin/otoha-runtime serve --auto 并通过 otohactl 验证待机、体检与模型导入推理 ---"
     export XDG_RUNTIME_DIR="/tmp/otoha-run"
@@ -150,7 +154,7 @@ snap = json.load(open(sys.argv[1]))
 tick = json.load(open(sys.argv[2]))
 assert snap["ok"] is True and snap["runtime_online"] is True, snap
 assert snap["updater"]["endpoint_configured"] is True, snap["updater"]
-assert tick["ok"] is True, tick
+assert tick["ok"] is True and tick.get("skipped") is True and tick.get("reason") == "no_consent" and tick.get("skipped_no_consent") is True, tick
 PY
 
     if [[ -f /work/test-model.omp ]]; then
@@ -172,6 +176,7 @@ by_id = {c["id"]: c for c in d["checks"]}
 assert "/usr/lib/libonnxruntime.so" in by_id["ort"]["detail"], by_id["ort"]
 assert "/usr/lib/fcitx5/libotoha.so" in by_id["rime_adapter"]["detail"], by_id["rime_adapter"]
 assert "OpenPGP 公钥 2 把" in by_id["updater_keys"]["detail"], by_id["updater_keys"]
+assert all(c.get("title") for c in d["checks"]), d["checks"]
 PY
     fi
 

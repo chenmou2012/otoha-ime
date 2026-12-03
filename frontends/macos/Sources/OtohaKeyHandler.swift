@@ -221,9 +221,15 @@ extension OtohaInputController {
                 return true
             }
 
-            // 数字键 1..=9（含小键盘）选当前页候选
-            if !hasShift, charsIgnoring.count == 1, let ch = charsIgnoring.first, ch >= "1", ch <= "9" {
-                let idxInPage = Int(ch.asciiValue! - Character("1").asciiValue!)
+            // 数字键 1..=9（含小键盘）选当前页候选（仅匹配纯 ASCII 数字避免组合字符强制解包崩溃）
+            if !hasShift,
+               charsIgnoring.count == 1,
+               let ch = charsIgnoring.first,
+               ch.isASCII,
+               let ascii = ch.asciiValue,
+               ascii >= 0x31 && ascii <= 0x39
+            {
+                let idxInPage = Int(ascii - 0x31)
                 if idxInPage < pageSize {
                     let globalIdx = pageStart + idxInPage
                     if globalIdx < candidates.count {

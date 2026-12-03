@@ -28,7 +28,7 @@ if(NOT TARGET otoha_common)
   endif()
 
   if(WIN32)
-    target_link_libraries(otoha_common PUBLIC advapi32 shell32 user32)
+    target_link_libraries(otoha_common PUBLIC advapi32)
     if(MSVC)
       target_compile_options(otoha_common PRIVATE /utf-8)
     endif()

@@ -154,7 +154,7 @@ function saveCustomEndpoint() {
                   发现新版本 v{{ preferredApp.version }}
                 </template>
                 <template v-else-if="preferredApp">
-                  已是最新版本（v{{ preferredApp.version }}）
+                  已是最新版本（v{{ state.app_version }}）
                 </template>
                 <template v-else>
                   当前版本 v{{ state.app_version }}
@@ -239,7 +239,7 @@ function saveCustomEndpoint() {
 
         <!-- Linux 升级命令行提示 -->
         <div
-          v-if="!state.can_auto_update_app && preferredApp?.linux_hint"
+          v-if="state.os === 'linux' && preferredApp?.linux_hint"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
         >
           <span>Linux 主程序请通过系统包管理器升级（模型支持在「模型管理」直接热更新）：</span>
@@ -254,6 +254,14 @@ function saveCustomEndpoint() {
               <Copy v-else class="h-3.5 w-3.5" />
             </button>
           </div>
+        </div>
+
+        <!-- macOS 升级提示 -->
+        <div
+          v-else-if="state.os === 'macos' && state.app_update_available"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
+        >
+          <span>macOS 主程序请下载新版安装包或运行 frontends/macos/install.sh 升级（模型支持在「模型管理」直接热更新）。</span>
         </div>
 
         <!-- 下载进度条 -->
@@ -350,7 +358,7 @@ function saveCustomEndpoint() {
             <SegmentedControl
               :model-value="state.settings.model_update_scope"
               :options="SCOPE_OPTIONS"
-              :disabled="saving || !state.settings.auto_update_model"
+              :disabled="saving || !state.settings.update_check_enabled || !state.settings.auto_update_model"
               @update:model-value="(v) => emit('patch-settings', { model_update_scope: v as 'preferred' | 'current_track' })"
             />
           </div>

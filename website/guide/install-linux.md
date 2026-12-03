@@ -92,8 +92,9 @@ sudo dnf install -y otoha
 ## 3. 启动服务、配置 Fcitx5 与加载模型
 
 ```bash
-# 1. 启用并启动用户级推理守护进程与定时更新检查器（或直接执行 otohactl service install）
-systemctl --user enable --now otoha-worker.service otoha-update.timer
+# 1. 注册并启动用户级后台推理服务（完成首次联网授权后自动启用定时更新检查器）
+otohactl service install
+# 若只需手动启动推理服务：systemctl --user enable --now otoha-worker.service
 
 # 2. 检查守护进程与服务运行状态
 otohactl status
@@ -125,4 +126,4 @@ otohactl status
 ## 5. 其他 Linux 发行版与源码构建
 
 - 偏好在 Arch Linux 本机从源码打包时，可直接使用仓库内的 [`packaging/aur/otoha/PKGBUILD`](https://github.com/sakura-madoromi/otoha-ime/tree/main/packaging/aur/otoha) 运行 `makepkg -si`。
-- Debian 12（Fcitx5 版本低于 5.1）、openSUSE、NixOS、ARM64 设备或其他发行版请参考 [从源码构建与测试](/spec/building-from-source) 编译并运行 `bash install.sh`（默认安装到 `~/.local/`，不需要 root 权限）。
+- Debian 12（Fcitx5 版本低于 5.1）、openSUSE、NixOS、ARM64 设备或其他发行版请参考 [从源码构建与测试](/spec/building-from-source) 编译并将二进制部署至 `~/.local/bin/` 后运行 `otohactl service install`（不需要 root 权限）。

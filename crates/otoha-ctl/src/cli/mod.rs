@@ -205,8 +205,11 @@ pub enum SchemeCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum KeymapCmd {
+    /// 读取自定义双拼键位 JSON
     Get,
+    /// 从标准输入保存自定义双拼键位 JSON
     Set {
+        /// 从标准输入读取键位映射 JSON
         #[arg(long)]
         stdin: bool,
     },
@@ -214,14 +217,20 @@ pub enum KeymapCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum PhrasesCmd {
+    /// 列出全部用户自定义短语
     List,
+    /// 从标准输入覆盖保存用户短语列表 JSON
     Save {
+        /// 从标准输入读取短语 JSON 数组
         #[arg(long)]
         stdin: bool,
     },
+    /// 从标准输入导入 Rime / TSV 格式短语文本
     Import {
+        /// 从标准输入读取短语纯文本
         #[arg(long)]
         stdin: bool,
+        /// 与现有用户短语合并而非覆盖
         #[arg(long)]
         merge: bool,
     },
@@ -229,16 +238,22 @@ pub enum PhrasesCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum StatsCmd {
+    /// 查看指定时间范围的零明文统计报表
     Show {
+        /// 统计范围（today / 7d / 30d / all）
         #[arg(long, default_value = "today")]
         range: String,
     },
+    /// 导出脱敏打字统计（JSON 或 CSV）
     Export {
+        /// 统计范围（today / 7d / 30d / all）
         #[arg(long, default_value = "today")]
         range: String,
+        /// 导出格式（json / csv）
         #[arg(long, default_value = "json")]
         format: String,
     },
+    /// 清空全部本地脱敏打字统计
     Reset,
 }
 
@@ -248,12 +263,16 @@ pub enum UpdateCmd {
     Status,
     /// 提交首次联网隐私授权（支持命令行参数或 --stdin JSON）
     Consent {
+        /// 从标准输入读取授权 JSON
         #[arg(long)]
         stdin: bool,
+        /// 允许联网检查签名更新与官方公告
         #[arg(long)]
         allow_check: bool,
+        /// 允许每日至多一次 6 字段匿名活跃统计
         #[arg(long)]
         allow_telemetry: bool,
+        /// 是否允许兼容推荐模型自动热更新
         #[arg(long)]
         auto_model: Option<bool>,
     },
@@ -300,17 +319,25 @@ pub enum UpdateCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum TimerCmd {
+    /// 查看当前平台后台更新定时器状态
     Status,
+    /// 启用后台更新定时器
     Enable,
+    /// 停用后台更新定时器
     Disable,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum TelemetryCmd {
+    /// 查看匿名活跃统计开关与随机 ID 状态
     Status,
+    /// 开启每日一次 6 字段匿名活跃统计
     Enable,
+    /// 关闭匿名活跃统计并清除本机随机 ID
     Disable,
+    /// 重置本机随机 UUIDv4 标识
     ResetId,
+    /// 预览匿名心跳将上报的 6 个字段（不发请求）
     Preview,
 }
 

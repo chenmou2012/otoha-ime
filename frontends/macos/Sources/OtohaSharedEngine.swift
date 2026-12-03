@@ -72,6 +72,7 @@ final class OtohaSharedEngine {
 
     func onDisconnect() {
         connectedSynced = false
+        activeController?.privacySynced = false
     }
 
     func ensureSynced(forcePoll: Bool) -> Bool {

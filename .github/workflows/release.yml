@@ -75,10 +75,12 @@ jobs:
           OTOHA_GITHUB_VARS_JSON: ${{ toJSON(vars) }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $InjectedUrl = ""
           if ($env:OTOHA_UPDATE_BASE_URL) {
-            $env:OTOHA_UPDATE_BASE_URL = $env:OTOHA_UPDATE_BASE_URL.Trim().TrimEnd('/')
-            Write-Host "==> 已注入默认更新服务基址：$($env:OTOHA_UPDATE_BASE_URL)"
+            $InjectedUrl = $env:OTOHA_UPDATE_BASE_URL.Trim().TrimEnd('/')
+            Write-Host "==> 待注入至 otohactl.exe 的默认更新服务基址：$InjectedUrl"
           }
+          $InjectedPub = $env:OTOHA_UPDATE_PUBKEYS_JSON
           # 自动聚合所有形如 `_<40位大写十六进制主指纹>` 的 Repository Variables 到 OTOHA_UPDATE_PGP_KEYS_JSON
           $pgpMap = @{}
           if (-not [string]::IsNullOrWhiteSpace($env:OTOHA_UPDATE_PGP_KEYS_JSON)) {
@@ -102,9 +104,20 @@ jobs:
               }
             }
           }
+          if ($pgpMap.Count -eq 0 -and (Test-Path "packaging\aur\otoha\otoha-release-keys.json")) {
+            $repoKeys = Get-Content -Raw -Encoding UTF8 "packaging\aur\otoha\otoha-release-keys.json" | ConvertFrom-Json -AsHashtable
+            foreach ($rk in $repoKeys.Keys) {
+              $rfpr = $rk.Trim().Replace(' ', '').ToUpperInvariant()
+              if ($rfpr -match '^[0-9A-F]{40}$') {
+                $pgpMap[$rfpr] = ([string]$repoKeys[$rk]).Replace("`r`n", "`n").Trim()
+              }
+            }
+            Write-Host "==> 仓库变量未显式配置 PGP 公钥，已回退加载 packaging\aur\otoha\otoha-release-keys.json"
+          }
+          $InjectedPgp = ""
           if ($pgpMap.Count -gt 0) {
-            $env:OTOHA_UPDATE_PGP_KEYS_JSON = ($pgpMap | ConvertTo-Json -Compress)
-            Write-Host "==> 已注入 $($pgpMap.Count) 把受信任 OpenPGP 公钥指纹：$($pgpMap.Keys -join ', ')"
+            $InjectedPgp = ($pgpMap | ConvertTo-Json -Compress)
+            Write-Host "==> 待注入至 otohactl.exe 的 $($pgpMap.Count) 把受信任 OpenPGP 公钥指纹：$($pgpMap.Keys -join ', ')"
           }
           Push-Location apps/studio
           try {
@@ -113,7 +126,46 @@ jobs:
           } finally {
             Pop-Location
           }
-          cargo build --release --locked -p otoha-runtime -p otoha-ctl -p otoha-studio
+          # 1. 清空更新环境变量，隔离构建零直接网络依赖的 otoha-runtime / otoha-studio / otoha-launch
+          Remove-Item Env:OTOHA_UPDATE_BASE_URL -ErrorAction SilentlyContinue
+          Remove-Item Env:OTOHA_UPDATE_PUBKEYS_JSON -ErrorAction SilentlyContinue
+          Remove-Item Env:OTOHA_UPDATE_PGP_KEYS_JSON -ErrorAction SilentlyContinue
+          cargo build --release --locked -p otoha-runtime -p otoha-studio
+          cargo build --release --locked -p otoha-ctl --bin otoha-launch
+          # 2. 仅向控制面 otohactl.exe 注入更新服务地址与受信任公钥环
+          if ($InjectedUrl) { $env:OTOHA_UPDATE_BASE_URL = $InjectedUrl }
+          if ($InjectedPub) { $env:OTOHA_UPDATE_PUBKEYS_JSON = $InjectedPub }
+          if ($InjectedPgp) { $env:OTOHA_UPDATE_PGP_KEYS_JSON = $InjectedPgp }
+          cargo build --release --locked -p otoha-ctl --bin otohactl
+          # 3. 审计二进制边界：仅 otohactl.exe 含注入地址与受信任公钥指纹，otoha-runtime.exe 与 otoha-studio.exe 均不含
+          function Test-ContainsAscii([string]$path, [string]$needle) {
+            $data = [System.IO.File]::ReadAllBytes($path)
+            $txt = [System.Text.Encoding]::Latin1.GetString($data)
+            return $txt.Contains($needle)
+          }
+          if ($InjectedUrl) {
+            if (-not (Test-ContainsAscii "target\release\otohactl.exe" $InjectedUrl)) {
+              throw "审计失败：target\release\otohactl.exe 未包含编译期注入的更新地址"
+            }
+            if (Test-ContainsAscii "target\release\otoha-runtime.exe" $InjectedUrl) {
+              throw "审计失败：target\release\otoha-runtime.exe 意外包含更新地址"
+            }
+            if (Test-ContainsAscii "target\release\otoha-studio.exe" $InjectedUrl) {
+              throw "审计失败：target\release\otoha-studio.exe 意外包含更新地址"
+            }
+          }
+          foreach ($fpr in $pgpMap.Keys) {
+            if (-not (Test-ContainsAscii "target\release\otohactl.exe" $fpr)) {
+              throw "审计失败：target\release\otohactl.exe 缺少 OpenPGP 公钥指纹 $fpr"
+            }
+            if (Test-ContainsAscii "target\release\otoha-runtime.exe" $fpr) {
+              throw "审计失败：target\release\otoha-runtime.exe 意外包含 OpenPGP 公钥指纹 $fpr"
+            }
+            if (Test-ContainsAscii "target\release\otoha-studio.exe" $fpr) {
+              throw "审计失败：target\release\otoha-studio.exe 意外包含 OpenPGP 公钥指纹 $fpr"
+            }
+          }
+          Write-Host "==> 二进制隔离审计通过：仅 otohactl.exe 包含编译期更新地址与 $($pgpMap.Count) 把 OpenPGP 公钥指纹"
       - name: Stage Rust & ORT binaries
         shell: pwsh
         run: |

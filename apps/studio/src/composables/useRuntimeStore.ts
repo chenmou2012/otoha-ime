@@ -136,8 +136,13 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   async function refreshDiagnostics() {
     loadingDiagnostics.value = true;
     try {
-      diagnostics.value = await api.runDiagnostics();
-      online.value = true;
+      const report = await api.runDiagnostics();
+      diagnostics.value = report;
+      if (typeof report.runtime_online === "boolean") {
+        online.value = report.runtime_online;
+      } else {
+        online.value = true;
+      }
     } catch {
       diagnostics.value = null;
       online.value = false;
@@ -166,7 +171,6 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) {
         config.value = res.config;
         await refreshCore();
-        void api.refreshTray().catch(() => {});
         if (toastText) notify(toastText);
       } else {
         notify(res.error || "配置更新失败");
@@ -253,7 +257,6 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) {
         await refreshCore();
         await refreshModels();
-        void api.refreshTray().catch(() => {});
         notify(`已切换模型：${modelId}`);
       } else {
         notify(res.error || "模型切换失败");
@@ -272,7 +275,6 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) {
         await refreshCore();
         await refreshModels();
-        void api.refreshTray().catch(() => {});
         notify(
           res.auto_activated
             ? `已导入并热激活模型包：${res.model_id ?? ""}`

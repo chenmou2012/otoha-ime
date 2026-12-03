@@ -114,10 +114,13 @@ impl CtlError {
         })
     }
 
-    /// 从 `anyhow::Error` 归类转换：优先保留内嵌的 `CtlError`，否则按常见错误语义归类。
+    /// 从 `anyhow::Error` 归类转换：优先保留错误链中内嵌的 `CtlError`，否则按常见错误语义归类。
     pub fn from_anyhow(err: anyhow::Error) -> Self {
         if let Some(ctl) = err.downcast_ref::<CtlError>() {
             return ctl.clone();
+        }
+        if let Some(ctl) = err.chain().find_map(|c| c.downcast_ref::<CtlError>()) {
+            return Self::new(ctl.code, err.to_string());
         }
         let msg = err.to_string();
         if msg.contains("正在进行中") || msg.contains("正在执行") {
@@ -126,7 +129,19 @@ impl CtlError {
         if msg.contains("尚未授权") || msg.contains("离线模式") {
             return Self::consent_required(msg);
         }
-        if msg.contains("签名") || msg.contains("SHA-256") || msg.contains("防回放") {
+        if msg.contains("尚未获取签名更新目录")
+            || msg.contains("尚未加载经数字签名核验的目录")
+            || msg.contains("必须为合法 https://")
+        {
+            return Self::invalid_argument(msg);
+        }
+        if msg.contains("签名")
+            || msg.contains("验签")
+            || msg.contains("SHA-256")
+            || msg.contains("回放")
+            || msg.contains("未信任的")
+            || msg.contains("指纹不匹配")
+        {
             return Self::signature_invalid(msg);
         }
         if msg.contains("不支持程序本体") || msg.contains("暂不支持") {

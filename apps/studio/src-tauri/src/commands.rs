@@ -61,6 +61,7 @@ pub async fn switch_model(app: AppHandle, model_id: String) -> Result<Value, Str
 #[tauri::command]
 pub async fn import_model(app: AppHandle, source_path: String) -> Result<Value, String> {
     let res = ctl_ok(&["model", "import", &source_path], None).await?;
+    let _ = app.emit("otoha-updater-changed", ());
     sync_tray_async(&app).await;
     Ok(res)
 }
@@ -170,10 +171,25 @@ pub async fn submit_network_consent(app: AppHandle, consent: Value) -> Result<Va
         let app_c = app.clone();
         tauri::async_runtime::spawn(async move {
             let app_prog = app_c.clone();
-            let _ = ctl::run_json_stream(&["update", "run"], None, move |ev| {
+            if let Err(err) = ctl::run_json_stream(&["update", "run"], None, move |ev| {
                 let _ = app_prog.emit("otoha-update-progress", ev);
             })
-            .await;
+            .await
+            {
+                let _ = app_c.emit(
+                    "otoha-update-progress",
+                    json!({
+                        "kind": "catalog",
+                        "target_id": "",
+                        "stage": "error",
+                        "mirror_name": "",
+                        "downloaded_bytes": 0,
+                        "total_bytes": 0,
+                        "percent": 0.0,
+                        "message": err.to_string(),
+                    }),
+                );
+            }
             let _ = app_c.emit("otoha-state-changed", ());
             let _ = app_c.emit("otoha-updater-changed", ());
             sync_tray_async(&app_c).await;
@@ -205,15 +221,22 @@ pub async fn preview_telemetry_payload() -> Result<Value, String> {
 #[tauri::command]
 pub async fn check_updates_now(app: AppHandle) -> Result<Value, String> {
     let app_prog = app.clone();
-    let snap = ctl::run_json_stream(&["update", "run", "--force"], None, move |ev| {
+    let res = ctl::run_json_stream(&["update", "run", "--force"], None, move |ev| {
         let _ = app_prog.emit("otoha-update-progress", ev);
     })
-    .await
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit("otoha-state-changed", ());
-    let _ = app.emit("otoha-updater-changed", ());
-    sync_tray_async(&app).await;
-    Ok(snap)
+    .await;
+    match res {
+        Ok(snap) => {
+            let _ = app.emit("otoha-state-changed", ());
+            let _ = app.emit("otoha-updater-changed", ());
+            sync_tray_async(&app).await;
+            Ok(snap)
+        }
+        Err(e) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            Err(e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -228,15 +251,22 @@ pub async fn download_and_install_model(
         vec!["model", "install", &model_id, "--no-switch"]
     };
     let app_prog = app.clone();
-    let snap = ctl::run_json_stream(&args, None, move |ev| {
+    let res = ctl::run_json_stream(&args, None, move |ev| {
         let _ = app_prog.emit("otoha-update-progress", ev);
     })
-    .await
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit("otoha-state-changed", ());
-    let _ = app.emit("otoha-updater-changed", ());
-    sync_tray_async(&app).await;
-    Ok(snap)
+    .await;
+    match res {
+        Ok(snap) => {
+            let _ = app.emit("otoha-state-changed", ());
+            let _ = app.emit("otoha-updater-changed", ());
+            sync_tray_async(&app).await;
+            Ok(snap)
+        }
+        Err(e) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            Err(e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -258,14 +288,21 @@ pub async fn unpin_model(app: AppHandle) -> Result<Value, String> {
 #[tauri::command]
 pub async fn download_app_update(app: AppHandle, version: String) -> Result<Value, String> {
     let app_prog = app.clone();
-    let snap = ctl::run_json_stream(&["update", "download-app", &version], None, move |ev| {
+    let res = ctl::run_json_stream(&["update", "download-app", &version], None, move |ev| {
         let _ = app_prog.emit("otoha-update-progress", ev);
     })
-    .await
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit("otoha-updater-changed", ());
-    sync_tray_async(&app).await;
-    Ok(snap)
+    .await;
+    match res {
+        Ok(snap) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            sync_tray_async(&app).await;
+            Ok(snap)
+        }
+        Err(e) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            Err(e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -341,17 +378,23 @@ pub async fn open_external_url(url: String) -> Result<Value, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        let mut child = std::process::Command::new("open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("无法调用 open 打开链接：{e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("无法调用 xdg-open 打开链接：{e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(json!({ "ok": true }))
 }

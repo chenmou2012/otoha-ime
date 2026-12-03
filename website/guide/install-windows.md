@@ -14,7 +14,7 @@ Windows 版基于独立编译的 Rime + Weasel 0.17.4 前端，所有 COM 标识
 3. 安装程序会部署四部分组件：
    - 独立 TSF 输入法前端（系统输入法列表中显示为 `Otoha 音羽输入法 (Rime + Weasel)`）
    - 本地推理守护进程 `otoha-runtime.exe` 及随附的 `onnxruntime.dll`
-   - 统一控制面 `otohactl.exe`、无黑窗启动器 `otoha-launch.exe` 以及用于定时更新检测的 Windows 计划任务（`OtohaUpdateTick`，仅在用户同意联网后才会发起请求）
+   - 统一控制面 `otohactl.exe`、无黑窗启动器 `otoha-launch.exe` 以及用于周期性更新检测的 Windows 计划任务（`\OtohaUpdater`，每 6 小时唤醒一次，仅在用户同意联网后才会发起请求）
    - 按需启动的图形控制面板 `otoha-studio.exe` 及开始菜单快捷方式（安装向导中默认不勾选开机驻留托盘，可按需勾选或在 Studio 偏好设置中切换）
 4. 安装完成后，按 `Win + Space` 切换到 **Otoha 音羽输入法**，打开 **Otoha Studio -> 模型管理** 下载并启用首个 `.omp` 模型（或在终端使用 `otohactl model install`）。
 
@@ -53,8 +53,8 @@ Windows 版基于独立编译的 Rime + Weasel 0.17.4 前端，所有 COM 标识
 
 ```powershell
 # 仅卸载程序（保留用户配置与已下载的 .omp 模型）
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Otoha\uninstall.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Otoha\bin\uninstall.ps1"
 
 # 卸载程序并删除用户配置与模型缓存
-powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Otoha\uninstall.ps1" -PurgeUserData
+powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Otoha\bin\uninstall.ps1" -PurgeUserData
 ```

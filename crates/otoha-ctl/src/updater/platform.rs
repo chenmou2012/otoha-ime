@@ -2,8 +2,11 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::updater::verify::ensure_valid_https_url;
-use anyhow::{Result, bail};
+#[cfg(not(windows))]
+use crate::error::CtlError;
+use anyhow::Result;
+#[cfg(windows)]
+use anyhow::bail;
 use std::path::{Path, PathBuf};
 
 /// 返回当前协议约定操作系统标识（`"windows"`、`"macos"` 或 `"linux"`）。
@@ -99,31 +102,6 @@ fn shell_execute(verb: &str, file: &str, params: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// 安全打开外部 `https://` 链接（公告详情、GitHub Release 页面等）。
-pub fn open_https_url(url: &str) -> Result<()> {
-    ensure_valid_https_url(url)?;
-    #[cfg(windows)]
-    {
-        shell_execute("open", url, None)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("无法调用 open 打开链接：{e}"))?;
-        Ok(())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("无法调用 xdg-open 打开链接：{e}"))?;
-        Ok(())
-    }
-}
-
 /// 拉起已通过 SHA-256 核验的 Windows Inno Setup 安装包（UAC 提权、跳过默认模型重下，并按需拉回 Studio）。
 pub fn launch_windows_installer(installer_path: &Path, relaunch_studio: bool) -> Result<()> {
     #[cfg(windows)]
@@ -142,12 +120,16 @@ pub fn launch_windows_installer(installer_path: &Path, relaunch_studio: bool) ->
     #[cfg(target_os = "macos")]
     {
         let _ = (installer_path, relaunch_studio);
-        bail!("macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包或运行 frontends/macos/install.sh 升级")
+        Err(anyhow::Error::new(CtlError::unsupported(
+            "macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包或运行 frontends/macos/install.sh 升级",
+        )))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (installer_path, relaunch_studio);
-        bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha")
+        Err(anyhow::Error::new(CtlError::unsupported(
+            "Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha",
+        )))
     }
 }
 
@@ -267,10 +249,14 @@ pub fn launch_windows_uninstaller() -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        bail!("macOS 端请运行仓库内 frontends/macos/uninstall.sh 或手动移除 ~/Library/Input Methods/Otoha.app 卸载")
+        Err(anyhow::Error::new(CtlError::unsupported(
+            "macOS 端请运行仓库内 frontends/macos/uninstall.sh 或手动移除 ~/Library/Input Methods/Otoha.app 卸载",
+        )))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        bail!("Linux 端请通过系统包管理器（pacman / apt / dnf）卸载 otoha")
+        Err(anyhow::Error::new(CtlError::unsupported(
+            "Linux 端请通过系统包管理器（pacman / apt / dnf）卸载 otoha",
+        )))
     }
 }

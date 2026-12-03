@@ -9,7 +9,7 @@
 ## 隐私与审计承诺
 
 1. **`GET /v1/catalog` 纯只读且零标识**：仅从 Cloudflare 边缘缓存与 `catalog_snapshots` 返回离线签名的版本目录与公告，不接收用户 ID、不写入 D1。
-2. **`POST /v1/telemetry/heartbeat` 严格 6 字段白名单**：仅在 Otoha Studio 用户显式同意开启匿名统计后每 UTC 日至多上报 1 次，仅接收可随时重置的 `client_id`（UUIDv4）、`os`、`arch`、`app_version`、`model_id`、`channel`。**服务端不读取也不落盘客户端 IP、User-Agent 或任何键入统计数据。**
+2. **`POST /v1/telemetry/heartbeat` 严格 6 字段白名单**：仅在用户通过 Otoha Studio 或 `otohactl` 显式同意开启匿名统计后每 UTC 日至多上报 1 次，仅接收可随时重置的 `client_id`（UUIDv4）、`os`、`arch`、`app_version`、`model_id`、`channel`。**服务端不读取也不落盘客户端 IP、User-Agent 或任何键入统计数据。**
 3. **写配额优雅降级**：若触发 D1 免费版当日写入上限，心跳接口返回 `202 {"ok": true, "recorded": false, "degraded": true}`，绝不影响更新检测与公告拉取。
 
 ---

@@ -15,6 +15,11 @@ if [[ "${1:-}" != "--skip-build" || ! -d "$BUILD_APP" ]]; then
 fi
 
 echo "正在停止旧版 Otoha 输入法与守护进程（如有）..."
+if [[ -x "$TARGET_APP/Contents/MacOS/otohactl" ]]; then
+  "$TARGET_APP/Contents/MacOS/otohactl" service stop >/dev/null 2>&1 || true
+elif [[ -x "$LOCAL_BIN/otohactl" ]]; then
+  "$LOCAL_BIN/otohactl" service stop >/dev/null 2>&1 || true
+fi
 pkill -x Otoha 2>/dev/null || true
 pkill -x otoha-runtime 2>/dev/null || true
 sleep 0.3
@@ -23,12 +28,12 @@ echo "正在安装至 $TARGET_APP ..."
 mkdir -p "$TARGET_DIR" "$LOCAL_BIN"
 rm -rf "$TARGET_APP"
 cp -R "$BUILD_APP" "$TARGET_APP"
-cp "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
-cp "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
-chmod 755 "$LOCAL_BIN/otoha-runtime" "$LOCAL_BIN/otohactl"
+# 以软链暴露到 ~/.local/bin，保证运行时始终以 Otoha.app/Contents/MacOS/ 为基准定位 Frameworks/libonnxruntime.dylib
+ln -sf "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
+ln -sf "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
 
 echo "正在注册 macOS launchd 后台推理服务..."
-"$LOCAL_BIN/otohactl" service install || true
+"$TARGET_APP/Contents/MacOS/otohactl" service install || true
 
 # 刷新 LaunchServices 与 TIS 输入源缓存，确保 Info.plist 变更（如 Caps Lock 中英切换能力）立即生效
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
