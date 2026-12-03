@@ -1,0 +1,359 @@
+/** 本地 otoha-runtime 状态、配置、方案、词库、模型与诊断数据存储与操作。 */
+import { computed, ref, type Ref } from "vue";
+import { api } from "./useApi";
+import { SCHEME_LABELS } from "./navigation";
+import type {
+  DiagnosticsReport,
+  DoublePinyinDef,
+  FuzzyPinyinConfig,
+  ModelInfo,
+  RuntimeConfig,
+  SchemeMeta,
+  StatsRange,
+  StatsReport,
+  StatusPayload,
+  ToolsConfig,
+  UserPhrase,
+} from "../types/runtime";
+
+export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boolean>) {
+  const online = ref(false);
+  const status = ref<StatusPayload | null>(null);
+  const config = ref<RuntimeConfig | null>(null);
+  const schemes = ref<SchemeMeta[]>([]);
+  const customKeymap = ref<DoublePinyinDef | null>(null);
+  const phrases = ref<UserPhrase[]>([]);
+  const models = ref<ModelInfo[]>([]);
+  const activeModelId = ref("");
+  const statsRange = ref<StatsRange>("7d");
+  const statsReport = ref<StatsReport | null>(null);
+  const diagnostics = ref<DiagnosticsReport | null>(null);
+
+  const loadingStats = ref(false);
+  const loadingModels = ref(false);
+  const loadingDiagnostics = ref(false);
+  const restarting = ref(false);
+
+  const activeSchemeId = computed(
+    () => config.value?.input_scheme ?? status.value?.input_scheme ?? "",
+  );
+  const activeSchemeLabel = computed(() => {
+    const id = activeSchemeId.value;
+    return SCHEME_LABELS[id] ?? (id || "—");
+  });
+  const modelReady = computed(() => status.value?.model_ready ?? false);
+
+  async function refreshCore() {
+    try {
+      const st = await api.getStatus();
+      status.value = st;
+      online.value = true;
+      const cfgRes = await api.getConfig();
+      config.value = cfgRes.config;
+      activeModelId.value = cfgRes.model_id || st.model_id;
+    } catch {
+      online.value = false;
+      status.value = null;
+    }
+  }
+
+  async function refreshStats() {
+    if (!online.value) return;
+    loadingStats.value = true;
+    try {
+      const res = await api.getStats(statsRange.value);
+      statsReport.value = res.report;
+    } catch {
+      // 心跳轮询会同步离线状态
+    } finally {
+      loadingStats.value = false;
+    }
+  }
+
+  async function refreshSchemes() {
+    if (!online.value) return;
+    try {
+      const res = await api.listSchemes();
+      schemes.value = res.schemes ?? [];
+    } catch {
+      // 忽略瞬时失败
+    }
+  }
+
+  async function loadCustomKeymap() {
+    if (!online.value) return;
+    try {
+      const res = await api.getCustomKeymap();
+      if (res.ok && res.keymap) customKeymap.value = res.keymap;
+    } catch {
+      // 忽略瞬时失败
+    }
+  }
+
+  async function refreshPhrases() {
+    if (!online.value) return;
+    try {
+      const res = await api.getUserPhrases();
+      if (res.ok) phrases.value = res.phrases ?? [];
+    } catch {
+      // 忽略瞬时失败
+    }
+  }
+
+  async function refreshModels() {
+    if (!online.value) return;
+    loadingModels.value = true;
+    try {
+      const res = await api.listModels();
+      activeModelId.value = res.active_model_id;
+      models.value = res.models ?? [];
+    } catch {
+      // 忽略瞬时失败
+    } finally {
+      loadingModels.value = false;
+    }
+  }
+
+  async function refreshDiagnostics() {
+    loadingDiagnostics.value = true;
+    try {
+      diagnostics.value = await api.runDiagnostics();
+      online.value = true;
+    } catch {
+      diagnostics.value = null;
+      online.value = false;
+    } finally {
+      loadingDiagnostics.value = false;
+    }
+  }
+
+  async function refreshAll() {
+    await refreshCore();
+    if (!online.value) return;
+    await Promise.all([
+      refreshStats(),
+      refreshSchemes(),
+      refreshPhrases(),
+      refreshModels(),
+      refreshDiagnostics(),
+    ]);
+  }
+
+  async function patchConfig(patch: Partial<RuntimeConfig>, toastText?: string) {
+    if (!online.value) return;
+    saving.value = true;
+    try {
+      const res = await api.updateConfig(patch);
+      if (res.ok) {
+        config.value = res.config;
+        await refreshCore();
+        void api.refreshTray().catch(() => {});
+        if (toastText) notify(toastText);
+      } else {
+        notify(res.error || "配置更新失败");
+      }
+    } catch (e) {
+      notify(`配置更新失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleSelectScheme(schemeId: string) {
+    await patchConfig(
+      { input_scheme: schemeId },
+      `已切换至 ${SCHEME_LABELS[schemeId] ?? schemeId}`,
+    );
+    await refreshSchemes();
+  }
+
+  async function handleUpdateFuzzy(fuzzy: FuzzyPinyinConfig) {
+    await patchConfig({ fuzzy_pinyin: fuzzy }, "已更新模糊音设置");
+  }
+
+  async function handleSaveCustomKeymap(keymap: DoublePinyinDef) {
+    saving.value = true;
+    try {
+      const res = await api.saveCustomKeymap(keymap);
+      if (res.ok) {
+        customKeymap.value = res.keymap ?? keymap;
+        await patchConfig({ input_scheme: "custom" }, "自定义双拼方案已保存并启用");
+        await refreshSchemes();
+      } else {
+        notify(res.error || "自定义双拼保存失败");
+      }
+    } catch (e) {
+      notify(`保存失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleUpdateTools(tools: ToolsConfig) {
+    await patchConfig({ tools_enabled: tools }, "已更新快捷工具设置");
+  }
+
+  async function handleSavePhrases(next: UserPhrase[]) {
+    saving.value = true;
+    try {
+      const res = await api.saveUserPhrases(next);
+      if (res.ok) {
+        phrases.value = res.phrases ?? next;
+        notify("自定义短语已保存");
+      } else {
+        notify(res.error || "保存短语失败");
+      }
+    } catch (e) {
+      notify(`保存短语失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleImportPhrases(rawText: string, merge: boolean) {
+    saving.value = true;
+    try {
+      const res = await api.importUserPhrases(rawText, merge);
+      if (res.ok) {
+        phrases.value = res.phrases ?? phrases.value;
+        notify(`已导入 ${res.imported_count ?? 0} 条自定义短语`);
+      } else {
+        notify(res.error || "导入短语失败");
+      }
+    } catch (e) {
+      notify(`导入失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleSwitchModel(modelId: string) {
+    saving.value = true;
+    try {
+      const res = await api.switchModel(modelId);
+      if (res.ok) {
+        await refreshCore();
+        await refreshModels();
+        void api.refreshTray().catch(() => {});
+        notify(`已切换模型：${modelId}`);
+      } else {
+        notify(res.error || "模型切换失败");
+      }
+    } catch (e) {
+      notify(`模型切换失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleImportModel(sourcePath: string) {
+    saving.value = true;
+    try {
+      const res = await api.importModel(sourcePath);
+      if (res.ok) {
+        await refreshCore();
+        await refreshModels();
+        void api.refreshTray().catch(() => {});
+        notify(
+          res.auto_activated
+            ? `已导入并热激活模型包：${res.model_id ?? ""}`
+            : `已导入模型包：${res.model_id ?? ""}`,
+        );
+      } else {
+        notify(res.error || "模型包校验失败");
+      }
+    } catch (e) {
+      notify(`导入模型失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleExportStats(format: "json" | "csv") {
+    try {
+      const res = await api.exportStats(statsRange.value, format);
+      if (res.ok && res.content) {
+        await navigator.clipboard.writeText(res.content);
+        notify(`已复制脱敏 ${format.toUpperCase()} 统计报表`);
+      } else {
+        notify(res.error || "导出失败");
+      }
+    } catch (e) {
+      notify(`导出失败：${String(e)}`);
+    }
+  }
+
+  async function handleResetStats() {
+    try {
+      const res = await api.resetStats();
+      if (res.ok) {
+        await refreshStats();
+        notify("本地统计数据已清空");
+      }
+    } catch (e) {
+      notify(`清空失败：${String(e)}`);
+    }
+  }
+
+  async function handleRestartWorker() {
+    restarting.value = true;
+    try {
+      const res = await api.restartWorker();
+      notify(res.message || (res.ok ? "后台服务已重启" : "重启失败"));
+      setTimeout(() => {
+        void refreshAll();
+      }, 900);
+    } catch (e) {
+      notify(`重启失败：${String(e)}`);
+    } finally {
+      restarting.value = false;
+    }
+  }
+
+  function handleRangeChange(next: StatsRange) {
+    statsRange.value = next;
+    void refreshStats();
+  }
+
+  return {
+    online,
+    status,
+    config,
+    schemes,
+    customKeymap,
+    phrases,
+    models,
+    activeModelId,
+    statsRange,
+    statsReport,
+    diagnostics,
+    loadingStats,
+    loadingModels,
+    loadingDiagnostics,
+    restarting,
+    activeSchemeId,
+    activeSchemeLabel,
+    modelReady,
+    refreshCore,
+    refreshStats,
+    refreshSchemes,
+    loadCustomKeymap,
+    refreshPhrases,
+    refreshModels,
+    refreshDiagnostics,
+    refreshAll,
+    patchConfig,
+    handleSelectScheme,
+    handleUpdateFuzzy,
+    handleSaveCustomKeymap,
+    handleUpdateTools,
+    handleSavePhrases,
+    handleImportPhrases,
+    handleSwitchModel,
+    handleImportModel,
+    handleExportStats,
+    handleResetStats,
+    handleRestartWorker,
+    handleRangeChange,
+  };
+}

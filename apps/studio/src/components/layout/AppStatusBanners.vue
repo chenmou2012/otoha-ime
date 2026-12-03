@@ -1,0 +1,152 @@
+<script setup lang="ts">
+/** 顶部全局横幅组合：后台版本不一致提醒、零模型首次引导与官方公告横幅。 */
+import { AlertTriangle, Download, RotateCw } from "lucide-vue-next";
+import AnnouncementBanner from "../ui/AnnouncementBanner.vue";
+import type { StatusPayload } from "../../types/runtime";
+import type {
+  ModelReleaseEntry,
+  UpdateProgressEvent,
+  UpdaterStateSnapshot,
+} from "../../types/updater";
+
+defineProps<{
+  runtimeVersionMismatch: boolean;
+  showZeroModelOnboarding: boolean;
+  status: StatusPayload | null;
+  updaterState: UpdaterStateSnapshot | null;
+  updateProgress: UpdateProgressEvent | null;
+  recommendedOnlineModel: ModelReleaseEntry | null;
+  restarting: boolean;
+  saving: boolean;
+  checkingUpdates: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: "restart-worker"): void;
+  (e: "download-model", modelId: string): void;
+  (e: "check-updates"): void;
+  (e: "enable-online-and-fetch-model"): void;
+  (e: "open-models-tab"): void;
+  (e: "dismiss-announcement", id: string): void;
+  (e: "open-url", url: string): void;
+}>();
+</script>
+
+<template>
+  <!-- 后台推理引擎版本与控制面板不一致提醒（常见于包管理器升级后未重启后台服务） -->
+  <div
+    v-if="runtimeVersionMismatch"
+    class="flex flex-wrap items-center justify-between gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs text-text"
+  >
+    <div class="flex min-w-0 items-center gap-2">
+      <AlertTriangle class="h-4 w-4 shrink-0 text-warning" />
+      <span>
+        后台推理引擎仍运行旧版本
+        <strong class="mono-num font-semibold">v{{ status?.runtime_version }}</strong>
+        （控制面板为 <strong class="mono-num font-semibold">v{{ updaterState?.app_version }}</strong>），重启引擎后新特性即可即时生效。
+      </span>
+    </div>
+    <button
+      type="button"
+      :disabled="restarting"
+      class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+      @click="emit('restart-worker')"
+    >
+      <RotateCw class="h-3.5 w-3.5" :class="restarting ? 'animate-spin' : ''" />
+      {{ restarting ? "重启中…" : "立即平滑重启引擎" }}
+    </button>
+  </div>
+
+  <!-- 首次安装「零模型」一键引导横幅 -->
+  <div
+    v-if="showZeroModelOnboarding"
+    class="border-b border-primary/35 bg-primary-bg px-4 py-2.5 text-xs text-text"
+  >
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0 space-y-0.5">
+        <div class="font-semibold text-text">首次使用引导：尚未安装神经网络模型包（.omp）</div>
+        <div v-if="updateProgress && updateProgress.kind === 'model'" class="text-text-secondary">
+          {{ updateProgress.message }}
+          <span v-if="updateProgress.mirror_name" class="text-text-muted">
+            （镜像：{{ updateProgress.mirror_name }}）
+          </span>
+        </div>
+        <div v-else-if="recommendedOnlineModel" class="text-text-secondary">
+          一键下载官方推荐模型「{{ recommendedOnlineModel.display_name }}」（约
+          {{ (recommendedOnlineModel.size_bytes / 1048576).toFixed(1) }} MiB，经 GPG 验签与 SHA-256 核验）即可开始打字。
+        </div>
+        <div
+          v-else-if="updaterState && !updaterState.settings.update_check_enabled"
+          class="text-text-secondary"
+        >
+          当前处于完全离线模式，可导入本地 <code class="font-mono">.omp</code> 模型包，或临时开启联网获取官方模型。
+        </div>
+        <div v-else class="text-text-secondary">
+          正在等待模型目录就绪，可立即拉取官方签名目录并一键安装推荐模型，或直接导入本地
+          <code class="font-mono">.omp</code> 文件。
+        </div>
+      </div>
+
+      <div
+        v-if="!(updateProgress && updateProgress.kind === 'model')"
+        class="flex shrink-0 flex-wrap items-center gap-2"
+      >
+        <button
+          v-if="recommendedOnlineModel"
+          type="button"
+          :disabled="saving || checkingUpdates"
+          class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="emit('download-model', recommendedOnlineModel.model_id)"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ saving ? "安装中…" : "一键下载并启用" }}
+        </button>
+        <button
+          v-else-if="updaterState && updaterState.settings.update_check_enabled"
+          type="button"
+          :disabled="saving || checkingUpdates"
+          class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="emit('check-updates')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ checkingUpdates ? "获取目录中…" : "获取官方推荐模型" }}
+        </button>
+        <button
+          v-else-if="updaterState"
+          type="button"
+          :disabled="saving || checkingUpdates"
+          class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="emit('enable-online-and-fetch-model')"
+        >
+          <Download class="h-3.5 w-3.5" />
+          {{ saving || checkingUpdates ? "获取中…" : "联网获取官方模型" }}
+        </button>
+        <button
+          type="button"
+          class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary"
+          @click="emit('open-models-tab')"
+        >
+          导入本地 .omp
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="updateProgress && updateProgress.kind === 'model'"
+      class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-bg-sunken"
+    >
+      <div
+        class="h-full bg-primary transition-[width] duration-150"
+        :style="{ width: `${Math.min(100, Math.max(2, updateProgress.percent))}%` }"
+      />
+    </div>
+  </div>
+
+  <!-- 全局官方公告横幅 -->
+  <AnnouncementBanner
+    v-if="updaterState && updaterState.active_announcements.length > 0"
+    :announcements="updaterState.active_announcements"
+    @dismiss="emit('dismiss-announcement', $event)"
+    @open-url="emit('open-url', $event)"
+  />
+</template>
