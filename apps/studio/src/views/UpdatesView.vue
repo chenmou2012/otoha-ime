@@ -15,6 +15,7 @@ import {
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
+import type { ServiceStatusSnapshot } from "../types/dashboard";
 import type {
   HeartbeatPayload,
   UpdateProgressEvent,
@@ -24,6 +25,7 @@ import type {
 
 const props = defineProps<{
   state: UpdaterStateSnapshot | null;
+  serviceStatus?: ServiceStatusSnapshot | null;
   progress: UpdateProgressEvent | null;
   telemetryPreview: HeartbeatPayload | null;
   checking: boolean;
@@ -178,6 +180,13 @@ function saveCustomEndpoint() {
             </div>
             <div class="text-[11px] text-text-muted">
               当前 v{{ state.app_version }} · 最近检测：{{ formatTime(state.last_checked_at) }}
+              <template v-if="serviceStatus">
+                · 后台定时更新：{{
+                  serviceStatus.update_timer_enabled
+                    ? `已启用（${serviceStatus.manager}）`
+                    : `未启用（${serviceStatus.manager}）`
+                }}
+              </template>
             </div>
           </div>
 

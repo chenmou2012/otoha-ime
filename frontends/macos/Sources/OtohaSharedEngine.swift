@@ -126,10 +126,9 @@ final class OtohaSharedEngine {
 
     func restartRuntime() {
         if ipc.isConnected {
-            _ = ipc.roundtrip(["type": "shutdown"], timeoutMs: 300)
             ipc.disconnect(backoffSeconds: 0)
         }
         onDisconnect()
-        _ = ipc.spawnRuntimeDaemon()
+        _ = ipc.runOtohactlService("restart")
     }
 }

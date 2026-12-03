@@ -169,6 +169,8 @@ function normalizeLayout(raw: WidgetLayoutItem[] | null | undefined): WidgetLayo
 }
 
 const layout = ref<WidgetLayoutItem[]>(loadLocalFallback());
+const minimizeToTray = ref(false);
+const autostartTray = ref(false);
 const initialized = ref(false);
 
 function loadLocalFallback(): WidgetLayoutItem[] {
@@ -218,6 +220,8 @@ export function useDashboardLayout() {
       const prefs: StudioUiPrefs = {
         theme: theme.value,
         dashboard_layout: layout.value,
+        minimize_to_tray: minimizeToTray.value,
+        autostart_tray: autostartTray.value,
       };
       try {
         await api.saveStudioUiPrefs(prefs);
@@ -237,6 +241,8 @@ export function useDashboardLayout() {
         if (prefs.theme === "dark" || prefs.theme === "light") {
           setTheme(prefs.theme);
         }
+        minimizeToTray.value = Boolean(prefs.minimize_to_tray);
+        autostartTray.value = Boolean(prefs.autostart_tray);
         const alreadyMigrated = localStorage.getItem(LEGACY_MIGRATION_FLAG) === "1";
         if (!alreadyMigrated) {
           // 激进迁移旧版 12 模块默认布局至精简 5 模块，仅执行一次并立即落盘
@@ -304,12 +310,29 @@ export function useDashboardLayout() {
     void persist();
   };
 
+  const setMinimizeToTray = async (enabled: boolean) => {
+    minimizeToTray.value = enabled;
+    await persist();
+  };
+
+  const setAutostartTray = async (enabled: boolean) => {
+    autostartTray.value = enabled;
+    if (enabled) {
+      minimizeToTray.value = true;
+    }
+    await persist();
+  };
+
   return {
     layout,
+    minimizeToTray,
+    autostartTray,
     visibleWidgets,
     activePreset,
     hydrateFromDisk,
     persist,
+    setMinimizeToTray,
+    setAutostartTray,
     toggleWidget,
     setWidgetEnabled,
     cycleWidgetSpan,

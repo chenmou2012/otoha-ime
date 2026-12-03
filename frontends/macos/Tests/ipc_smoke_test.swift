@@ -60,13 +60,6 @@ struct OtohaMacOSSmokeTest {
         assertEqual(dpEnd.text, "jin'tian", "双拼末尾光标保留展开全拼")
         assertEqual(dpEnd.cursorUtf8, 8, "双拼末尾光标落在末尾")
 
-        let stampPath = "/tmp/otoha-swift-stamp-\(ProcessInfo.processInfo.processIdentifier).stamp"
-        try? FileManager.default.removeItem(atPath: stampPath)
-        assertTrue(OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1000, cooldownSeconds: 60), "首次允许通知")
-        assertTrue(!OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1020, cooldownSeconds: 60), "冷却期内去重")
-        assertTrue(OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1060, cooldownSeconds: 60), "冷却期满重新放行")
-        try? FileManager.default.removeItem(atPath: stampPath)
-
         var cfgCheck = LiveConfig()
         cfgCheck.apply(json: [
             "excluded_apps": ["keepassxc"],

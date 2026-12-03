@@ -10,12 +10,16 @@ import type { RuntimeConfig } from "../types/runtime";
 const props = defineProps<{
   config: RuntimeConfig | null;
   remoteShortLexiconFlag?: boolean;
+  minimizeToTray?: boolean;
+  autostartTray?: boolean;
   saving: boolean;
   online: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "patch-config", patch: Partial<RuntimeConfig>): void;
+  (e: "toggle-minimize-to-tray", enabled: boolean): void;
+  (e: "toggle-autostart-tray", enabled: boolean): void;
 }>();
 
 const newExcludedApp = ref("");
@@ -404,6 +408,36 @@ function removeStatsExcludedApp(name: string) {
               />
               <span class="mono-num w-12 text-right text-xs font-semibold text-text">{{ hintDelayMs }} ms</span>
             </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div class="text-[13px] font-semibold text-text">关闭窗口时最小化到系统托盘</div>
+              <div class="mt-0.5 text-xs text-text-muted">
+                关闭此开关后，关闭 Otoha Studio 窗口会直接退出以释放内存（不影响后台输入法与定时更新）
+              </div>
+            </div>
+            <ToggleSwitch
+              :model-value="Boolean(minimizeToTray)"
+              :disabled="saving"
+              label="关闭窗口时最小化到系统托盘"
+              @update:model-value="(v) => emit('toggle-minimize-to-tray', v)"
+            />
+          </div>
+
+          <div class="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div class="text-[13px] font-semibold text-text">开机自动最小化驻留托盘</div>
+              <div class="mt-0.5 text-xs text-text-muted">
+                默认关闭；开启后系统登录时自动在托盘驻留 Studio 快捷菜单
+              </div>
+            </div>
+            <ToggleSwitch
+              :model-value="Boolean(autostartTray)"
+              :disabled="saving"
+              label="开机自动最小化驻留托盘"
+              @update:model-value="(v) => emit('toggle-autostart-tray', v)"
+            />
           </div>
 
           <div class="flex items-center justify-between gap-4 px-4 py-3">

@@ -3,7 +3,7 @@ name = "otoha-studio"
 version = "0.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Otoha 音羽输入法跨平台托盘与精密控制面板"
+description = "Otoha 音羽输入法跨平台可选图形控制面板（零网络依赖，底层统一调用 otohactl）"
 
 [lib]
 name = "otoha_studio_lib"
@@ -17,21 +17,11 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-otoha-protocol = { path = "../../../crates/otoha-protocol" }
 anyhow = "1"
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-futures-util = "0.3"
-pgp = { version = "0.21", default-features = false }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
-semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tokio = { version = "1", features = ["time"] }
-uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["io-util", "process", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -40,8 +30,3 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[dev-dependencies]
-rand = "0.8"
-rand_core = { version = "0.6", features = ["getrandom"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }

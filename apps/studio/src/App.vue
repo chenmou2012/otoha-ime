@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Moon, PanelLeftClose, PanelLeftOpen, RotateCw, Search, Sun } from "lucide-vue-next";
-import { isTauriEnv } from "./composables/useApi";
+import { api, isTauriEnv } from "./composables/useApi";
 import { useTheme } from "./composables/useTheme";
 import { useDashboardLayout } from "./composables/useDashboardLayout";
 import { ALL_NAV_ITEMS, SCHEME_LABELS, type NavTab } from "./composables/navigation";
@@ -23,7 +23,14 @@ import UpdatesView from "./views/UpdatesView.vue";
 import type { UpdateProgressEvent } from "./types/updater";
 
 const { theme, toggleTheme } = useTheme();
-const { hydrateFromDisk, persist: persistUiPrefs } = useDashboardLayout();
+const {
+  hydrateFromDisk,
+  persist: persistUiPrefs,
+  minimizeToTray,
+  autostartTray,
+  setMinimizeToTray,
+  setAutostartTray,
+} = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
 const sidebarCollapsed = ref(false);
@@ -200,15 +207,32 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
+async function refreshFromUnifiedSnapshot() {
+  if (!isTauriEnv()) return;
+  try {
+    const snap = await api.getStudioSnapshot();
+    runtime.applySnapshot(snap);
+    updater.applySnapshot(snap);
+  } catch {
+    await runtime.refreshCore();
+  }
+}
+
 onMounted(async () => {
   window.addEventListener("keydown", handleGlobalKeydown);
   await hydrateFromDisk();
-  await runtime.refreshAll();
-  await updater.refreshUpdater();
+  await refreshFromUnifiedSnapshot();
+  if (runtime.online.value) {
+    void runtime.refreshStats();
+  }
 
   if (isTauriEnv()) {
     unlistenState = await listen("otoha-state-changed", () => {
-      void runtime.refreshAll();
+      void refreshFromUnifiedSnapshot().then(() => {
+        if (activeTab.value === "dashboard" && runtime.online.value) {
+          void runtime.refreshStats();
+        }
+      });
     });
     unlistenUpdater = await listen("otoha-updater-changed", () => {
       void updater.refreshUpdater();
@@ -229,8 +253,8 @@ onMounted(async () => {
   }
 
   pollTimer = setInterval(() => {
-    void runtime.refreshCore();
-  }, 5000);
+    void refreshFromUnifiedSnapshot();
+  }, 8000);
 });
 
 onBeforeUnmount(() => {
@@ -451,14 +475,29 @@ onBeforeUnmount(() => {
             :remote-short-lexicon-flag="
               Boolean(updater.updaterState.value?.catalog?.feature_flags?.short_lexicon_only?.enabled)
             "
+            :minimize-to-tray="minimizeToTray"
+            :autostart-tray="autostartTray"
             :saving="saving"
             :online="runtime.online.value"
             @patch-config="(p) => runtime.patchConfig(p, '偏好设置已保存')"
+            @toggle-minimize-to-tray="
+              (v) =>
+                void setMinimizeToTray(v).then(() =>
+                  notify(v ? '关闭窗口时将最小化至托盘' : '关闭窗口将直接退出释放内存'),
+                )
+            "
+            @toggle-autostart-tray="
+              (v) =>
+                void setAutostartTray(v).then(() =>
+                  notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
+                )
+            "
           />
 
           <UpdatesView
             v-else-if="activeTab === 'updates'"
             :state="updater.updaterState.value"
+            :service-status="runtime.serviceStatus.value"
             :progress="updater.updateProgress.value"
             :telemetry-preview="updater.telemetryPreview.value"
             :checking="updater.checkingUpdates.value"

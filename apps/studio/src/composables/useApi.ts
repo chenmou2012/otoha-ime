@@ -12,13 +12,25 @@ import type {
   StatusPayload,
   UserPhrase,
 } from "../types/runtime";
-import type { StudioUiPrefs } from "../types/dashboard";
+import type { ServiceStatusSnapshot, StudioUiPrefs } from "../types/dashboard";
 import type {
   ConsentSubmission,
   HeartbeatPayload,
   UpdaterSettingsPatch,
   UpdaterStateSnapshot,
 } from "../types/updater";
+
+export interface StudioSnapshotPayload {
+  ok: boolean;
+  runtime_online: boolean;
+  status: StatusPayload | null;
+  config: { config_version: number; config: RuntimeConfig; model_id?: string } | null;
+  models: { active_model_id: string; models: ModelInfo[] } | null;
+  schemes: { ok: boolean; active_scheme: string; schemes: SchemeMeta[] } | null;
+  service: ServiceStatusSnapshot | null;
+  updater: UpdaterStateSnapshot | null;
+  telemetry_preview: HeartbeatPayload | null;
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -32,6 +44,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const api = {
+  getStudioSnapshot: () => call<StudioSnapshotPayload>("get_studio_snapshot"),
   getStatus: () => call<StatusPayload>("get_status"),
   getConfig: () =>
     call<{ config_version: number; config: RuntimeConfig; model_id: string }>("get_config"),

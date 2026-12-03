@@ -133,10 +133,8 @@ IpcClient::~IpcClient() {
 #endif
 }
 
-void IpcClient::set_autostart_hooks_for_test(LaunchFn launcher, NotifyFn notifier,
-                                             uint64_t cooldown_us) {
+void IpcClient::set_autostart_hooks_for_test(LaunchFn launcher, uint64_t cooldown_us) {
   test_launch_fn_ = std::move(launcher);
-  test_notify_fn_ = std::move(notifier);
   autostart_cooldown_us_ = cooldown_us;
   reset_autostart_state();
   last_autostart_us_ = 0;
@@ -144,9 +142,7 @@ void IpcClient::set_autostart_hooks_for_test(LaunchFn launcher, NotifyFn notifie
 }
 
 void IpcClient::reset_autostart_state() {
-  autostart_in_flight_ = false;
-  autostart_failures_ = 0;
-  autostart_failure_notified_ = false;
+  last_autostart_us_ = 0;
 }
 
 bool IpcClient::maybe_autostart_runtime(const std::string& endpoint, uint64_t now_us) {
@@ -155,45 +151,10 @@ bool IpcClient::maybe_autostart_runtime(const std::string& endpoint, uint64_t no
   }
   if (last_autostart_us_ != 0 && now_us >= last_autostart_us_ &&
       (now_us - last_autostart_us_) < autostart_cooldown_us_) {
-    return autostart_in_flight_;
-  }
-
-  // 冷却窗口结束仍无法连通，说明上一轮拉起未能使服务就绪，计为一次失败。
-  if (autostart_in_flight_) {
-    ++autostart_failures_;
-    autostart_in_flight_ = false;
-  }
-
-  if (autostart_failures_ > kAutostartFailureNotifyThreshold) {
-    if (!autostart_failure_notified_) {
-      autostart_failure_notified_ = true;
-      if (test_notify_fn_) {
-        test_notify_fn_(autostart_failures_);
-      } else {
-        notify_runtime_autostart_failed(autostart_failures_);
-      }
-    }
     return false;
   }
-
   last_autostart_us_ = now_us;
-  const bool spawned = test_launch_fn_ ? test_launch_fn_(endpoint)
-                                       : launch_otoha_runtime_once(endpoint);
-  if (spawned) {
-    autostart_in_flight_ = true;
-    return true;
-  }
-
-  ++autostart_failures_;
-  if (autostart_failures_ > kAutostartFailureNotifyThreshold && !autostart_failure_notified_) {
-    autostart_failure_notified_ = true;
-    if (test_notify_fn_) {
-      test_notify_fn_(autostart_failures_);
-    } else {
-      notify_runtime_autostart_failed(autostart_failures_);
-    }
-  }
-  return false;
+  return test_launch_fn_ ? test_launch_fn_(endpoint) : launch_otoha_runtime_once(endpoint);
 }
 
 bool IpcClient::is_connected() const {

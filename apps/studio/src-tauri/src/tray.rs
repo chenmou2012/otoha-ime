@@ -1,14 +1,9 @@
-//! Otoha Studio 系统托盘菜单构建、状态刷新与点击事件分发。
+//! Otoha Studio 系统托盘菜单构建、状态刷新与点击事件分发（全部状态经 `otohactl` 获取）。
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::{
-    ipc,
-    updater::UpdaterService,
-    worker::{endpoint, restart_worker_blocking},
-};
+use crate::ctl;
 use serde_json::json;
-use std::sync::Arc;
 use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
@@ -54,33 +49,30 @@ pub(crate) fn toggle_main_window(app: &AppHandle) {
 }
 
 pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)> {
-    let ep = endpoint();
-    let status = ipc::get_status(&ep).ok();
-    let models_res = ipc::list_models(&ep).ok();
-
-    let online = status.is_some();
-    let model_ready = status
+    // 单次调用 `otohactl snapshot --tray --json` 一次性获取状态、模型与更新提示
+    let snap = ctl::run_json_blocking(&["snapshot", "--tray"], None).ok();
+    let online = snap
         .as_ref()
+        .and_then(|s| s["runtime_online"].as_bool())
+        .unwrap_or(false);
+    let status = snap.as_ref().and_then(|s| s.get("status"));
+    let models_res = snap.as_ref().and_then(|s| s.get("models"));
+    let updater = snap.as_ref().and_then(|s| s.get("updater"));
+
+    let model_ready = status
         .and_then(|s| s["model_ready"].as_bool())
         .unwrap_or(false);
-    let enabled = status
-        .as_ref()
-        .and_then(|s| s["enabled"].as_bool())
-        .unwrap_or(false);
+    let enabled = status.and_then(|s| s["enabled"].as_bool()).unwrap_or(false);
     let partial_enabled = status
-        .as_ref()
         .and_then(|s| s["partial_completion_enabled"].as_bool())
         .unwrap_or(true);
     let traditional = status
-        .as_ref()
         .and_then(|s| s["traditional_chinese"].as_bool())
         .unwrap_or(false);
     let active_scheme = status
-        .as_ref()
         .and_then(|s| s["input_scheme"].as_str())
         .unwrap_or("full_pinyin");
     let active_model = status
-        .as_ref()
         .and_then(|s| s["model_id"].as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("未安装模型包");
@@ -100,7 +92,6 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
     };
 
     let runtime_version = status
-        .as_ref()
         .and_then(|s| s["runtime_version"].as_str())
         .map(str::trim)
         .unwrap_or("");
@@ -121,29 +112,23 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
 
     let status_item = MenuItem::with_id(app, "status_line", &status_label, false, None::<&str>)?;
     let open_item = MenuItem::with_id(app, "open", "打开 Otoha Studio", true, None::<&str>)?;
-    let update_banner_item = app
-        .try_state::<Arc<UpdaterService>>()
+    let update_banner_item = updater
         .and_then(|u| {
-            let snap = u.snapshot();
-            if snap.app_update_available {
-                snap.preferred_app_release.map(|rel| {
-                    let suffix = if snap
-                        .staged_app_update
-                        .as_ref()
-                        .is_some_and(|s| s.version == rel.version)
-                    {
-                        "（已就绪，点击升级）"
-                    } else {
-                        "（点击查看）"
-                    };
-                    format!("发现新版本 v{}{suffix}", rel.version)
-                })
-            } else {
-                None
+            if !u["app_update_available"].as_bool().unwrap_or(false) {
+                return None;
             }
+            let rel_ver = u["preferred_app_release"]["version"].as_str()?;
+            let staged_match = u["staged_app_update"]["version"].as_str() == Some(rel_ver);
+            let suffix = if staged_match {
+                "（已就绪，点击升级）"
+            } else {
+                "（点击查看）"
+            };
+            Some(format!("发现新版本 v{rel_ver}{suffix}"))
         })
         .map(|label| MenuItem::with_id(app, "open_updates", &label, true, None::<&str>))
         .transpose()?;
+
     let sep1 = PredefinedMenuItem::separator(app)?;
     let toggle_enabled = CheckMenuItem::with_id(
         app,
@@ -170,7 +155,6 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         None::<&str>,
     )?;
 
-    // 托盘输入方案热切子菜单
     let scheme_submenu = Submenu::new(app, "输入方案（热切）", online)?;
     for (sid, label) in [
         ("full_pinyin", "全拼"),
@@ -196,7 +180,7 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
     }
 
     let model_submenu = Submenu::new(app, "切换模型包", online)?;
-    if let Some(list) = models_res.as_ref().and_then(|m| m["models"].as_array()) {
+    if let Some(list) = models_res.and_then(|m| m["models"].as_array()) {
         if list.is_empty() {
             let empty =
                 MenuItem::with_id(app, "no_models", "未发现可用模型包", false, None::<&str>)?;
@@ -225,7 +209,7 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
     }
 
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出托盘", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 Otoha Studio", true, None::<&str>)?;
 
     let mut menu_items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
         vec![&status_item, &open_item];
@@ -274,13 +258,14 @@ pub(crate) fn sync_tray(app: &AppHandle) {
 
 fn spawn_toggle_bool_config(app: &AppHandle, field: &'static str, default_val: bool) {
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let ep = endpoint();
-        if let Ok(st) = ipc::get_status(&ep) {
+    tauri::async_runtime::spawn(async move {
+        if let Ok(st) = ctl::run_json(&["status"], None).await {
             let cur = st[field].as_bool().unwrap_or(default_val);
-            let _ = ipc::update_config(&ep, json!({ field: !cur }));
+            let patch = json!({ field: !cur }).to_string();
+            let _ = ctl::run_json(&["config", "patch", "--stdin"], Some(&patch)).await;
         }
-        sync_tray(&handle);
+        let h2 = handle.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
         let _ = handle.emit("otoha-state-changed", ());
     });
 }
@@ -290,9 +275,10 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "open" => show_main_window(app),
         "restart_worker_mismatch" => {
             let handle = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = restart_worker_blocking();
-                sync_tray(&handle);
+            tauri::async_runtime::spawn(async move {
+                let _ = ctl::run_json(&["service", "restart"], None).await;
+                let h2 = handle.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                 let _ = handle.emit("otoha-state-changed", ());
             });
         }
@@ -307,30 +293,22 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         other if other.starts_with(SCHEME_PREFIX) => {
             let sid = other[SCHEME_PREFIX.len()..].to_owned();
             let handle = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let ep = endpoint();
-                let _ = ipc::update_config(&ep, json!({ "input_scheme": sid }));
-                sync_tray(&handle);
+            tauri::async_runtime::spawn(async move {
+                let _ = ctl::run_json(&["scheme", "use", &sid], None).await;
+                let h2 = handle.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                 let _ = handle.emit("otoha-state-changed", ());
             });
         }
         other if other.starts_with(MODEL_PREFIX) => {
             let mid = other[MODEL_PREFIX.len()..].to_owned();
             let handle = app.clone();
-            let upd_opt = app
-                .try_state::<Arc<UpdaterService>>()
-                .map(|s| Arc::clone(&s));
-            tauri::async_runtime::spawn_blocking(move || {
-                let ep = endpoint();
-                if let Ok(res) = ipc::switch_model(&ep, &mid)
-                    && res["ok"].as_bool().unwrap_or(false)
-                    && let Some(upd) = upd_opt
-                {
-                    upd.note_manual_model_switch(&mid);
-                    let _ = handle.emit("otoha-updater-changed", ());
-                }
-                sync_tray(&handle);
+            tauri::async_runtime::spawn(async move {
+                let _ = ctl::run_json(&["model", "switch", &mid], None).await;
+                let h2 = handle.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                 let _ = handle.emit("otoha-state-changed", ());
+                let _ = handle.emit("otoha-updater-changed", ());
             });
         }
         _ => {}

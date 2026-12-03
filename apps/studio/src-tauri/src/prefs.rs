@@ -1,0 +1,170 @@
+//! Otoha Studio 界面私有偏好持久化（`studio_ui.json`）与可选开机托盘驻留管理。
+//!
+//! 许可证：GPL-3.0-or-later
+
+use serde_json::Value;
+use std::{fs, path::PathBuf};
+
+/// 返回 Studio 私有界面偏好文件路径（Unix `~/.config/otoha/studio_ui.json`，Windows `%APPDATA%\Otoha\studio_ui.json`）。
+pub fn studio_ui_prefs_path() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("otoha/studio_ui.json");
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".config/otoha/studio_ui.json")
+    }
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+        PathBuf::from(appdata).join("Otoha").join("studio_ui.json")
+    }
+}
+
+/// 读取 `studio_ui.json` 原始 JSON（不存在或损坏时返回 `None`）。
+pub fn load_prefs_value() -> Option<Value> {
+    let path = studio_ui_prefs_path();
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 判断用户是否开启了「关闭窗口时最小化到系统托盘」（默认 `false`，关闭即退出释放 WebView 内存）。
+pub fn should_minimize_to_tray() -> bool {
+    load_prefs_value()
+        .and_then(|v| v["minimize_to_tray"].as_bool())
+        .unwrap_or(false)
+}
+
+/// 原子保存 `studio_ui.json` 并按需同步当前用户级的开机托盘驻留入口。
+pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
+    let path = studio_ui_prefs_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.new");
+    let mut bytes = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+
+    if let Some(autostart) = prefs["autostart_tray"].as_bool() {
+        sync_studio_autostart(autostart)?;
+    }
+    Ok(())
+}
+
+/// 同步当前用户级「开机自动最小化驻留 Studio 系统托盘」入口。
+pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            PathBuf::from(xdg).join("autostart")
+        } else {
+            let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+            PathBuf::from(home).join(".config/autostart")
+        };
+        let entry = dir.join("otoha-studio.desktop");
+        if enabled {
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "/usr/bin/otoha-studio".to_owned());
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=Otoha Studio\nExec=\"{exe}\" --minimized\nIcon=otoha-studio\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            );
+            fs::write(&entry, content).map_err(|e| e.to_string())?;
+        } else if entry.is_file() {
+            let _ = fs::remove_file(&entry);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        let dir = PathBuf::from(home).join("Library/LaunchAgents");
+        let plist = dir.join("space.xyber-nova.otoha.studio.plist");
+        if enabled {
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "otoha-studio".to_owned());
+            let content = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>space.xyber-nova.otoha.studio</string>\n  <key>ProgramArguments</key><array><string>{exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+            );
+            fs::write(&plist, content).map_err(|e| e.to_string())?;
+        } else if plist.is_file() {
+            let _ = fs::remove_file(&plist);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ptr;
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteValueW,
+            RegSetValueExW,
+        };
+
+        fn to_wide(s: &str) -> Vec<u16> {
+            use std::os::windows::ffi::OsStrExt;
+            std::ffi::OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let val_name = to_wide("OtohaStudio");
+        let mut hkey: HKEY = ptr::null_mut();
+        let rc = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut hkey) };
+        if rc != 0 || hkey.is_null() {
+            return Err(format!("打开当前用户自启注册表项失败（错误码 {rc}）"));
+        }
+
+        let res = if enabled {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "otoha-studio.exe".to_owned());
+            let cmd = format!("\"{exe}\" --minimized");
+            let w_cmd = to_wide(&cmd);
+            let set_rc = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    w_cmd.as_ptr() as *const u8,
+                    (w_cmd.len() * 2) as u32,
+                )
+            };
+            if set_rc != 0 {
+                Err(format!("写入 OtohaStudio 开机自启项失败（错误码 {set_rc}）"))
+            } else {
+                Ok(())
+            }
+        } else {
+            unsafe {
+                let _ = RegDeleteValueW(hkey, val_name.as_ptr());
+            }
+            Ok(())
+        };
+
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        res
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}

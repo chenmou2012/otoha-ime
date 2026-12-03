@@ -1,7 +1,8 @@
 /** 本地 otoha-runtime 状态、配置、方案、词库、模型与诊断数据存储与操作。 */
 import { computed, ref, type Ref } from "vue";
-import { api } from "./useApi";
+import { api, type StudioSnapshotPayload } from "./useApi";
 import { SCHEME_LABELS } from "./navigation";
+import type { ServiceStatusSnapshot } from "../types/dashboard";
 import type {
   DiagnosticsReport,
   DoublePinyinDef,
@@ -28,6 +29,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   const statsRange = ref<StatsRange>("7d");
   const statsReport = ref<StatsReport | null>(null);
   const diagnostics = ref<DiagnosticsReport | null>(null);
+  const serviceStatus = ref<ServiceStatusSnapshot | null>(null);
 
   const loadingStats = ref(false);
   const loadingModels = ref(false);
@@ -43,14 +45,31 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   });
   const modelReady = computed(() => status.value?.model_ready ?? false);
 
+  function applySnapshot(snap: StudioSnapshotPayload) {
+    online.value = Boolean(snap.runtime_online);
+    status.value = snap.status ?? null;
+    if (snap.config?.config) {
+      config.value = snap.config.config;
+      activeModelId.value = snap.config.model_id || snap.status?.model_id || "";
+    } else if (snap.status?.model_id) {
+      activeModelId.value = snap.status.model_id;
+    }
+    if (snap.models) {
+      activeModelId.value = snap.models.active_model_id || activeModelId.value;
+      models.value = snap.models.models ?? [];
+    }
+    if (snap.schemes?.schemes) {
+      schemes.value = snap.schemes.schemes;
+    }
+    if (snap.service) {
+      serviceStatus.value = snap.service;
+    }
+  }
+
   async function refreshCore() {
     try {
-      const st = await api.getStatus();
-      status.value = st;
-      online.value = true;
-      const cfgRes = await api.getConfig();
-      config.value = cfgRes.config;
-      activeModelId.value = cfgRes.model_id || st.model_id;
+      const snap = await api.getStudioSnapshot();
+      applySnapshot(snap);
     } catch {
       online.value = false;
       status.value = null;
@@ -327,6 +346,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     statsRange,
     statsReport,
     diagnostics,
+    serviceStatus,
     loadingStats,
     loadingModels,
     loadingDiagnostics,
@@ -334,6 +354,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     activeSchemeId,
     activeSchemeLabel,
     modelReady,
+    applySnapshot,
     refreshCore,
     refreshStats,
     refreshSchemes,

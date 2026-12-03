@@ -19,12 +19,10 @@ void zeroize_string(std::string& s);
 
 /// 跨平台本地同步 IPC 客户端，供 Fcitx5 与 librime/Weasel 前端共用。
 ///
-/// 具备严格总超时、离线冷却退避，并在 Windows 与 Linux 上均支持端点缺失时按限流策略静默拉起
-/// `otoha-runtime`，连续失败超过 3 次后触发原生系统通知，恢复连接后自动清零计数。
+/// 具备严格总超时、离线冷却退避，并在端点缺失时按限流策略委托 `otohactl service ensure`。
 class IpcClient {
  public:
   using LaunchFn = std::function<bool(const std::string& endpoint)>;
-  using NotifyFn = std::function<void(uint32_t consecutive_failures)>;
 
   IpcClient();
   ~IpcClient();
@@ -41,11 +39,8 @@ class IpcClient {
   /// 带总超时上限的请求-响应往返调用；读超时时主动断连，避免滞后帧错位。
   bool roundtrip(const std::string& json_line, std::string* reply_line, int timeout_ms = 60);
 
-  /// 供单元测试注入自定义的拉起、通知回调与冷却时间。
-  void set_autostart_hooks_for_test(LaunchFn launcher, NotifyFn notifier,
-                                    uint64_t cooldown_us = 5000000ULL);
-  uint32_t autostart_failure_count() const { return autostart_failures_; }
-  bool autostart_failure_notified() const { return autostart_failure_notified_; }
+  /// 供单元测试注入自定义拉起钩子与冷却时间。
+  void set_autostart_hooks_for_test(LaunchFn launcher, uint64_t cooldown_us = 5000000ULL);
 
   /// 解析当前平台默认端点（Windows 为当前用户 SID 命名管道，Unix 为 XDG UDS）。
   static std::string resolve_endpoint();
@@ -67,11 +62,7 @@ class IpcClient {
   uint64_t reconnect_at_us_ = 0;
   uint64_t last_autostart_us_ = 0;
   uint64_t autostart_cooldown_us_ = 5000000ULL;
-  uint32_t autostart_failures_ = 0;
-  bool autostart_in_flight_ = false;
-  bool autostart_failure_notified_ = false;
   LaunchFn test_launch_fn_;
-  NotifyFn test_notify_fn_;
   std::string rx_;
 };
 

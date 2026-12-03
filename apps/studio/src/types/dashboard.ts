@@ -38,4 +38,18 @@ export type DashboardPresetId = "minimal" | "efficiency" | "neural_full";
 export interface StudioUiPrefs {
   theme: "dark" | "light";
   dashboard_layout: WidgetLayoutItem[];
+  minimize_to_tray?: boolean;
+  autostart_tray?: boolean;
+}
+
+export interface ServiceStatusSnapshot {
+  platform: string;
+  manager: string;
+  runtime_online: boolean;
+  runtime_service_installed: boolean;
+  runtime_service_enabled: boolean;
+  update_timer_installed: boolean;
+  update_timer_enabled: boolean;
+  runtime_bin: string;
+  ctl_bin: string;
 }
