@@ -3,8 +3,16 @@
 //! 许可证：GPL-3.0-or-later
 //! 作为 `otoha-runtime` 与 `otoha-studio` 的单一数据事实来源。
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
 
 fn default_true() -> bool {
     true
@@ -44,6 +52,15 @@ fn default_candidate_page_size() -> usize {
 }
 fn default_classic_short_lexicon_max_chars() -> usize {
     2
+}
+fn default_model_update_scope() -> String {
+    "preferred".to_owned()
+}
+fn default_update_channel() -> String {
+    "stable".to_owned()
+}
+fn default_auto_download_app_update() -> bool {
+    cfg!(windows)
 }
 fn default_punct_auto_commit_keys() -> Vec<String> {
     vec![
@@ -132,6 +149,148 @@ impl Default for ToolsConfig {
     }
 }
 
+/// 在线更新与遥测用户偏好（持久化于主配置 `config.json` 的 `updater` 字段）。
+///
+/// 仅保存用户可编辑的声明式偏好（纯数据，零网络依赖）：`otoha-runtime` 仅负责原子存储与归一化，
+/// 实际网络请求、目录验签与定时检查全部由 `otohactl` 负责。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdaterConfig {
+    /// 用户是否已完成首次联网授权选择（为 `false` 前绝不发起任何网络请求）。
+    #[serde(default)]
+    pub consent_decided: bool,
+    /// 是否允许 `otohactl` 联网获取签名更新目录与官方公告。
+    #[serde(default)]
+    pub update_check_enabled: bool,
+    /// 是否额外允许每日至多一次发送匿名可重置 UUID 心跳。
+    #[serde(default)]
+    pub telemetry_enabled: bool,
+    /// 是否在检测到兼容首选模型更新时自动下载并热切换。
+    #[serde(default = "default_true")]
+    pub auto_update_model: bool,
+    /// 模型自动更新范围：`"preferred"`（跟随官方首选）或 `"current_track"`（跟随当前轨道推荐）。
+    #[serde(default = "default_model_update_scope")]
+    pub model_update_scope: String,
+    /// Windows 端检测到首选程序更新时是否后台预下载安装包（非 Windows 强制 `false`）。
+    #[serde(default = "default_auto_download_app_update")]
+    pub auto_download_app_update: bool,
+    /// 更新通道：`"stable"` 或 `"beta"`。
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    /// 用户手动切换回非首选模型时记录的钉选 ID，防止被后台自动切回。
+    #[serde(default)]
+    pub pinned_model_id: Option<String>,
+    /// 可选自定义更新服务基址（HTTPS），留空则使用编译期内置地址。
+    #[serde(default)]
+    pub custom_endpoint: Option<String>,
+}
+
+impl Default for UpdaterConfig {
+    fn default() -> Self {
+        Self {
+            consent_decided: false,
+            update_check_enabled: false,
+            telemetry_enabled: false,
+            auto_update_model: true,
+            model_update_scope: default_model_update_scope(),
+            auto_download_app_update: default_auto_download_app_update(),
+            channel: default_update_channel(),
+            pinned_model_id: None,
+            custom_endpoint: None,
+        }
+    }
+}
+
+impl UpdaterConfig {
+    /// 归一化更新偏好并强制执行跨平台安全约束。
+    pub fn sanitize(&mut self) {
+        if !self.update_check_enabled {
+            self.telemetry_enabled = false;
+        }
+        if !cfg!(windows) {
+            self.auto_download_app_update = false;
+        }
+        if !matches!(self.model_update_scope.as_str(), "preferred" | "current_track") {
+            self.model_update_scope = default_model_update_scope();
+        }
+        if !matches!(self.channel.as_str(), "stable" | "beta") {
+            self.channel = default_update_channel();
+        }
+        if let Some(pin) = &mut self.pinned_model_id {
+            let trimmed = pin.trim().to_owned();
+            if trimmed.is_empty() {
+                self.pinned_model_id = None;
+            } else {
+                *pin = trimmed;
+            }
+        }
+        if let Some(ep) = &mut self.custom_endpoint {
+            let trimmed = ep.trim().trim_end_matches('/').to_owned();
+            if trimmed.is_empty() {
+                self.custom_endpoint = None;
+            } else {
+                *ep = trimmed;
+            }
+        }
+    }
+
+    /// 应用增量更新偏好补丁。
+    pub fn apply_patch(&mut self, patch: UpdaterConfigPatch) {
+        if let Some(v) = patch.consent_decided {
+            self.consent_decided = v;
+        }
+        if let Some(v) = patch.update_check_enabled {
+            self.update_check_enabled = v;
+            if !v {
+                self.telemetry_enabled = false;
+            }
+        }
+        if let Some(v) = patch.telemetry_enabled {
+            self.telemetry_enabled = v && self.update_check_enabled;
+        }
+        if let Some(v) = patch.auto_update_model {
+            self.auto_update_model = v;
+        }
+        if let Some(v) = patch.model_update_scope {
+            self.model_update_scope = v;
+        }
+        if let Some(v) = patch.auto_download_app_update {
+            self.auto_download_app_update = v;
+        }
+        if let Some(v) = patch.channel {
+            self.channel = v;
+        }
+        if let Some(v) = patch.pinned_model_id {
+            self.pinned_model_id = v;
+        }
+        if let Some(v) = patch.custom_endpoint {
+            self.custom_endpoint = v;
+        }
+    }
+}
+
+/// 在线更新偏好增量补丁（`pinned_model_id` / `custom_endpoint` 区分省略与显式置 `null`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdaterConfigPatch {
+    #[serde(default)]
+    pub consent_decided: Option<bool>,
+    #[serde(default)]
+    pub update_check_enabled: Option<bool>,
+    #[serde(default)]
+    pub telemetry_enabled: Option<bool>,
+    #[serde(default)]
+    pub auto_update_model: Option<bool>,
+    #[serde(default)]
+    pub model_update_scope: Option<String>,
+    #[serde(default)]
+    pub auto_download_app_update: Option<bool>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub pinned_model_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub custom_endpoint: Option<Option<String>>,
+}
+
 /// 完整运行时配置（持久化至 `~/.config/otoha/config.json`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RuntimeConfig {
@@ -217,6 +376,9 @@ pub struct RuntimeConfig {
     /// 短词跳过神经推理、直出传统词库的最大字数阈值（范围 `1..=4`，默认 `2`）。
     #[serde(default = "default_classic_short_lexicon_max_chars")]
     pub classic_short_lexicon_max_chars: usize,
+    /// 在线更新与遥测用户偏好（`otoha-runtime` 仅存储不联网，由 `otohactl` 消费）。
+    #[serde(default)]
+    pub updater: UpdaterConfig,
 }
 
 impl Default for RuntimeConfig {
@@ -254,6 +416,7 @@ impl Default for RuntimeConfig {
             scheme_uses_semicolon: false,
             classic_short_lexicon_enabled: false,
             classic_short_lexicon_max_chars: default_classic_short_lexicon_max_chars(),
+            updater: UpdaterConfig::default(),
         }
     }
 }
@@ -330,6 +493,105 @@ impl RuntimeConfig {
             .collect();
         self.stats_excluded_apps = stats_dedup.into_iter().collect();
         self.classic_short_lexicon_max_chars = self.classic_short_lexicon_max_chars.clamp(1, 4);
+        self.updater.sanitize();
+    }
+
+    /// 将 `ConfigPatch` 增量应用到当前配置并执行合法性归一化。
+    pub fn apply_patch(&mut self, patch: ConfigPatch) {
+        if let Some(v) = patch.enabled {
+            self.enabled = v;
+        }
+        if let Some(v) = patch.input_scheme {
+            self.input_scheme = v;
+        }
+        if let Some(v) = patch.fuzzy_pinyin {
+            self.fuzzy_pinyin = v;
+        }
+        if let Some(v) = patch.beam_width {
+            self.beam_width = v;
+        }
+        if let Some(v) = patch.beam_prune_gap {
+            self.beam_prune_gap = v;
+        }
+        if let Some(v) = patch.max_segmentation_paths {
+            self.max_segmentation_paths = v;
+        }
+        if let Some(v) = patch.second_sentence_margin {
+            self.second_sentence_margin = v;
+        }
+        if let Some(v) = patch.max_word_candidates {
+            self.max_word_candidates = v;
+        }
+        if let Some(v) = patch.partial_completion_enabled {
+            self.partial_completion_enabled = v;
+        }
+        if let Some(v) = patch.abbr_pinyin_enabled {
+            self.abbr_pinyin_enabled = v;
+        }
+        if let Some(v) = patch.sentence_cycle_key {
+            self.sentence_cycle_key = v;
+        }
+        if let Some(v) = patch.sentence_cycle_diff_badge {
+            self.sentence_cycle_diff_badge = v;
+        }
+        if let Some(v) = patch.sentence_cycle_hint_margin {
+            self.sentence_cycle_hint_margin = v;
+        }
+        if let Some(v) = patch.sentence_cycle_hint_delay_ms {
+            self.sentence_cycle_hint_delay_ms = v;
+        }
+        if let Some(v) = patch.traditional_chinese {
+            self.traditional_chinese = v;
+        }
+        if let Some(v) = patch.punct_auto_commit {
+            self.punct_auto_commit = v;
+        }
+        if let Some(v) = patch.punct_auto_commit_keys {
+            self.punct_auto_commit_keys = v;
+        }
+        if let Some(v) = patch.smart_number_punct {
+            self.smart_number_punct = v;
+        }
+        if let Some(v) = patch.comma_period_paging {
+            self.comma_period_paging = v;
+        }
+        if let Some(v) = patch.select_char_brackets {
+            self.select_char_brackets = v;
+        }
+        if let Some(v) = patch.candidate_nav_mode {
+            self.candidate_nav_mode = v;
+        }
+        if let Some(v) = patch.candidate_page_size {
+            self.candidate_page_size = v;
+        }
+        if let Some(v) = patch.inline_preedit {
+            self.inline_preedit = v;
+        }
+        if let Some(v) = patch.candidate_underline {
+            self.candidate_underline = v;
+        }
+        if let Some(v) = patch.tools_enabled {
+            self.tools_enabled = v;
+        }
+        if let Some(v) = patch.stats_enabled {
+            self.stats_enabled = v;
+        }
+        if let Some(v) = patch.excluded_apps {
+            self.excluded_apps = v;
+        }
+        if let Some(v) = patch.stats_excluded_apps {
+            self.stats_excluded_apps = v;
+        }
+        if let Some(v) = patch.classic_short_lexicon_enabled {
+            self.classic_short_lexicon_enabled = v;
+        }
+        if let Some(v) = patch.classic_short_lexicon_max_chars {
+            self.classic_short_lexicon_max_chars = v;
+        }
+        if let Some(u) = patch.updater {
+            self.updater.apply_patch(u);
+        }
+        self.sanitize();
     }
 
     /// 判断应用是否属于「隐私直通应用」（完全禁用输入法与统计）。
@@ -384,6 +646,8 @@ pub struct ConfigPatch {
     pub stats_excluded_apps: Option<Vec<String>>,
     pub classic_short_lexicon_enabled: Option<bool>,
     pub classic_short_lexicon_max_chars: Option<usize>,
+    #[serde(default)]
+    pub updater: Option<UpdaterConfigPatch>,
 }
 
 
@@ -567,6 +831,56 @@ mod tests {
         assert!(cfg.is_stats_excluded("keepassxc"));
         assert!(!cfg.is_excluded("wechat"));
         assert!(cfg.is_stats_excluded("wechat"));
+    }
+
+    #[test]
+    fn updater_config_patch_distinguishes_absent_null_and_value() {
+        let mut cfg = RuntimeConfig::default();
+        assert!(!cfg.updater.consent_decided);
+        assert!(!cfg.updater.update_check_enabled);
+        assert!(!cfg.updater.telemetry_enabled);
+        assert!(cfg.updater.auto_update_model);
+        assert_eq!(cfg.updater.channel, "stable");
+
+        // 设置更新偏好与钉选模型
+        let p1: ConfigPatch = serde_json::from_str(
+            r#"{
+                "updater": {
+                    "consent_decided": true,
+                    "update_check_enabled": true,
+                    "telemetry_enabled": true,
+                    "pinned_model_id": "otoha-20261202y",
+                    "custom_endpoint": "https://mirror.example.com/"
+                }
+            }"#,
+        )
+        .unwrap();
+        cfg.apply_patch(p1);
+        assert!(cfg.updater.consent_decided);
+        assert!(cfg.updater.update_check_enabled);
+        assert!(cfg.updater.telemetry_enabled);
+        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-20261202y"));
+        assert_eq!(
+            cfg.updater.custom_endpoint.as_deref(),
+            Some("https://mirror.example.com")
+        );
+
+        // 省略 pinned_model_id 不应清空已钉选值
+        let p2: ConfigPatch =
+            serde_json::from_str(r#"{"updater":{"channel":"beta"}}"#).unwrap();
+        cfg.apply_patch(p2);
+        assert_eq!(cfg.updater.channel, "beta");
+        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-20261202y"));
+
+        // 显式传 null 应清空 pinned_model_id；关闭 update_check_enabled 应联动关闭遥测
+        let p3: ConfigPatch = serde_json::from_str(
+            r#"{"updater":{"pinned_model_id":null,"update_check_enabled":false}}"#,
+        )
+        .unwrap();
+        cfg.apply_patch(p3);
+        assert_eq!(cfg.updater.pinned_model_id, None);
+        assert!(!cfg.updater.update_check_enabled);
+        assert!(!cfg.updater.telemetry_enabled);
     }
 }
 

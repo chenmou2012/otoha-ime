@@ -1,5 +1,8 @@
 //! 命令行子命令入口与参数分发层。
 //!
+//! 对外聚焦核心引擎原语（`serve` / `infer` / `check` / `import` / `shutdown`）；
+//! 日常管理、模型下载切换、诊断与更新请使用 `otohactl`。原 `rpc.rs` 中的调试子命令作为隐藏兼容入口保留。
+//!
 //! 许可证：GPL-3.0-or-later
 
 mod check;
@@ -11,13 +14,13 @@ use crate::{daemon, transport};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
+const USAGE: &str =
+    "用法: otoha-runtime serve|infer|check|import|shutdown ...（日常管理与更新请使用 otohactl）";
+
 /// 解析进程命令行参数并分发至对应子命令。
 pub fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    ensure!(
-        args.len() >= 2,
-        "用法: otoha-runtime status|config|models|schemes|stats|diagnostics|compose|shutdown|switch-model|import|check|infer|serve ..."
-    );
+    ensure!(args.len() >= 2, "{USAGE}");
 
     if rpc::try_dispatch(&args)? {
         return Ok(());
@@ -39,9 +42,6 @@ pub fn run() -> Result<()> {
                 .unwrap_or_else(transport::default_endpoint);
             daemon::serve(&args[2], endpoint)
         }
-        _ => anyhow::bail!(
-            "未知子命令 `{}`；用法: otoha-runtime status|config|models|schemes|stats|diagnostics|compose|shutdown|switch-model|import|check|infer|serve ...",
-            args[1]
-        ),
+        _ => anyhow::bail!("未知子命令 `{}`；{USAGE}", args[1]),
     }
 }

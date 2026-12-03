@@ -30,7 +30,7 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
     match message {
         Message::Status => handle_status(shared, writer),
         Message::GetConfig => handle_get_config(shared, writer),
-        Message::UpdateConfig { patch } => handle_update_config(patch, shared, writer),
+        Message::UpdateConfig { patch } => handle_update_config(*patch, shared, writer),
         Message::ListModels => handle_list_models(shared, writer),
         Message::SwitchModel { model_id } => handle_switch_model(model_id, shared, writer),
         Message::ImportModel { source_path } => handle_import_model(source_path, shared, writer),

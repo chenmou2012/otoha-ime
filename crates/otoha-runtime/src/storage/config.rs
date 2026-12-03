@@ -8,6 +8,7 @@ pub use otoha_protocol::types::{
 };
 
 use anyhow::Result;
+use otoha_protocol::lock::{config_lock_path_for, lock_exclusive};
 use std::{fs, path::PathBuf, sync::Mutex};
 
 struct Inner {
@@ -23,6 +24,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn load(path: PathBuf, initial_model_id: String) -> Self {
+        let _guard = lock_exclusive(&config_lock_path_for(&path)).ok();
         let mut cfg = fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<RuntimeConfig>(&b).ok())
@@ -66,97 +68,8 @@ impl ConfigStore {
     pub fn apply_patch(&self, patch: ConfigPatch) -> Result<(u64, RuntimeConfig)> {
         let mut g = self.inner.lock().unwrap();
         let mut next = g.config.clone();
-        if let Some(v) = patch.enabled {
-            next.enabled = v;
-        }
-        if let Some(v) = patch.input_scheme {
-            next.input_scheme = v;
-        }
-        if let Some(v) = patch.fuzzy_pinyin {
-            next.fuzzy_pinyin = v;
-        }
-        if let Some(v) = patch.beam_width {
-            next.beam_width = v;
-        }
-        if let Some(v) = patch.beam_prune_gap {
-            next.beam_prune_gap = v;
-        }
-        if let Some(v) = patch.max_segmentation_paths {
-            next.max_segmentation_paths = v;
-        }
-        if let Some(v) = patch.second_sentence_margin {
-            next.second_sentence_margin = v;
-        }
-        if let Some(v) = patch.max_word_candidates {
-            next.max_word_candidates = v;
-        }
-        if let Some(v) = patch.partial_completion_enabled {
-            next.partial_completion_enabled = v;
-        }
-        if let Some(v) = patch.abbr_pinyin_enabled {
-            next.abbr_pinyin_enabled = v;
-        }
-        if let Some(v) = patch.sentence_cycle_key {
-            next.sentence_cycle_key = v;
-        }
-        if let Some(v) = patch.sentence_cycle_diff_badge {
-            next.sentence_cycle_diff_badge = v;
-        }
-        if let Some(v) = patch.sentence_cycle_hint_margin {
-            next.sentence_cycle_hint_margin = v;
-        }
-        if let Some(v) = patch.sentence_cycle_hint_delay_ms {
-            next.sentence_cycle_hint_delay_ms = v;
-        }
-        if let Some(v) = patch.traditional_chinese {
-            next.traditional_chinese = v;
-        }
-        if let Some(v) = patch.punct_auto_commit {
-            next.punct_auto_commit = v;
-        }
-        if let Some(v) = patch.punct_auto_commit_keys {
-            next.punct_auto_commit_keys = v;
-        }
-        if let Some(v) = patch.smart_number_punct {
-            next.smart_number_punct = v;
-        }
-        if let Some(v) = patch.comma_period_paging {
-            next.comma_period_paging = v;
-        }
-        if let Some(v) = patch.select_char_brackets {
-            next.select_char_brackets = v;
-        }
-        if let Some(v) = patch.candidate_nav_mode {
-            next.candidate_nav_mode = v;
-        }
-        if let Some(v) = patch.candidate_page_size {
-            next.candidate_page_size = v;
-        }
-        if let Some(v) = patch.inline_preedit {
-            next.inline_preedit = v;
-        }
-        if let Some(v) = patch.candidate_underline {
-            next.candidate_underline = v;
-        }
-        if let Some(v) = patch.tools_enabled {
-            next.tools_enabled = v;
-        }
-        if let Some(v) = patch.stats_enabled {
-            next.stats_enabled = v;
-        }
-        if let Some(v) = patch.excluded_apps {
-            next.excluded_apps = v;
-        }
-        if let Some(v) = patch.stats_excluded_apps {
-            next.stats_excluded_apps = v;
-        }
-        if let Some(v) = patch.classic_short_lexicon_enabled {
-            next.classic_short_lexicon_enabled = v;
-        }
-        if let Some(v) = patch.classic_short_lexicon_max_chars {
-            next.classic_short_lexicon_max_chars = v;
-        }
-        next.sanitize();
+        next.apply_patch(patch);
+        let _guard = lock_exclusive(&config_lock_path_for(&self.path))?;
         crate::storage::write_atomic_json_private(&self.path, &next)?;
         g.config = next.clone();
         g.version += 1;
@@ -168,6 +81,7 @@ impl ConfigStore {
         let mut next = g.config.clone();
         next.active_model_id = model_id;
         next.sanitize();
+        let _guard = lock_exclusive(&config_lock_path_for(&self.path))?;
         crate::storage::write_atomic_json_private(&self.path, &next)?;
         g.config = next.clone();
         g.version += 1;

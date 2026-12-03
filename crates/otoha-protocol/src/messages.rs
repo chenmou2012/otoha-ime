@@ -210,7 +210,7 @@ pub enum Message {
     Status,
     GetConfig,
     UpdateConfig {
-        patch: ConfigPatch,
+        patch: Box<ConfigPatch>,
     },
     ListModels,
     SwitchModel {
