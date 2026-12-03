@@ -17,6 +17,8 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../common" "${CMAKE_CURRENT_BINARY
 # 仅链接公开稳定的 Fcitx5Core、otoha_common 与单头文件 nlohmann/json，零 librime 依赖。
 add_library(otoha MODULE
     otoha_engine.cpp
+    otoha_panel.cpp
+    otoha_key_handler.cpp
 )
 set_target_properties(otoha PROPERTIES
     PREFIX "lib"
@@ -58,6 +60,10 @@ if(BUILD_TESTING)
     add_executable(test_ipc_autostart test_ipc_autostart.cpp)
     target_link_libraries(test_ipc_autostart PRIVATE otoha_common)
     add_test(NAME test_ipc_autostart COMMAND test_ipc_autostart)
+
+    add_executable(test_common_utils test_common_utils.cpp)
+    target_link_libraries(test_common_utils PRIVATE otoha_common)
+    add_test(NAME test_common_utils COMMAND test_common_utils)
 
     find_package(Fcitx5ModuleTestFrontend QUIET)
     if(Fcitx5ModuleTestFrontend_FOUND)

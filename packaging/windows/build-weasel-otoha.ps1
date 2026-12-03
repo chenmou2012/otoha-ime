@@ -94,11 +94,19 @@ if (-not (Test-Path (Join-Path $WeaselDir "librime\CMakeLists.txt"))) {
 # 2. 将 Otoha 极薄 Rime 插件与跨前端共享核心源码注入 librime/plugins/otoha/
 $PluginDir = Join-Path $WeaselDir "librime\plugins\otoha"
 New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\weasel_runtime.h") (Join-Path $PluginDir "weasel_runtime.h")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\weasel_runtime.cpp") (Join-Path $PluginDir "weasel_runtime.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\processor.cpp") (Join-Path $PluginDir "processor.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\translator.cpp") (Join-Path $PluginDir "translator.cpp")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\module.cpp") (Join-Path $PluginDir "module.cpp")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\common\ipc_client.h") (Join-Path $PluginDir "ipc_client.h")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\common\ipc_client.cpp") (Join-Path $PluginDir "ipc_client.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\runtime_autostart.h") (Join-Path $PluginDir "runtime_autostart.h")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\runtime_autostart.cpp") (Join-Path $PluginDir "runtime_autostart.cpp")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\common\client_core.h") (Join-Path $PluginDir "client_core.h")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\common\client_core.cpp") (Join-Path $PluginDir "client_core.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\preedit_utils.h") (Join-Path $PluginDir "preedit_utils.h")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\preedit_utils.cpp") (Join-Path $PluginDir "preedit_utils.cpp")
 
 # 准备单头文件 nlohmann/json.hpp（v3.11.3，带 SHA-256 校验）
 $JsonDst = Join-Path $PluginDir "json.hpp"
@@ -122,7 +130,16 @@ $PluginCmake = @"
 # 许可证：GPL-3.0-or-later
 set(plugin_name rime-otoha)
 set(plugin_objs `$<TARGET_OBJECTS:rime-otoha-objs>)
-add_library(rime-otoha-objs OBJECT module.cpp ipc_client.cpp client_core.cpp)
+add_library(rime-otoha-objs OBJECT
+  module.cpp
+  weasel_runtime.cpp
+  processor.cpp
+  translator.cpp
+  ipc_client.cpp
+  runtime_autostart.cpp
+  client_core.cpp
+  preedit_utils.cpp
+)
 target_include_directories(rime-otoha-objs PRIVATE `${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(rime-otoha-objs PRIVATE cxx_std_17)
 if(MSVC)

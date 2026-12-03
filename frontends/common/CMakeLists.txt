@@ -6,7 +6,9 @@ cmake_minimum_required(VERSION 3.18)
 if(NOT TARGET otoha_common)
   add_library(otoha_common STATIC
     "${CMAKE_CURRENT_LIST_DIR}/ipc_client.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/runtime_autostart.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/client_core.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/preedit_utils.cpp"
   )
   set_target_properties(otoha_common PROPERTIES
     POSITION_INDEPENDENT_CODE ON

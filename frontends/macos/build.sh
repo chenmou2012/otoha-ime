@@ -88,7 +88,10 @@ swiftc \
   "$MACOS_DIR/Sources/OtohaTypes.swift" \
   "$MACOS_DIR/Sources/OtohaIPC.swift" \
   "$MACOS_DIR/Sources/CandidatePanel.swift" \
+  "$MACOS_DIR/Sources/OtohaSharedEngine.swift" \
   "$MACOS_DIR/Sources/OtohaInputController.swift" \
+  "$MACOS_DIR/Sources/OtohaKeyHandler.swift" \
+  "$MACOS_DIR/Sources/OtohaPanelAndTelemetry.swift" \
   "$MACOS_DIR/Sources/main.swift" \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"

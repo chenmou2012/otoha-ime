@@ -5,6 +5,7 @@
 
 #include "client_core.h"
 #include "ipc_client.h"
+#include "preedit_utils.h"
 
 #include <fcitx-utils/event.h>
 #include <fcitx/action.h>
@@ -68,8 +69,7 @@ class OtohaState : public fcitx::InputContextProperty {
   bool shift_pressed_alone_ = false;
   uint64_t shift_press_us_ = 0;
   fcitx::KeySym shift_sym_ = FcitxKey_None;
-  bool quote_double_open_ = false;
-  bool quote_single_open_ = false;
+  otoha::QuoteState quotes_;
   bool last_key_was_digit_ = false;
 
   bool privacy_synced_ = false;
@@ -144,7 +144,6 @@ class OtohaEngine final : public fcitx::InputMethodEngineV2 {
                            size_t candidate_index, const std::string& trailing_punct,
                            bool punct_auto_commit);
   void reportAbortTelemetry(fcitx::InputContext* ic, OtohaState* st);
-  std::string mapPunctuation(OtohaState* st, char ascii_ch) const;
   static bool isSensitive(fcitx::InputContext* ic);
 
   fcitx::Instance* instance_;

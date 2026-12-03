@@ -1,0 +1,414 @@
+// Otoha macOS 键盘事件分发与预编辑光标、退格、选词翻页及标点顶屏处理。
+//
+// 许可证：GPL-3.0-or-later
+
+import Cocoa
+import InputMethodKit
+
+extension OtohaInputController {
+    func handleKeyEvent(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event = event else { return false }
+        let client: (any IMKTextInput)? = (sender as? (any IMKTextInput)) ?? self.client()
+        activeClient = client
+
+        // 1. 密码框 / 排除应用立即透传并清理会话
+        let appId = clientBundleId(client)
+        let sensitive = isSensitiveInput()
+        let excluded = isExcludedApp(appId)
+        if sensitive || excluded {
+            syncPrivacy(sensitive: sensitive, excluded: excluded)
+            if !raw.isEmpty {
+                clearSession(client: client, sendClear: true)
+            }
+            return false
+        }
+
+        guard event.type == .keyDown else { return false }
+
+        if shared.asciiMode {
+            lastKeyWasDigit = false
+            return false
+        }
+
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let keyCode = event.keyCode
+        let chars = event.characters ?? ""
+        let charsIgnoring = event.charactersIgnoringModifiers ?? ""
+        let hasShift = mods.contains(.shift)
+
+        // 2. Control+. 快速切换中文/半角英文标点（对齐 Linux/Windows 端）
+        if mods == [.control] && (keyCode == 47 || charsIgnoring == ".") {
+            shared.asciiPunct.toggle()
+            lastKeyWasDigit = false
+            let anchor = queryAnchorRect(client: client)
+            shared.modeToast.show(
+                label: shared.asciiPunct ? "." : "。",
+                isChinese: !shared.asciiPunct,
+                anchorRect: anchor
+            )
+            return true
+        }
+
+        let isBackspace = (keyCode == 51)
+        let isWordBackspace = !raw.isEmpty && isBackspace && (mods == [.control] || mods == [.option])
+
+        // 存在 Command / Control / Option 快捷键时（除组句期 Ctrl/Option+Backspace 外）直接透传给宿主应用
+        if !mods.intersection([.command, .control, .option]).isEmpty && !isWordBackspace {
+            lastKeyWasDigit = false
+            return false
+        }
+
+        // 3. 空输入态
+        if raw.isEmpty {
+            _ = shared.ensureSynced(forcePoll: true)
+            if isExcludedApp(appId) {
+                lastKeyWasDigit = false
+                syncPrivacy(sensitive: false, excluded: true)
+                return false
+            }
+
+            if !hasShift, chars.count == 1, let ch = chars.first, ch >= "0", ch <= "9" {
+                lastKeyWasDigit = true
+                return false
+            }
+
+            if !shared.asciiPunct && shared.config.smartNumberPunct && lastKeyWasDigit && (chars == "." || chars == ":") {
+                lastKeyWasDigit = false
+                insertCommitted(chars, client: client)
+                return true
+            }
+            lastKeyWasDigit = false
+
+            if chars == "=" && !hasShift && shared.config.toolsCalculator {
+                raw.append("=")
+                cursor = raw.utf8.count
+                composeAndRender(client: client, isCycleOrHint: false)
+                return true
+            }
+
+            if !hasShift, chars.count == 1, let ch = chars.first, ch >= "a", ch <= "z" {
+                raw.append(ch)
+                cursor = raw.utf8.count
+                keystrokes += 1
+                composeAndRender(client: client, isCycleOrHint: false)
+                return true
+            }
+
+            if !shared.asciiPunct, chars.count == 1, let ch = chars.first, ch.isASCII {
+                if let mapped = OtohaText.mapPunctuation(
+                    ch,
+                    doubleQuoteOpen: &doubleQuoteOpen,
+                    singleQuoteOpen: &singleQuoteOpen
+                ) {
+                    insertCommitted(mapped, client: client)
+                    return true
+                }
+            }
+            return false
+        }
+
+        // 4. 组句中：Esc / Backspace / Forward Delete / Return
+        if keyCode == 53 { // Escape
+            reportAbortTelemetry(appId: appId)
+            clearSession(client: client, sendClear: true)
+            return true
+        }
+
+        if isBackspace {
+            handleBackspace(wordDelete: isWordBackspace, client: client)
+            return true
+        }
+
+        if keyCode == 117 { // Forward Delete
+            handleForwardDelete(client: client)
+            return true
+        }
+
+        if keyCode == 36 || keyCode == 76 { // Return / Numpad Enter
+            let tail = rawSuffix(from: segStart)
+            let commitText = confirmed.isEmpty ? raw : (confirmed + tail)
+            clearSession(client: client, sendClear: true)
+            insertCommitted(commitText, client: client)
+            return true
+        }
+
+        // 4.5 竖排候选模式下，Left/Right/Home/End 直接移动预编辑光标以便修改中间拼写
+        let horiz = shared.config.candidateNavMode != "vertical"
+        if !horiz {
+            let clampedSegStart = min(segStart, raw.utf8.count)
+            let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+            if keyCode == 123 { // Left
+                if cur > clampedSegStart {
+                    cursor = cur - 1
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 124 { // Right
+                if cur < raw.utf8.count {
+                    cursor = cur + 1
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 115 { // Home
+                if cur != clampedSegStart {
+                    cursor = clampedSegStart
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 119 { // End
+                if cur != raw.utf8.count {
+                    cursor = raw.utf8.count
+                    renderPanel(client: client)
+                }
+                return true
+            }
+        }
+
+        // 5. 计算器与 Unicode `u+` 编码续写（按当前光标位置插入）
+        if raw.first == "=", shared.config.toolsCalculator, chars.count == 1, let ch = chars.first,
+           OtohaText.isCalcChar(ch)
+        {
+            insertAsciiAtCursor(ch)
+            composeAndRender(client: client, isCycleOrHint: false)
+            return true
+        }
+        if shared.config.toolsUnicode {
+            if (raw == "u" || raw == "U") && chars == "+" {
+                insertAsciiAtCursor("+")
+                composeAndRender(client: client, isCycleOrHint: false)
+                return true
+            }
+            if raw.count >= 2 && (raw.hasPrefix("u+") || raw.hasPrefix("U+")),
+               chars.count == 1, let ch = chars.first, OtohaText.isHexChar(ch)
+            {
+                if let lower = String(ch).lowercased().first {
+                    insertAsciiAtCursor(lower)
+                }
+                composeAndRender(client: client, isCycleOrHint: false)
+                return true
+            }
+        }
+
+        // 6. 双拼分号键与常规编码字母（按当前光标位置插入）
+        if chars == ";" && !hasShift && shared.config.schemeUsesSemicolon {
+            insertAsciiAtCursor(";")
+            keystrokes += 1
+            composeAndRender(client: client, isCycleOrHint: false)
+            return true
+        }
+        if !hasShift, chars.count == 1, let ch = chars.first, (ch >= "a" && ch <= "z") || ch == "'" {
+            insertAsciiAtCursor(ch)
+            keystrokes += 1
+            composeAndRender(client: client, isCycleOrHint: false)
+            return true
+        }
+
+        // 7. 离线 / 无模型只读提示态下拦截空格和数字，避免提示文案误上屏
+        if readonlyNotice {
+            return true
+        }
+
+        // 8. 候选选词、翻页、方向键导航、以词定字与 Tab 整句轮换
+        if !candidates.isEmpty {
+            let pageSize = max(3, min(shared.config.candidatePageSize, 9))
+
+            // 空格选择当前高亮候选
+            if keyCode == 49 {
+                selectCandidate(at: highlightedIndex, client: client)
+                return true
+            }
+
+            // 数字键 1..=9（含小键盘）选当前页候选
+            if !hasShift, charsIgnoring.count == 1, let ch = charsIgnoring.first, ch >= "1", ch <= "9" {
+                let idxInPage = Int(ch.asciiValue! - Character("1").asciiValue!)
+                if idxInPage < pageSize {
+                    let globalIdx = pageStart + idxInPage
+                    if globalIdx < candidates.count {
+                        selectCandidate(at: globalIdx, client: client)
+                    }
+                }
+                return true
+            }
+
+            // 翻页：PageUp/PageDown、-/=、可选 ,/.
+            let isPagePrev = keyCode == 116 || (!hasShift && chars == "-")
+                || (shared.config.commaPeriodPaging && !hasShift && chars == ",")
+            let isPageNext = keyCode == 121 || (!hasShift && chars == "=")
+                || (shared.config.commaPeriodPaging && !hasShift && chars == ".")
+            if isPagePrev {
+                if pageStart > 0 {
+                    pageStart = max(0, pageStart - pageSize)
+                    highlightedIndex = pageStart
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if isPageNext {
+                if pageStart + pageSize < candidates.count {
+                    pageStart += pageSize
+                    highlightedIndex = pageStart
+                    renderPanel(client: client)
+                }
+                return true
+            }
+
+            // 方向键导航（Left=123, Right=124, Down=125, Up=126）
+            let movePrev = (horiz && (keyCode == 123 || keyCode == 126)) || (!horiz && keyCode == 126)
+            let moveNext = (horiz && (keyCode == 124 || keyCode == 125)) || (!horiz && keyCode == 125)
+            if movePrev {
+                if highlightedIndex > 0 {
+                    highlightedIndex -= 1
+                    pageStart = (highlightedIndex / pageSize) * pageSize
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if moveNext {
+                if highlightedIndex + 1 < candidates.count {
+                    highlightedIndex += 1
+                    pageStart = (highlightedIndex / pageSize) * pageSize
+                    renderPanel(client: client)
+                }
+                return true
+            }
+
+            // `[` / `]` 以词定字
+            if shared.config.selectCharBrackets && !hasShift && (chars == "[" || chars == "]") {
+                if highlightedIndex < candidates.count {
+                    let word = candidates[highlightedIndex].text
+                    let picked = (chars == "[") ? OtohaText.firstChar(word) : OtohaText.lastChar(word)
+                    if !picked.isEmpty {
+                        let finalText = confirmed + picked
+                        clearSession(client: client, sendClear: true)
+                        insertCommitted(finalText, client: client)
+                        return true
+                    }
+                }
+            }
+
+            // Tab / 反引号整句原地轮换
+            let cycleDir = matchCycleKey(keyCode: keyCode, chars: chars, hasShift: hasShift)
+            if cycleDir != 0 {
+                if sentenceCount >= 2 {
+                    cycleIndex = (cycleDir > 0)
+                        ? ((cycleIndex + 1) % sentenceCount)
+                        : ((cycleIndex + sentenceCount - 1) % sentenceCount)
+                    tabCycles += 1
+                    composeAndRender(client: client, isCycleOrHint: true)
+                }
+                return true
+            }
+
+            // 标点一键顶屏与半角符号/大写字母自动顶屏（半角标点态下直接原样输出 ASCII 标点）
+            if chars.count == 1, let ch = chars.first, ch.isASCII, let ascii = ch.asciiValue, ascii >= 0x20 && ascii < 0x7F {
+                if !shared.asciiPunct, let punct = OtohaText.mapPunctuation(
+                    ch,
+                    doubleQuoteOpen: &doubleQuoteOpen,
+                    singleQuoteOpen: &singleQuoteOpen
+                ) {
+                    let keyStr = String(ch)
+                    if OtohaText.autoCommitCandidateKeys.contains(keyStr) {
+                        if !shared.config.punctAutoCommit || !shared.config.punctAutoCommitKeys.contains(keyStr) {
+                            return true
+                        }
+                        selectCandidate(at: highlightedIndex, client: client, trailingPunct: punct, punctAutoCommit: true)
+                        return true
+                    }
+                    selectCandidate(at: highlightedIndex, client: client, trailingPunct: punct, punctAutoCommit: false)
+                    return true
+                }
+                selectCandidate(at: highlightedIndex, client: client, trailingPunct: String(ch), punctAutoCommit: false)
+                lastKeyWasDigit = (ch >= "0" && ch <= "9")
+                return true
+            }
+        }
+
+        // 组句期间吞掉未映射字符，避免漏字打断编码
+        return true
+    }
+
+    private func matchCycleKey(keyCode: UInt16, chars: String, hasShift: Bool) -> Int {
+        switch shared.config.sentenceCycleKey {
+        case "off":
+            return 0
+        case "tab":
+            if keyCode == 48 { // Tab (Shift+Tab 在 macOS keyCode 仍为 48)
+                return hasShift ? -1 : 1
+            }
+            return 0
+        case "grave":
+            if chars == "~" { return -1 }
+            if chars == "`" { return hasShift ? -1 : 1 }
+            return 0
+        default:
+            return 0
+        }
+    }
+
+    private func insertAsciiAtCursor(_ ch: Character) {
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        let utf8 = raw.utf8
+        let idx = utf8.index(utf8.startIndex, offsetBy: cur)
+        raw.insert(ch, at: idx)
+        cursor = cur + String(ch).utf8.count
+    }
+
+    private func handleBackspace(wordDelete: Bool, client: (any IMKTextInput)?) {
+        backspaces += 1
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        if cur > clampedSegStart {
+            if wordDelete && cur == raw.utf8.count, let cut = prevSyllableCut {
+                let tailLen = raw.utf8.count - clampedSegStart
+                let nextTail = (cut < tailLen) ? cut : max(0, tailLen - 1)
+                raw = truncateUtf8(raw, toByteCount: clampedSegStart + nextTail)
+                cursor = raw.utf8.count
+            } else {
+                let utf8 = raw.utf8
+                let removeIdx = utf8.index(utf8.startIndex, offsetBy: cur - 1)
+                raw.remove(at: removeIdx)
+                cursor = cur - 1
+            }
+            if segStart == raw.utf8.count, let last = confirmedPieces.popLast() {
+                dropConfirmedSuffix(last.text)
+                segStart = last.codeStart
+                cursor = raw.utf8.count
+            }
+        } else if let last = confirmedPieces.popLast() {
+            dropConfirmedSuffix(last.text)
+            segStart = last.codeStart
+            cursor = min(last.codeEnd, raw.utf8.count)
+        }
+
+        if raw.isEmpty {
+            clearSession(client: client, sendClear: true)
+        } else {
+            composeAndRender(client: client, isCycleOrHint: false)
+        }
+    }
+
+    private func handleForwardDelete(client: (any IMKTextInput)?) {
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        guard cur < raw.utf8.count else { return }
+        backspaces += 1
+        let utf8 = raw.utf8
+        let removeIdx = utf8.index(utf8.startIndex, offsetBy: cur)
+        raw.remove(at: removeIdx)
+        cursor = min(cur, raw.utf8.count)
+        if segStart == raw.utf8.count, let last = confirmedPieces.popLast() {
+            dropConfirmedSuffix(last.text)
+            segStart = last.codeStart
+            cursor = raw.utf8.count
+        }
+        if raw.isEmpty {
+            clearSession(client: client, sendClear: true)
+        } else {
+            composeAndRender(client: client, isCycleOrHint: false)
+        }
+    }
+}
