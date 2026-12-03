@@ -30,6 +30,11 @@ cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/target/release/otoha-runtime" "$MACOS_BIN_DIR/otoha-runtime"
 chmod 755 "$MACOS_BIN_DIR/otoha-runtime"
 
+# 拷贝多语言 InfoPlist.strings，确保系统菜单栏与输入法设置显示「Otoha 音羽输入法」而非原始模式 ID
+if [[ -d "$MACOS_DIR/Resources" ]]; then
+  cp -R "$MACOS_DIR/Resources/"* "$RESOURCES_DIR/"
+fi
+
 ICON_SRC="$ROOT/studio/src-tauri/icons/icon.png"
 if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then
   # 生成 16x16pt 标准 Retina 菜单栏多分辨率 TIFF（16px@1x + 32px@2x），

@@ -169,7 +169,7 @@ if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "log
     launchctl bootout "gui/$UID_NUM" "$USER_PLIST" 2>/dev/null || true
     launchctl bootstrap "gui/$UID_NUM" "$USER_PLIST" 2>/dev/null || true
     if command -v swift >/dev/null 2>&1; then
-      swift -e "import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$IM_APP\") as CFURL)" >/dev/null 2>&1 || true
+      swift -e "import Carbon; import Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$IM_APP\") as CFURL)" >/dev/null 2>&1 || true
     fi
   ' || true
 fi
