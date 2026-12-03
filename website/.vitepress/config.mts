@@ -11,7 +11,7 @@ const GITHUB_URL = "https://github.com/sakura-madoromi/otoha-ime";
 export default defineConfig({
   title: "Otoha 音羽输入法",
   description:
-    "运行在本地单核 CPU 上的中文神经整句拼音输入法：推理进程不联网、OMP v1.0 单文件模型包，支持 Linux Fcitx5 与 Windows 10/11。",
+    "运行在本地单核 CPU 上的中文神经整句拼音输入法：推理进程不联网、OMP v1.0 单文件模型包，支持 Linux Fcitx5、Windows 10/11 与 macOS 14+。",
   lang: "zh-CN",
   cleanUrls: true,
   lastUpdated: true,
@@ -92,6 +92,7 @@ export default defineConfig({
           items: [
             { text: "快速上手", link: "/guide/getting-started" },
             { text: "Windows 安装与卸载", link: "/guide/install-windows" },
+            { text: "macOS 安装与卸载", link: "/guide/install-macos" },
             { text: "Linux（Fcitx5）安装", link: "/guide/install-linux" },
             { text: "Studio 与输入体验", link: "/guide/studio-and-models" },
             { text: "更新、公告与匿名统计", link: "/guide/updates-and-announcements" },

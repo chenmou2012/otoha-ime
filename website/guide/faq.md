@@ -22,6 +22,11 @@ description: 安装后无模型待机、与小狼毫共存、SmartScreen 提示�
 
 目前个人开源项目没有购置商业 EV 代码签名证书，Windows Defender SmartScreen 对新发布的 `.exe` 通常会弹出未知发布者警告。建议先按 [独立核验 SHA-256 与 GPG 签名](/security/verification) 核对文件哈希与 [下载中心](/download) 公布值一致，确认无误后再点「更多信息 -> 仍要运行」。
 
+## macOS 打开安装包提示「已损坏」或在输入法列表找不到「Otoha 音羽输入法」
+
+1. **Gatekeeper 隔离提示**：开源预编译包采用本地 ad-hoc 签名，通过浏览器下载的 `.pkg` / `.tar.gz` 会被 macOS 打上 `com.apple.quarantine` 隔离属性。推荐使用 [macOS 安装指南](/guide/install-macos) 中的终端一键安装脚本，或在打开前执行 `xattr -d com.apple.quarantine ~/Downloads/Otoha-*-macos-arm64.pkg`。
+2. **输入法列表未刷新**：若安装后在「系统设置 -> 键盘 -> 输入法 -> 编辑…」中尚未看到「Otoha 音羽输入法」，请注销并重新登录当前 macOS 用户会话。
+
 ## Linux 装完 `otoha` 后在 Fcitx5 里找不到「Otoha（音羽）」
 
 按顺序排查三项：

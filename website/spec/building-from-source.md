@@ -1,6 +1,6 @@
 ---
 title: 从源码构建与测试
-description: 在 Linux 与 Windows 上从 otoha-ime 源码编译 otoha-runtime、otoha-studio、fcitx5-otoha 插件与 Windows 安装包。
+description: 在 Linux、Windows 与 macOS 上从 otoha-ime 源码编译 otoha-runtime、otoha-studio、原生输入法前端与平台安装包。
 ---
 
 # 从源码构建与测试
@@ -77,3 +77,23 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -
 ```
 
 产物输出在 `packaging\dist\`，包含 `Otoha-Setup-0.4.1-x64.exe` 与配套 `.sha256` 文件。
+
+## 3. macOS 14+ 构建与打包
+
+前置依赖：
+1. Xcode Command Line Tools（提供 `swiftc`、`codesign`、`sips`、`iconutil`、`pkgbuild`、`vtool`）；
+2. Rust（stable 工具链与 `clippy`）、Node.js 22+ 与 pnpm 12+；
+3. ONNX Runtime：Apple Silicon 可通过 `bash packaging/macos/fetch-ort-macos.sh` 自动拉取微软官方独立 `libonnxruntime.dylib`（零 Homebrew 外部依赖）；Intel Mac 本地开发可通过 `brew install onnxruntime` 提供本机运行库。
+
+```bash
+# 1. 拉取独立 ONNX Runtime（Apple Silicon）并编译安装 Otoha.app + LaunchAgent
+bash packaging/macos/fetch-ort-macos.sh
+bash macos/install.sh
+
+# 2. 运行 Swift IPC 冒烟测试与 Rust 工作区测试
+cargo test --locked --workspace --lib --tests
+cargo clippy --locked --all-targets --workspace -- -D warnings
+
+# 3. 构建统一分发包（.pkg、.tar.gz 与 SHA256SUMS，输出位于 packaging/macos/dist/）
+bash packaging/macos/build-pkg.sh
+```

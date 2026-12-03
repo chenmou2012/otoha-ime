@@ -5,8 +5,8 @@
 ## 可以参与的方向
 
 - 提交问题或建议前请先搜索已有 Issue，避免重复；建议使用 `.github/ISSUE_TEMPLATE/` 里的表单附上复现步骤和环境信息。
-- 代码改动可覆盖 `runtime/`、`crates/otoha-protocol/`、`common/`、`fcitx5/`、`rime/` 和 `studio/`，包括缺陷修复、跨平台适配与单元测试。
-- 打包维护包括 Arch Linux AUR（`packaging/aur/`）、其他 Linux 发行版构建脚本以及 Windows 安装包（`packaging/windows/`）。
+- 代码改动可覆盖 `runtime/`、`crates/otoha-protocol/`、`common/`、`fcitx5/`、`rime/`、`macos/` 和 `studio/`，包括缺陷修复、跨平台适配与单元测试。
+- 打包维护包括 Arch Linux AUR（`packaging/aur/`）、其他 Linux 发行版构建脚本（`packaging/repos/`）、Windows 安装包（`packaging/windows/`）以及 macOS 安装包与 Cask 模板（`packaging/macos/`）。
 - 模型与词库工具链位于 `tools/`，需符合 [docs/MODEL_STANDARD.md](docs/MODEL_STANDARD.md) 与 [schema/otoha-model-manifest.schema.json](schema/otoha-model-manifest.schema.json)。
 
 如果涉及较大的结构改动或新增 IPC 协议字段，建议先开 Issue 讨论方案再动手写代码。
@@ -17,6 +17,7 @@
 - Otoha Studio 前端（`studio/`）：Node.js 22+、`pnpm` 12+；Linux 下编译 Tauri 还需要 `webkit2gtk-4.1`、`gtk3`、`libayatana-appindicator`、`librsvg` 开发包。
 - Linux 原生 Fcitx5 插件（`fcitx5/`）：C++17 编译器、`cmake`、`ninja`、`fcitx5` 开发头文件与 `nlohmann-json`。
 - Windows 安装包与 Rime 前端（`rime/`、`packaging/windows/`）：Visual Studio 2022 Build Tools（含 C++ ATL）和 Inno Setup 6，详见 [rime/README-windows.md](rime/README-windows.md)。
+- macOS 原生 InputMethodKit 前端与安装包（`macos/`、`packaging/macos/`）：macOS 14+ 与 Xcode Command Line Tools（提供 `swiftc`、`codesign`、`pkgbuild`、`vtool`），详见 [macos/README.md](macos/README.md)。
 
 ## 代码约定与边界
 
@@ -61,7 +62,15 @@ cmake -S fcitx5 -B fcitx5/build -G Ninja \
 cmake --build fcitx5/build
 ctest --test-dir fcitx5/build --output-on-failure
 
-# 4. 改动 Windows 打包脚本后，校验 UTF-8 BOM 未丢失
+# 4. macOS 原生 InputMethodKit 前端构建与 IPC 冒烟测试（macOS 上运行）
+bash macos/build.sh
+SDK_PATH="$(xcrun --show-sdk-path)"
+swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" -sdk "$SDK_PATH" \
+  macos/Sources/OtohaTypes.swift macos/Sources/OtohaIPC.swift macos/Tests/ipc_smoke_test.swift \
+  -o /tmp/otoha-macos-ipc-smoke
+/tmp/otoha-macos-ipc-smoke "$PWD/macos/build/Otoha.app/Contents/MacOS/otoha-runtime"
+
+# 5. 改动 Windows 打包脚本后，校验 UTF-8 BOM 未丢失
 python3 -c '
 for p in [
     "packaging/windows/build-installer.ps1",
@@ -85,7 +94,7 @@ print("Windows 脚本 UTF-8 BOM 检查通过")
 
 本项目不需要签署 CLA。提交 Pull Request 或补丁即表示你有权提交该改动，并同意按所在模块现有许可证发布：
 
-- 输入法产品与工具链代码（`runtime/`、`crates/`、`common/`、`fcitx5/`、`rime/module.cpp`、`studio/`、`tools/`、`packaging/`、`docs/`、`schema/`）：`GPL-3.0-or-later`（见 [`LICENSE`](LICENSE)）。
+- 输入法产品与工具链代码（`runtime/`、`crates/`、`common/`、`fcitx5/`、`macos/`、`rime/module.cpp`、`studio/`、`tools/`、`packaging/`、`docs/`、`schema/`）：`GPL-3.0-or-later`（见 [`LICENSE`](LICENSE)）。
 - 历史 Rime 桥接补丁（`rime/bridge.{h,cpp}`、`rime/upstream.patch`）：`LGPL-2.1-or-later`。
 - 神经网络模型权重贡献：`Apache-2.0`（见 [`packaging/licenses/LICENSE-APACHE-2.0.txt`](packaging/licenses/LICENSE-APACHE-2.0.txt)）；衍生自 `rime-ice` 的经典词库遵循 `GPL-3.0-or-later`。
 

@@ -5,30 +5,32 @@ description: 了解 Otoha 音羽输入法的组件构成、系统要求与安装
 
 # 快速上手
 
-Otoha（音羽）是一款在本地 CPU 上运行整句神经模型的中文拼音输入法，支持 Linux（Fcitx5）与 Windows 10/11。
+Otoha（音羽）是一款在本地 CPU 上运行整句神经模型的中文拼音输入法，支持 Linux（Fcitx5）、Windows 10/11 与 macOS 14+。
 
 ## 三个组件的分工
 
 | 组件 | 职责 | 网络访问 |
 | :--- | :--- | :---: |
-| 输入法前端（Linux `fcitx5-otoha` / Windows 独立版 Rime + Weasel） | 接收按键、绘制悬浮候选框与上屏文本 | 不联网 |
+| 输入法前端（Linux `fcitx5-otoha` / Windows 独立版 Rime + Weasel / macOS 原生 `InputMethodKit`） | 接收按键、绘制悬浮候选框与上屏文本 | 不联网 |
 | 推理守护进程（`otoha-runtime`） | 运行 ONNX 神经网络、OLEX v1 经典词库、拼音切分、用户词与本地配置 | 不联网 |
 | 控制面板（`otoha-studio`） | 系统托盘、输入方案与手感设置、`.omp` 模型管理、更新与公告 | 默认离线，经同意后按需联网 |
 
 ::: tip 关闭控制面板不影响打字
-输入法前端通过本机 Unix Socket（Linux）或 Windows Named Pipe 直连 `otoha-runtime`。关闭 Otoha Studio 窗口甚至退出 Studio 都不会中断打字；守护进程意外退出时前端也会自动拉起。
+输入法前端通过本机 Unix Socket（Linux / macOS）或 Windows Named Pipe 直连 `otoha-runtime`。关闭 Otoha Studio 窗口甚至退出 Studio 都不会中断打字；守护进程意外退出时前端也会自动拉起。
 :::
 
 ## 系统要求
 
 - Windows：Windows 10 / 11（64 位 x86_64）。日常打字不需要管理员权限，仅安装、覆盖升级和卸载需要 UAC 确认。
+- macOS：macOS 14（Sonoma）及以上，官方预编译包面向 Apple Silicon（M 系列芯片），Intel Mac 支持 [从源码构建](/spec/building-from-source)。原生集成系统 `中/英` 切换与 LaunchAgent 自启，与系统输入法及鼠须管共存。
 - Linux：提供官方 OpenPGP 签名软件源，直接支持 **Arch Linux**、**Ubuntu 24.04 / 26.04**、**Debian 13** 与 **Fedora 43 / 44 / 45**（Fcitx5 5.1+，Wayland 与 X11 均支持）。其他发行版可 [从源码构建](/spec/building-from-source)。
-- 硬件：任意 64 位 x86_64 处理器，无独立显卡要求。内存占用约 190–250 MiB，使用 30 MiB 轻量模型时更低。
+- 硬件：任意 64 位 x86_64 或 Apple Silicon 处理器，无独立显卡要求。内存占用约 190–250 MiB，使用 30 MiB 轻量模型时更低。
 
 ## 安装与启用流程
 
 1. 安装主程序：
    - Windows 用户在 [下载中心](/download) 获取 `Otoha-Setup-0.4.1-x64.exe`，详细步骤见 [Windows 安装与卸载](/guide/install-windows)。
+   - macOS 用户可通过终端一键脚本或 GitHub Release `.pkg` 安装，详细步骤见 [macOS 安装与卸载](/guide/install-macos)。
    - Linux 用户通过官方签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`，详细步骤见 [Linux（Fcitx5）安装](/guide/install-linux)。
 2. 加载第一个 `.omp` 模型：
    - 刚装完还没有模型时，`otoha-runtime` 会停留在无模型待机状态。

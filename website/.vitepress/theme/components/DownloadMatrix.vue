@@ -8,7 +8,7 @@ import { Check, ChevronRight, Copy, Download, ExternalLink, ShieldCheck, Termina
 import { ref } from "vue";
 import { formatFingerprint, formatMiB, releases } from "../../../data/releases";
 
-type PlatformTab = "windows" | "linux" | "source";
+type PlatformTab = "windows" | "macos" | "linux" | "source";
 type LinuxDistro = "arch" | "apt" | "fedora";
 
 const activeTab = ref<PlatformTab>("windows");
@@ -73,6 +73,10 @@ async function copyText(key: string, text: string) {
 
 const win = releases.app.windows;
 const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : "";
+const macInstallCmd =
+  "curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/packaging/macos/install-release.sh | bash";
+const macQuarantineCmd =
+  "xattr -d com.apple.quarantine ~/Downloads/Otoha-*-macos-arm64.pkg";
 </script>
 
 <template>
@@ -87,6 +91,16 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
         @click="activeTab = 'windows'"
       >
         Windows 10 / 11
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'macos'"
+        class="dl-tab"
+        :class="{ 'is-active': activeTab === 'macos' }"
+        @click="activeTab = 'macos'"
+      >
+        macOS 14+（Apple Silicon）
       </button>
       <button
         type="button"
@@ -185,6 +199,51 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
 
       <p class="dl-footnote">
         装好后运行 <code>systemctl --user enable --now otoha-worker.service</code>，并在 Otoha Studio 内下载模型。完整步骤见 <a href="/guide/install-linux">Linux 安装指南</a>。
+      </p>
+    </div>
+
+    <div v-else-if="activeTab === 'macos'" class="dl-panel">
+      <div class="dl-panel-head">
+        <h3 class="dl-title">macOS 14+ 原生 InputMethodKit 版（Apple Silicon）</h3>
+      </div>
+
+      <p class="dl-desc">
+        内嵌微软官方独立 ONNX Runtime（零 Homebrew 依赖）与 LaunchAgent 开机自启，与系统输入法及鼠须管零冲突共存。推荐通过终端一键脚本安装（强制校验 SHA-256 且免受浏览器 quarantine 拦截）：
+      </p>
+
+      <div class="dl-script-box">
+        <div class="dl-script-head">
+          <span class="dl-script-label">
+            <Terminal :size="14" />
+            <span>终端一键安装命令</span>
+          </span>
+          <button
+            type="button"
+            class="dl-copy-btn"
+            @click="copyText('mac-install', macInstallCmd)"
+          >
+            <Check v-if="copiedKey === 'mac-install'" :size="13" />
+            <Copy v-else :size="13" />
+            <span>{{ copiedKey === "mac-install" ? "已复制" : "复制命令" }}</span>
+          </button>
+        </div>
+        <pre class="dl-script-pre"><code class="otoha-num">{{ macInstallCmd }}</code></pre>
+      </div>
+
+      <div class="dl-actions">
+        <a
+          :href="releases.app.release_page_url"
+          class="dl-btn is-secondary"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <ExternalLink :size="15" :stroke-width="1.8" />
+          <span>前往 GitHub Release 下载 .pkg / .tar.gz</span>
+        </a>
+      </div>
+
+      <p class="dl-footnote">
+        若通过浏览器下载 <code>.pkg</code> 遇到 Gatekeeper 提示「已损坏」，先执行 <code>{{ macQuarantineCmd }}</code> 再打开。Intel Mac 请参考源码构建；完整步骤见 <a href="/guide/install-macos">macOS 安装指南</a>。
       </p>
     </div>
 

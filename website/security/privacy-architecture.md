@@ -11,7 +11,7 @@ description: 说明 Otoha 的进程隔离、CI 零网络依赖审计、本机 IP
 
 打字推理链路和可选联网控制面板运行在完全分开的进程里：
 
-- `otoha-runtime`（推理守护进程）和输入法前端（`fcitx5-otoha` / 独立版 Weasel）的源码与依赖树里没有 HTTP 客户端、TLS 库或遥测代码。每次提交都会在 GitHub Actions 里运行 `cargo tree -p otoha-runtime` 检查，一旦出现 `reqwest`、`hyper`、`rustls`、`tokio` 等网络库依赖，CI 直接报错：
+- `otoha-runtime`（推理守护进程）和输入法前端（`fcitx5-otoha` / 独立版 Weasel / macOS `Otoha.app`）的源码与依赖树里没有 HTTP 客户端、TLS 库或遥测代码。每次提交都会在 GitHub Actions 里运行 `cargo tree -p otoha-runtime` 检查，一旦出现 `reqwest`、`hyper`、`rustls`、`tokio` 等网络库依赖，CI 直接报错：
 
 ```bash
 # 可以在本地直接复现这条零网络审计命令
@@ -25,6 +25,7 @@ cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|
 前端、守护进程与控制面板之间的本机通信只对当前登录用户开放，避免同机其他账户窃听或注入：
 
 - Linux：Unix Domain Socket 位于 `$XDG_RUNTIME_DIR/otoha/`，目录权限 `0700`，套接字权限 `0600`，并对端校验 `SO_PEERCRED` UID。
+- macOS：Unix Domain Socket 位于 `~/Library/Caches/otoha/worker.sock`，目录权限 `0700`，套接字权限 `0600`，并通过 `getpeereid` 校验对端 UID。
 - Windows：命名管道按当前用户安全标识符隔离（`\\.\pipe\otoha-worker-<当前用户SID>`），显式设置 SDDL DACL 仅允许 `SYSTEM` 与当前用户访问。
 
 ## 3. 不落盘明文的本地统计与 `.omp` 安全解包

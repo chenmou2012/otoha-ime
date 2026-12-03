@@ -15,19 +15,20 @@
 
 1. 本机 IPC 隔离与鉴权
    - Linux：Unix Domain Socket 必须位于用户私有运行时目录、权限为 `0600`，并通过 `SO_PEERCRED` 校验对端 UID；进程启动时设置 `umask 077` 并禁用核心转储（`RLIMIT_CORE = 0`）。
+   - macOS：Unix Domain Socket 位于当前用户私有目录 `~/Library/Caches/otoha/worker.sock`（权限 `0600`），并通过 `getpeereid` 校验对端 UID；进程启动时同样设置 `umask 077` 并禁用核心转储（`RLIMIT_CORE = 0`）。
    - Windows：命名管道按当前用户 SID 隔离，并由显式 SDDL DACL 限制仅 `SYSTEM` 与当前用户可连接。
 2. 核心引擎不联网、不落盘键入明文
    - 任何磁盘日志、配置文件或 SQLite 统计库都不能写入用户输入的汉字、拼音串或原始按键字符。
-   - `otoha-runtime` 推理守护进程和 `fcitx5-otoha` / Windows Weasel 前端不得包含 HTTP/TLS 网络依赖，也不发起网络连接（CI 已配置 `cargo tree` 检查）。
+   - `otoha-runtime` 推理守护进程和 `fcitx5-otoha` / Windows Weasel / macOS `Otoha.app` 输入法前端不得包含 HTTP/TLS 网络依赖，也不发起网络连接（CI 已配置 `cargo tree` 检查）。
 3. 仅在 Otoha Studio 内按需联网
    - 更新检测、公告拉取与模型下载都在不接触用户输入流的 `otoha-studio` 进程内运行；首次启动未获得用户明确同意前不发出任何请求。
-   - 更新目录与公告必须通过内置公钥的离线 Ed25519 或 OpenPGP（GPG）验签，以及单调递增的 `catalog_seq` 防回放检查；下载的 `.omp` 与 Windows 安装包必须同时校验精确 `size_bytes` 和 `SHA-256`。
+   - 更新目录与公告必须通过内置公钥的离线 Ed25519 或 OpenPGP（GPG）验签，以及单调递增的 `catalog_seq` 防回放检查；下载的 `.omp`、Windows `.exe` 与 macOS `.pkg` 安装包必须同时校验精确 `size_bytes` 和 `SHA-256`。
    - 匿名活跃统计默认关闭。开启后每 UTC 日至多上报 1 次固定 6 字段载荷（可随时重置的随机 UUIDv4、系统、架构、版本号、模型 ID、通道），服务端（`services/update-server/`）不读取也不落盘客户端 IP。
    - Linux 端在编译期与运行期都禁用程序本体自动覆盖安装，仅提示通过系统包管理器更新。
 4. `.omp` 模型包安全解包
    - 纯 Rust 流式解包器必须拦截路径穿越（`..`、绝对路径、驱动器前缀）、符号链接/硬链接与超限解压（条目数、单文件体积与总解压体积上限），任意校验失败时清理临时目录。
 5. 前端权限隔离
-   - `fcitx5-otoha` 与 Windows Rime/Weasel 前端只传递本机 IPC 消息，不执行来自未校验外部来源的二进制载荷。
+   - `fcitx5-otoha`、Windows Rime/Weasel 与 macOS `InputMethodKit` 前端只传递本机 IPC 消息，不执行来自未校验外部来源的二进制载荷。
 
 ## 如何私密报告漏洞
 
@@ -37,7 +38,7 @@
 
 报告里建议附带：
 
-- 漏洞类型与涉及模块（如 `runtime/ipc`、`runtime/package`、`fcitx5`、`rime`、`studio`）
+- 漏洞类型与涉及模块（如 `runtime/ipc`、`runtime/package`、`fcitx5`、`rime`、`macos`、`studio`）
 - 受影响的版本号与操作系统环境
 - 最小复现步骤、PoC 或触发样例
 - 影响范围评估与修复建议（如有）

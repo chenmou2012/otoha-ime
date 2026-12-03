@@ -13,7 +13,7 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 
 ## 1. 隐私与进程隔离约束
 
-1. 推理进程与输入法前端不联网。`otoha-runtime` 守护进程、`fcitx5-otoha` 插件和 Windows `OtohaWeasel` / `librime-otoha` 前端不含 HTTP/TLS 网络库，不发起网络连接。
+1. 推理进程与输入法前端不联网。`otoha-runtime` 守护进程、`fcitx5-otoha` 插件、Windows `OtohaWeasel` / `librime-otoha` 前端与 macOS 原生 `InputMethodKit`（`Otoha.app`）前端不含 HTTP/TLS 网络库，不发起网络连接。
 2. 首次联网必须显式同意。所有网络请求只在永不接触用户键入内容的 `otoha-studio` 中发起；首次启动征得用户同意之前不发出任何请求。
 3. 只读目录与遥测接口分离。只开启「检查更新与官方公告」时，客户端只访问无设备标识的 `GET /v1/catalog`；只有用户额外开启「匿名活跃统计」后，才会每 UTC 自然日至多一次调用 `POST /v1/telemetry/heartbeat`。
 4. 遥测字段白名单与零 IP 落盘。心跳载荷仅包含可随时重置的本地随机 UUIDv4、操作系统、CPU 架构、软件版本、当前模型 ID 和更新通道；服务端拒绝多余字段，也不读取或记录客户端 IP、主机名、User-Agent 或任何打字数据。
@@ -45,7 +45,7 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
    - `models.releases` 中恰好存在一条 `model_id == models.preferred_model_id && preferred == true && !deprecated` 的首选记录；
    - 所有镜像 URL 和公告外链均必须为 `https://`；
    - 若携带可选 `feature_flags`，仅接受已声明的开关字段并校验合法范围（如 `short_lexicon_only.max_chars` 必须为 `1..=4` 整数，缺省为 `2`）。
-6. 下载资产二次校验：下载 `.omp` 或 Windows `.exe` 时只允许使用已验签目录中的镜像，边下载边计算 SHA-256 并比对精确 `size_bytes`；主镜像失败时按 `priority` 升序自动回退。
+6. 下载资产二次校验：下载 `.omp`、Windows `.exe` 或 macOS `.pkg` 安装包时只允许使用已验签目录中的镜像，边下载边计算 SHA-256 并比对精确 `size_bytes`；主镜像失败时按 `priority` 升序自动回退。
 
 ## 3. HTTP 接口定义
 
@@ -109,9 +109,10 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 
 ## 4. 平台差异约定
 
-| 能力 | Windows | Linux |
-| :--- | :---: | :---: |
-| 定时 / 手动检测程序新版本与公告 | 支持（需 Opt-in） | 支持（需 Opt-in） |
-| 程序本体自动下载与 UAC 一键升级 | 支持（提示确认后提权） | 禁用（展示包管理器更新命令） |
-| 多版本 `.omp` 模型目录浏览与在线安装 | 支持（`%LOCALAPPDATA%\Otoha\models`） | 支持（`~/.local/share/otoha/models`） |
-| `.omp` 模型后台下载、热切换与一键回滚 | 支持（尊重手动钉选） | 支持（尊重手动钉选） |
+| 能力 | Windows | macOS | Linux |
+| :--- | :---: | :---: | :---: |
+| 定时 / 手动检测程序新版本与公告 | 支持（需 Opt-in） | 支持（需 Opt-in） | 支持（需 Opt-in） |
+| 程序本体自动下载与安装包升级 | 支持（提示确认后 UAC 提权） | 支持（校验后打开系统 `.pkg` 安装器） | 禁用（展示包管理器更新命令） |
+| 控制面板内直接拉起卸载流程 | 支持（官方卸载向导） | 支持（原生弹窗确认保留或清除数据） | 禁用（由系统包管理器卸载） |
+| 多版本 `.omp` 模型目录浏览与在线安装 | 支持（`%LOCALAPPDATA%\Otoha\models`） | 支持（`~/.local/share/otoha/models`） | 支持（`~/.local/share/otoha/models`） |
+| `.omp` 模型后台下载、热切换与一键回滚 | 支持（尊重手动钉选） | 支持（尊重手动钉选） | 支持（尊重手动钉选） |

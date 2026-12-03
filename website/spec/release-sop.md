@@ -17,6 +17,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 | :--- | :--- | :--- | :--- |
 | 源码标签归档 `vX.Y.Z.tar.gz` | 推送 `vX.Y.Z` 标签后由 GitHub 自动生成 | GitHub Tag / AUR / Linux 容器构建源 | SSH FIDO2 签名提交 + 归档 SHA-256 |
 | Windows 安装包 `Otoha-Setup-X.Y.Z-x64.exe` | GitHub Actions [`release.yml`](https://github.com/sakura-madoromi/otoha-ime/blob/main/.github/workflows/release.yml)（`windows-2022`） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `Otoha-Setup-X.Y.Z-x64.sha256`、`SHA256SUMS.txt`、更新目录离线签名 |
+| macOS 安装包 `Otoha-X.Y.Z-macos-arm64.{pkg,tar.gz}` | GitHub Actions [`release.yml`](https://github.com/sakura-madoromi/otoha-ime/blob/main/.github/workflows/release.yml)（`macos-latest`） | GitHub Release（及可选 Homebrew Tap） | `SHA256SUMS-macos-arm64.txt`、`SHA256SUMS.txt`、`vtool` `minos 14.0` 核验、更新目录离线签名 |
 | Arch Linux `pacman` 源 | `packaging/repos/build-arch.sh`（干净 Arch 容器） | Cloudflare R2 `repos/archlinux/x86_64/` | 包体 `.pkg.tar.zst.sig` + 实体化 `otoha.db.sig` / `otoha.files.sig` |
 | Ubuntu / Debian `APT` 源 | `packaging/repos/build-apt.sh`（`noble` / `resolute` / `trixie`） | Cloudflare R2 `repos/apt/` | `InRelease` + `Release.gpg`（SHA-256 OpenPGP） |
 | Fedora `DNF / RPM` 源 | `packaging/repos/build-rpm.sh`（Fedora `43` / `44` / `45`） | Cloudflare R2 `repos/rpm/` | `rpmsign` 包签名 + `repomd.xml.asc` |
@@ -44,7 +45,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 - **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`runtime/Cargo.toml`、`studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
 - **原生输入法前端**：`fcitx5/CMakeLists.txt`、`fcitx5/otoha-addon.conf`、`rime/otoha.schema.yaml`、`macos/Info.plist`（`CFBundleShortVersionString` 与 `CFBundleVersion`）、`macos/Tests/ipc_smoke_test.swift`。
 - **Otoha Studio 与更新服务**：`studio/package.json`、`studio/src-tauri/tauri.conf.json`、`services/update-server/package.json`，以及 Studio 离线默认回退文案（`studio/src/App.vue`、`studio/src/views/ModelsView.vue`、`studio/src/components/ui/ConsentDialog.vue`）。
-- **安装包与工作流默认值**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
+- **安装包与工作流默认值**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`packaging/macos/homebrew/otoha.rb`（`version`）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
 - **AUR 包声明**：`packaging/aur/otoha/PKGBUILD` 与 `.SRCINFO` 先将 `pkgver` 设为 `X.Y.Z`、`vX.Y.Z.tar.gz` 的哈希暂置 `'SKIP'`（待推送 Tag 后立即回填真实 SHA-256，切勿填写虚构哈希）。
 
 > **不要改动协议与模型兼容下限**：既有 `.omp` 模型的 `min_runtime_version`（如 `"0.4.0"`）、OMP `v1.0` 规范版本及更新目录 `schema_version: 1` 属于向后兼容契约，小版本发版一律保持不变。`website/data/releases.json` 建议在 Windows 安装包构建完成后再同步真实大小与 SHA-256，避免官网短暂暴露失效链接。
