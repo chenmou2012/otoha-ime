@@ -962,9 +962,9 @@ final class OtohaInputController: IMKInputController {
             if !shared.ipc.sendOnly(["type": "commit_stats", "event": ev]) {
                 shared.onDisconnect()
             }
-            clearSession(client: client, sendClear: false)
+            clearSession(client: client, sendClear: false, clearMarked: finalCommit.isEmpty)
         } else {
-            clearSession(client: client, sendClear: true)
+            clearSession(client: client, sendClear: true, clearMarked: finalCommit.isEmpty)
         }
 
         insertCommitted(finalCommit, client: client)
@@ -1032,7 +1032,8 @@ final class OtohaInputController: IMKInputController {
         let tail = preeditMapped.text
         let inline = shared.config.inlinePreedit
 
-        // 行内预编辑模式在宿主内展示带下划线的编码；非行内模式仅同步已确认前缀，不写入多余空格以免引起宿主光标抖动。
+        // 行内预编辑模式在宿主内展示带下划线的编码；非行内模式写入零宽空格 U+200B 作为非空标记文本，
+        // 既避免可见空格引起宿主光标抖动，又能确保 Qt6（微信）/ Electron / 终端等宿主维持活跃组合态，不漏出原始拼音字母。
         if let client = client {
             let markedStr: String
             let caretLoc: Int
@@ -1041,8 +1042,7 @@ final class OtohaInputController: IMKInputController {
                 caretLoc = (confirmed as NSString).length
                     + OtohaText.utf16LengthForUtf8Prefix(tail, byteLimit: preeditMapped.cursorUtf8)
             } else {
-                // 非行内模式仅同步已确认前缀，不写入可见空格以免引起宿主光标左右抖动。
-                markedStr = confirmed
+                markedStr = confirmed.isEmpty ? "\u{200B}" : confirmed
                 caretLoc = (markedStr as NSString).length
             }
             let attr = NSAttributedString(
@@ -1142,7 +1142,7 @@ final class OtohaInputController: IMKInputController {
         sawHintShown = false
     }
 
-    private func clearSession(client: (any IMKTextInput)?, sendClear: Bool) {
+    private func clearSession(client: (any IMKTextInput)?, sendClear: Bool, clearMarked: Bool = true) {
         let hadRaw = !raw.isEmpty
         clearCompositionState()
         lastKeyWasDigit = false
@@ -1151,7 +1151,9 @@ final class OtohaInputController: IMKInputController {
                 shared.onDisconnect()
             }
         }
-        clearMarkedText(client: client)
+        if clearMarked {
+            clearMarkedText(client: client)
+        }
         shared.panel.hide()
     }
 
