@@ -1,0 +1,10 @@
+[Unit]
+Description=Otoha periodic signed catalog and model update check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/otohactl update tick
+NoNewPrivileges=true
+LimitCORE=0
+UMask=0077

@@ -1,0 +1,380 @@
+//! `otohactl` 命令行参数定义、输出模式与顶层分发。
+//!
+//! 许可证：GPL-3.0-or-later
+
+mod handlers;
+
+use crate::{
+    error::{CtlError, CtlResult},
+    ipc,
+    updater::types::UpdateProgressEvent,
+};
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+use std::io::{self, Write};
+
+/// 输出格式模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    Human,
+    Json,
+    JsonStream,
+}
+
+impl OutputMode {
+    pub fn is_machine(self) -> bool {
+        matches!(self, Self::Json | Self::JsonStream)
+    }
+}
+
+/// Otoha 音羽输入法统一控制面命令行工具。
+#[derive(Debug, Parser)]
+#[command(
+    name = "otohactl",
+    version,
+    about = "Otoha 音羽输入法统一控制面（服务托管、模型管理、配置、体检与签名更新）"
+)]
+pub struct Cli {
+    /// 输出单行结构化 JSON（适用于脚本与 Otoha Studio）
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// 输出 NDJSON 流式进度事件与最终结果（供 Studio 实时驱动进度条）
+    #[arg(long, global = true)]
+    pub json_stream: bool,
+
+    /// 覆盖默认本地 IPC 地址（Unix Socket 或 Windows Named Pipe）
+    #[arg(long, global = true)]
+    pub endpoint: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+impl Cli {
+    pub fn output_mode(&self) -> OutputMode {
+        if self.json_stream {
+            OutputMode::JsonStream
+        } else if self.json {
+            OutputMode::Json
+        } else {
+            OutputMode::Human
+        }
+    }
+
+    pub fn resolved_endpoint(&self) -> String {
+        self.endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(ipc::default_endpoint)
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// 单次聚合获取引擎、配置、模型、方案、服务与更新状态快照
+    Snapshot {
+        /// 仅返回托盘菜单所需的精简快照
+        #[arg(long)]
+        tray: bool,
+    },
+    /// 查看本地 otoha-runtime 运行状态
+    Status,
+    /// 一站式体检（推理引擎、模型、系统服务与更新签名公钥环）
+    Doctor,
+    /// 管理 otoha-runtime 后台服务与三端原生服务注册
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
+    /// 管理本地与在线 .omp 模型仓库
+    Model {
+        #[command(subcommand)]
+        action: ModelCmd,
+    },
+    /// 读写主配置 config.json（在线经 IPC，离线持锁原子更新）
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
+    /// 查看或切换全拼/双拼输入方案及自定义双拼键位
+    Scheme {
+        #[command(subcommand)]
+        action: SchemeCmd,
+    },
+    /// 管理用户自定义短语表
+    Phrases {
+        #[command(subcommand)]
+        action: PhrasesCmd,
+    },
+    /// 查询、导出或清空本地零明文打字统计
+    Stats {
+        #[command(subcommand)]
+        action: StatsCmd,
+    },
+    /// 管理在线签名目录、模型自动热更新、公告、定时任务与匿名遥测
+    Update {
+        #[command(subcommand)]
+        action: UpdateCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCmd {
+    /// 确保 otoha-runtime 在线（离线时按平台拉起并重试，超阈值弹系统通知）
+    Ensure {
+        /// 静默模式（压制失败桌面通知，常用于脚本或受控测试）
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// 启动 otoha-runtime
+    Start,
+    /// 平滑停止 otoha-runtime
+    Stop,
+    /// 平滑重启 otoha-runtime
+    Restart,
+    /// 查看平台服务与更新定时器托管状态
+    Status,
+    /// 安装并启用当前平台的原生服务与定时更新定义
+    Install {
+        /// 同时启用定时更新任务（默认仅在已完成联网授权时启用）
+        #[arg(long)]
+        enable_timer: bool,
+    },
+    /// 停用并清理当前平台的原生服务与定时更新定义
+    Uninstall,
+    /// Windows 端定位并 UAC 拉起官方卸载向导
+    UninstallApp,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelCmd {
+    /// 列出本地已安装模型
+    List,
+    /// 列出已验签在线目录中的官方模型
+    Remote,
+    /// 导入本地 .omp 模型包或目录
+    Import {
+        path: String,
+        /// 导入成功后立即热激活
+        #[arg(long)]
+        switch: bool,
+    },
+    /// 从签名目录下载指定模型（省略 MODEL_ID 取官方首选）并导入
+    Install {
+        model_id: Option<String>,
+        /// 仅下载导入至本地仓库，不自动切换为活跃模型
+        #[arg(long)]
+        no_switch: bool,
+    },
+    /// 热切换活跃模型并同步更新手动钉选保护
+    Switch { model_id: String },
+    /// 回滚至上次自动更新前的上一版本模型
+    Rollback,
+    /// 解除手动模型钉选，恢复跟随官方首选
+    Unpin,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCmd {
+    /// 查看当前配置（可选指定单个顶层字段键名）
+    Get { key: Option<String> },
+    /// 设置单个配置项（值支持 JSON 字面量或字符串）
+    Set { key: String, value: String },
+    /// 从标准输入读取 JSON 补丁并增量应用至主配置
+    Patch {
+        #[arg(long)]
+        stdin: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SchemeCmd {
+    /// 列出全部内置及自定义输入方案
+    List,
+    /// 切换当前活跃输入方案
+    Use { scheme_id: String },
+    /// 读写自定义双拼键位映射
+    Keymap {
+        #[command(subcommand)]
+        action: KeymapCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeymapCmd {
+    Get,
+    Set {
+        #[arg(long)]
+        stdin: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PhrasesCmd {
+    List,
+    Save {
+        #[arg(long)]
+        stdin: bool,
+    },
+    Import {
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long)]
+        merge: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StatsCmd {
+    Show {
+        #[arg(long, default_value = "today")]
+        range: String,
+    },
+    Export {
+        #[arg(long, default_value = "today")]
+        range: String,
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
+    Reset,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UpdateCmd {
+    /// 查看更新状态、已验签目录与有效公告快照
+    Status,
+    /// 提交首次联网隐私授权（支持命令行参数或 --stdin JSON）
+    Consent {
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long)]
+        allow_check: bool,
+        #[arg(long)]
+        allow_telemetry: bool,
+        #[arg(long)]
+        auto_model: Option<bool>,
+    },
+    /// 快捷设为完全离线模式并停用定时更新任务
+    Deny,
+    /// 从标准输入读取更新设置补丁并增量更新
+    Settings {
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// 仅拉取验签更新目录，不自动修改本地模型或下载安装包
+    Check,
+    /// 手动执行完整一轮更新（验签目录 + 特性开关同步 + 兼容模型热更新 / Windows 预下载）
+    Run {
+        #[arg(long)]
+        force: bool,
+    },
+    /// OS 定时器静默入口（未授权或锁冲突直接退出码 0）
+    Tick,
+    /// 列出当前适用的有效公告
+    Announcements,
+    /// 折叠指定 ID 的公告
+    DismissAnnouncement { id: String },
+    /// Windows 端下载并校验指定版本安装程序
+    DownloadApp { version: String },
+    /// Windows 端拉起已校验安装器；Linux/macOS 打印推荐升级命令
+    Apply {
+        version: Option<String>,
+        /// 安装完成后自动重新拉起 Otoha Studio
+        #[arg(long)]
+        relaunch_studio: bool,
+    },
+    /// 查看或开关当前平台的后台定时更新任务
+    Timer {
+        #[command(subcommand)]
+        action: TimerCmd,
+    },
+    /// 管理可选匿名活跃统计
+    Telemetry {
+        #[command(subcommand)]
+        action: TelemetryCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TimerCmd {
+    Status,
+    Enable,
+    Disable,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TelemetryCmd {
+    Status,
+    Enable,
+    Disable,
+    ResetId,
+    Preview,
+}
+
+pub(crate) fn emit_progress(mode: OutputMode, ev: &UpdateProgressEvent) {
+    match mode {
+        OutputMode::JsonStream => {
+            let line = json!({ "event": "progress", "data": ev });
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+        OutputMode::Human => {
+            eprintln!("[{}/{}] {:.1}% {}", ev.kind, ev.stage, ev.percent, ev.message);
+        }
+        OutputMode::Json => {}
+    }
+}
+
+pub(crate) fn emit_result(mode: OutputMode, value: &Value, human_summary: Option<&str>) {
+    let mut out = io::stdout().lock();
+    match mode {
+        OutputMode::Json => {
+            let _ = writeln!(out, "{value}");
+        }
+        OutputMode::JsonStream => {
+            let line = json!({ "event": "result", "data": value });
+            let _ = writeln!(out, "{line}");
+        }
+        OutputMode::Human => {
+            if let Some(text) = human_summary {
+                let _ = writeln!(out, "{text}");
+            } else {
+                let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+                let _ = writeln!(out, "{pretty}");
+            }
+        }
+    }
+    let _ = out.flush();
+}
+
+pub fn emit_error(mode: OutputMode, err: &CtlError) {
+    match mode {
+        OutputMode::Json => {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{}", err.to_json_value());
+            let _ = out.flush();
+        }
+        OutputMode::JsonStream => {
+            let line = json!({
+                "event": "error",
+                "code": err.code.as_str(),
+                "error": err.message,
+            });
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+        OutputMode::Human => {
+            eprintln!("错误 [{}]: {}", err.code.as_str(), err.message);
+        }
+    }
+}
+
+/// 解析命令行参数并执行。
+pub async fn run_cli(cli: Cli) -> CtlResult<()> {
+    handlers::dispatch(cli).await
+}

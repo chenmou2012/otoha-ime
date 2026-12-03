@@ -1,0 +1,795 @@
+//! `otohactl` 各子命令执行分发实现。
+//!
+//! 许可证：GPL-3.0-or-later
+
+use super::{
+    Cli, Commands, ConfigCmd, KeymapCmd, ModelCmd, OutputMode, PhrasesCmd, SchemeCmd, ServiceCmd,
+    StatsCmd, TelemetryCmd, TimerCmd, UpdateCmd, emit_progress, emit_result,
+};
+use crate::{
+    config_bridge,
+    error::{CtlError, CtlResult},
+    ipc, paths, service,
+    updater::{
+        UpdaterService,
+        platform::{
+            can_auto_update_app, launch_windows_uninstaller, linux_upgrade_command_hint,
+        },
+        types::{ConsentSubmission, UpdaterSettingsPatch},
+    },
+    workflow,
+};
+use serde_json::{Value, json};
+use std::io::{self, Read};
+
+fn read_stdin_string() -> CtlResult<String> {
+    let mut buf = String::new();
+    io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| CtlError::invalid_argument(format!("读取标准输入失败：{e}")))?;
+    Ok(buf)
+}
+
+fn read_stdin_json<T: serde::de::DeserializeOwned>() -> CtlResult<T> {
+    let raw = read_stdin_string()?;
+    serde_json::from_str(&raw)
+        .map_err(|e| CtlError::invalid_argument(format!("解析标准输入 JSON 失败：{e}")))
+}
+
+fn map_ipc_err(e: anyhow::Error) -> CtlError {
+    CtlError::runtime_offline(e.to_string())
+}
+
+fn build_updater(endpoint: &str) -> CtlResult<UpdaterService> {
+    UpdaterService::new(endpoint.to_owned()).map_err(CtlError::from_anyhow)
+}
+
+fn parse_cli_scalar_value(raw: &str) -> Value {
+    let t = raw.trim();
+    if t == "true" {
+        return Value::Bool(true);
+    }
+    if t == "false" {
+        return Value::Bool(false);
+    }
+    if t == "null" {
+        return Value::Null;
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return Value::Number(n.into());
+    }
+    if let Ok(f) = t.parse::<f64>()
+        && f.is_finite()
+        && t.contains('.')
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return Value::Number(num);
+    }
+    if ((t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')))
+        && let Ok(v) = serde_json::from_str::<Value>(t)
+    {
+        return v;
+    }
+    Value::String(raw.to_owned())
+}
+
+fn sync_timer_best_effort(enabled: bool) {
+    let _ = service::sync_update_timer(enabled);
+}
+
+pub(super) async fn dispatch(cli: Cli) -> CtlResult<()> {
+    let mode = cli.output_mode();
+    let ep = cli.resolved_endpoint();
+
+    match cli.command {
+        Commands::Snapshot { tray } => {
+            let updater = build_updater(&ep)?;
+            let snap = workflow::collect_snapshot(&ep, &updater, tray);
+            emit_result(mode, &snap, None);
+            Ok(())
+        }
+        Commands::Status => {
+            let st = ipc::get_status(&ep).map_err(map_ipc_err)?;
+            let summary = format!(
+                "otoha-runtime 在线 | 模型: {} | 方案: {} | 引擎: {}",
+                st["model_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("未安装"),
+                st["input_scheme"].as_str().unwrap_or("full_pinyin"),
+                if st["enabled"].as_bool().unwrap_or(false) { "已启用" } else { "已暂停" },
+            );
+            emit_result(mode, &st, Some(&summary));
+            Ok(())
+        }
+        Commands::Doctor => {
+            let updater = build_updater(&ep)?;
+            let report = workflow::run_doctor(&ep, &updater);
+            let human = if mode == OutputMode::Human {
+                let mut lines = Vec::new();
+                lines.push(format!(
+                    "Otoha 环境体检（{}）",
+                    if report["ok"].as_bool().unwrap_or(false) { "正常" } else { "存在异常" }
+                ));
+                if let Some(arr) = report["checks"].as_array() {
+                    for c in arr {
+                        let st = c["status"].as_str().unwrap_or("info");
+                        let label = c["label"].as_str().unwrap_or("");
+                        let detail = c["detail"].as_str().unwrap_or("");
+                        lines.push(format!("  [{st}] {label}: {detail}"));
+                    }
+                }
+                Some(lines.join("\n"))
+            } else {
+                None
+            };
+            emit_result(mode, &report, human.as_deref());
+            Ok(())
+        }
+        Commands::Service { action } => handle_service(mode, &ep, action),
+        Commands::Model { action } => handle_model(mode, &ep, action).await,
+        Commands::Config { action } => handle_config(mode, &ep, action),
+        Commands::Scheme { action } => handle_scheme(mode, &ep, action),
+        Commands::Phrases { action } => handle_phrases(mode, &ep, action),
+        Commands::Stats { action } => handle_stats(mode, &ep, action),
+        Commands::Update { action } => handle_update(mode, &ep, action).await,
+    }
+}
+
+fn handle_service(mode: OutputMode, ep: &str, action: ServiceCmd) -> CtlResult<()> {
+    match action {
+        ServiceCmd::Ensure { quiet } => {
+            let state_path = paths::default_updater_state_path();
+            let outcome = service::ensure_runtime(ep, &state_path, quiet);
+            let ok = !matches!(outcome, service::BootstrapOutcome::FailedNotified { .. });
+            let val = json!({
+                "ok": ok,
+                "result": outcome,
+            });
+            if !ok {
+                let msg = val["result"]["last_error"]
+                    .as_str()
+                    .unwrap_or("拉起 otoha-runtime 失败")
+                    .to_owned();
+                return Err(CtlError::runtime_offline(msg));
+            }
+            emit_result(mode, &val, Some("otoha-runtime 已就绪"));
+            Ok(())
+        }
+        ServiceCmd::Start => {
+            if ipc::get_status(ep).is_ok() {
+                let val = json!({"ok": true, "message": "otoha-runtime 已在运行"});
+                emit_result(mode, &val, Some("otoha-runtime 已在运行"));
+                return Ok(());
+            }
+            service::spawn_platform_worker(ep).map_err(CtlError::from_anyhow)?;
+            let val = json!({"ok": true, "message": "已启动 otoha-runtime"});
+            emit_result(mode, &val, Some("已启动 otoha-runtime"));
+            Ok(())
+        }
+        ServiceCmd::Stop => {
+            let msg = service::stop_runtime(ep).map_err(CtlError::from_anyhow)?;
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+            Ok(())
+        }
+        ServiceCmd::Restart => {
+            let msg = service::restart_runtime(ep).map_err(CtlError::from_anyhow)?;
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+            Ok(())
+        }
+        ServiceCmd::Status => {
+            let st = service::query_service_status(ep);
+            let val = serde_json::to_value(&st).map_err(|e| CtlError::internal(e.to_string()))?;
+            let human = format!(
+                "平台: {} ({}) | runtime: {} | 服务: {}/{} | 定时更新: {}/{}",
+                st.platform,
+                st.manager,
+                if st.runtime_online { "在线" } else { "离线" },
+                if st.runtime_service_installed { "已装" } else { "未装" },
+                if st.runtime_service_enabled { "已启" } else { "未启" },
+                if st.update_timer_installed { "已装" } else { "未装" },
+                if st.update_timer_enabled { "已启" } else { "未启" },
+            );
+            emit_result(mode, &val, Some(&human));
+            Ok(())
+        }
+        ServiceCmd::Install { enable_timer } => {
+            let cfg_path = paths::default_config_path();
+            let (_, upd_cfg) = config_bridge::load_updater_config(ep, &cfg_path);
+            let should_enable_timer =
+                enable_timer || (upd_cfg.consent_decided && upd_cfg.update_check_enabled);
+            let msg = service::install_services(should_enable_timer)
+                .map_err(CtlError::from_anyhow)?;
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+            Ok(())
+        }
+        ServiceCmd::Uninstall => {
+            let msg = service::uninstall_services().map_err(CtlError::from_anyhow)?;
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+            Ok(())
+        }
+        ServiceCmd::UninstallApp => {
+            launch_windows_uninstaller().map_err(CtlError::from_anyhow)?;
+            let msg = "已拉起 Otoha Windows 卸载程序";
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(msg));
+            Ok(())
+        }
+    }
+}
+
+async fn handle_model(mode: OutputMode, ep: &str, action: ModelCmd) -> CtlResult<()> {
+    match action {
+        ModelCmd::List => {
+            let res = ipc::list_models(ep).map_err(map_ipc_err)?;
+            let human = if mode == OutputMode::Human {
+                let mut lines = Vec::new();
+                if let Some(arr) = res["models"].as_array() {
+                    if arr.is_empty() {
+                        lines.push("当前未安装任何本地模型包。".to_owned());
+                    } else {
+                        for m in arr {
+                            let mark = if m["active"].as_bool().unwrap_or(false) { "*" } else { " " };
+                            let id = m["id"].as_str().unwrap_or("");
+                            let name = m["display_name"].as_str().unwrap_or(id);
+                            lines.push(format!("{mark} {id}  ({name})"));
+                        }
+                    }
+                }
+                Some(lines.join("\n"))
+            } else {
+                None
+            };
+            emit_result(mode, &res, human.as_deref());
+            Ok(())
+        }
+        ModelCmd::Remote => {
+            let updater = build_updater(ep)?;
+            let snap = updater.snapshot();
+            let models = snap
+                .catalog
+                .as_ref()
+                .map(|c| serde_json::to_value(&c.models).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null);
+            let val = json!({
+                "ok": true,
+                "catalog_loaded": snap.catalog.is_some(),
+                "models": models,
+            });
+            let human = if mode == OutputMode::Human {
+                if let Some(cat) = &snap.catalog {
+                    let mut lines = Vec::new();
+                    for m in &cat.models.releases {
+                        let pref = if m.preferred { " [官方首选]" } else { "" };
+                        lines.push(format!(
+                            "  {} ({} · {}){} - {}",
+                            m.model_id, m.track, m.version, pref, m.display_name
+                        ));
+                    }
+                    Some(lines.join("\n"))
+                } else {
+                    Some("本地尚无已验签目录，请先运行 otohactl update check".to_owned())
+                }
+            } else {
+                None
+            };
+            emit_result(mode, &val, human.as_deref());
+            Ok(())
+        }
+        ModelCmd::Import { path, switch } => {
+            let res = ipc::import_model(ep, &path).map_err(map_ipc_err)?;
+            if !res["ok"].as_bool().unwrap_or(false) {
+                return Err(CtlError::internal(
+                    res["error"].as_str().unwrap_or("导入模型失败"),
+                ));
+            }
+            if switch
+                && let Some(mid) = res["model_id"].as_str().filter(|s| !s.is_empty())
+            {
+                let sw = ipc::switch_model(ep, mid).map_err(map_ipc_err)?;
+                if !sw["ok"].as_bool().unwrap_or(false) {
+                    return Err(CtlError::internal(
+                        sw["error"].as_str().unwrap_or("热激活导入模型失败"),
+                    ));
+                }
+                if let Ok(updater) = build_updater(ep) {
+                    updater.note_manual_model_switch(mid);
+                }
+            }
+            emit_result(mode, &res, Some("模型包已导入"));
+            Ok(())
+        }
+        ModelCmd::Install {
+            model_id,
+            no_switch,
+        } => {
+            let updater = build_updater(ep)?;
+            let snap = workflow::download_and_install_model(
+                ep,
+                &updater,
+                model_id.as_deref(),
+                !no_switch,
+                |ev| emit_progress(mode, &ev),
+            )
+            .await?;
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("在线模型下载与安装完成"));
+            Ok(())
+        }
+        ModelCmd::Switch { model_id } => {
+            let res = ipc::switch_model(ep, &model_id).map_err(map_ipc_err)?;
+            if !res["ok"].as_bool().unwrap_or(false) {
+                return Err(CtlError::internal(
+                    res["error"].as_str().unwrap_or("切换模型失败"),
+                ));
+            }
+            if let Ok(updater) = build_updater(ep) {
+                updater.note_manual_model_switch(&model_id);
+            }
+            let msg = format!("已热切换至模型 {model_id}");
+            emit_result(mode, &res, Some(&msg));
+            Ok(())
+        }
+        ModelCmd::Rollback => {
+            let updater = build_updater(ep)?;
+            let snap = workflow::rollback_previous_model(ep, &updater)?;
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("已回滚至上一版本模型"));
+            Ok(())
+        }
+        ModelCmd::Unpin => {
+            let updater = build_updater(ep)?;
+            let snap = updater.unpin_model().map_err(CtlError::from_anyhow)?;
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("已解除模型钉选，恢复自动跟随官方首选"));
+            Ok(())
+        }
+    }
+}
+
+fn handle_config(mode: OutputMode, ep: &str, action: ConfigCmd) -> CtlResult<()> {
+    let cfg_path = paths::default_config_path();
+    match action {
+        ConfigCmd::Get { key } => {
+            let (online, cfg) = config_bridge::load_runtime_config(ep, &cfg_path);
+            let cfg_val =
+                serde_json::to_value(&cfg).map_err(|e| CtlError::internal(e.to_string()))?;
+            if let Some(k) = key {
+                let item = cfg_val.get(&k).cloned().ok_or_else(|| {
+                    CtlError::invalid_argument(format!("配置中不存在字段：{k}"))
+                })?;
+                let out = json!({"ok": true, "key": k, "value": item, "runtime_online": online});
+                emit_result(mode, &out, Some(&item.to_string()));
+                return Ok(());
+            }
+            if online && let Ok(raw) = ipc::get_config(ep) {
+                emit_result(mode, &raw, None);
+                return Ok(());
+            }
+            let out = json!({
+                "type": "config",
+                "ok": true,
+                "runtime_online": online,
+                "config_version": 0,
+                "config": cfg_val,
+            });
+            emit_result(mode, &out, None);
+            Ok(())
+        }
+        ConfigCmd::Set { key, value } => {
+            let parsed = parse_cli_scalar_value(&value);
+            let mut map = serde_json::Map::new();
+            map.insert(key.clone(), parsed);
+            let (_, resp) = config_bridge::patch_runtime_config(ep, &cfg_path, Value::Object(map))
+                .map_err(CtlError::from_anyhow)?;
+            let msg = format!("已更新配置项 {key}");
+            emit_result(mode, &resp, Some(&msg));
+            Ok(())
+        }
+        ConfigCmd::Patch { stdin } => {
+            if !stdin {
+                return Err(CtlError::invalid_argument(
+                    "config patch 需要通过 --stdin 传入 JSON 补丁",
+                ));
+            }
+            let patch: Value = read_stdin_json()?;
+            let (_, resp) = config_bridge::patch_runtime_config(ep, &cfg_path, patch)
+                .map_err(CtlError::from_anyhow)?;
+            emit_result(mode, &resp, Some("已应用配置补丁"));
+            Ok(())
+        }
+    }
+}
+
+fn handle_scheme(mode: OutputMode, ep: &str, action: SchemeCmd) -> CtlResult<()> {
+    match action {
+        SchemeCmd::List => {
+            let res = ipc::list_schemes(ep).map_err(map_ipc_err)?;
+            emit_result(mode, &res, None);
+            Ok(())
+        }
+        SchemeCmd::Use { scheme_id } => {
+            let cfg_path = paths::default_config_path();
+            let (_, resp) = config_bridge::patch_runtime_config(
+                ep,
+                &cfg_path,
+                json!({ "input_scheme": scheme_id }),
+            )
+            .map_err(CtlError::from_anyhow)?;
+            let msg = format!("已切换输入方案为 {scheme_id}");
+            emit_result(mode, &resp, Some(&msg));
+            Ok(())
+        }
+        SchemeCmd::Keymap { action } => match action {
+            KeymapCmd::Get => {
+                let res = ipc::get_custom_keymap(ep).map_err(map_ipc_err)?;
+                emit_result(mode, &res, None);
+                Ok(())
+            }
+            KeymapCmd::Set { stdin } => {
+                if !stdin {
+                    return Err(CtlError::invalid_argument(
+                        "scheme keymap set 需要通过 --stdin 传入键位 JSON",
+                    ));
+                }
+                let km: Value = read_stdin_json()?;
+                let res = ipc::save_custom_keymap(ep, km).map_err(map_ipc_err)?;
+                emit_result(mode, &res, Some("已保存自定义双拼键位"));
+                Ok(())
+            }
+        },
+    }
+}
+
+fn handle_phrases(mode: OutputMode, ep: &str, action: PhrasesCmd) -> CtlResult<()> {
+    match action {
+        PhrasesCmd::List => {
+            let res = ipc::get_user_phrases(ep).map_err(map_ipc_err)?;
+            emit_result(mode, &res, None);
+            Ok(())
+        }
+        PhrasesCmd::Save { stdin } => {
+            if !stdin {
+                return Err(CtlError::invalid_argument(
+                    "phrases save 需要通过 --stdin 传入短语 JSON 数组",
+                ));
+            }
+            let phrases: Value = read_stdin_json()?;
+            let res = ipc::save_user_phrases(ep, phrases).map_err(map_ipc_err)?;
+            emit_result(mode, &res, Some("已保存用户短语"));
+            Ok(())
+        }
+        PhrasesCmd::Import { stdin, merge } => {
+            if !stdin {
+                return Err(CtlError::invalid_argument(
+                    "phrases import 需要通过 --stdin 传入短语文本",
+                ));
+            }
+            let raw_text = read_stdin_string()?;
+            let res = ipc::import_user_phrases(ep, &raw_text, merge).map_err(map_ipc_err)?;
+            emit_result(mode, &res, Some("已导入用户短语"));
+            Ok(())
+        }
+    }
+}
+
+fn handle_stats(mode: OutputMode, ep: &str, action: StatsCmd) -> CtlResult<()> {
+    match action {
+        StatsCmd::Show { range } => {
+            let res = ipc::get_stats(ep, &range).map_err(map_ipc_err)?;
+            emit_result(mode, &res, None);
+            Ok(())
+        }
+        StatsCmd::Export { range, format } => {
+            let res = ipc::export_stats(ep, &range, &format).map_err(map_ipc_err)?;
+            emit_result(mode, &res, None);
+            Ok(())
+        }
+        StatsCmd::Reset => {
+            let res = ipc::reset_stats(ep).map_err(map_ipc_err)?;
+            emit_result(mode, &res, Some("已清空本地脱敏打字统计"));
+            Ok(())
+        }
+    }
+}
+
+async fn handle_update(mode: OutputMode, ep: &str, action: UpdateCmd) -> CtlResult<()> {
+    match action {
+        UpdateCmd::Status => {
+            let updater = build_updater(ep)?;
+            let snap = updater.snapshot();
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            let human = format!(
+                "版本 v{} | 授权: {} | 更新检测: {} | 通道: {} | 目录序号: {} | 新版本: {}",
+                snap.app_version,
+                if snap.settings.consent_decided { "已选择" } else { "未选择" },
+                if snap.settings.update_check_enabled { "开启" } else { "关闭" },
+                snap.settings.channel,
+                snap.verified_catalog_seq,
+                snap.preferred_app_release
+                    .as_ref()
+                    .filter(|_| snap.app_update_available)
+                    .map(|r| r.version.as_str())
+                    .unwrap_or("无"),
+            );
+            emit_result(mode, &val, Some(&human));
+            Ok(())
+        }
+        UpdateCmd::Consent {
+            stdin,
+            allow_check,
+            allow_telemetry,
+            auto_model,
+        } => {
+            let req = if stdin {
+                read_stdin_json::<ConsentSubmission>()?
+            } else {
+                ConsentSubmission {
+                    update_check_enabled: allow_check,
+                    telemetry_enabled: allow_check && allow_telemetry,
+                    auto_update_model: auto_model,
+                }
+            };
+            let updater = build_updater(ep)?;
+            let snap = updater
+                .submit_consent(req)
+                .map_err(CtlError::from_anyhow)?;
+            sync_timer_best_effort(snap.settings.update_check_enabled);
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            let msg = if snap.settings.update_check_enabled {
+                "已开启签名更新检测并同步后台定时器"
+            } else {
+                "已设为完全离线模式并停用后台定时器"
+            };
+            emit_result(mode, &val, Some(msg));
+            Ok(())
+        }
+        UpdateCmd::Deny => {
+            let updater = build_updater(ep)?;
+            let snap = updater
+                .submit_consent(ConsentSubmission {
+                    update_check_enabled: false,
+                    telemetry_enabled: false,
+                    auto_update_model: None,
+                })
+                .map_err(CtlError::from_anyhow)?;
+            sync_timer_best_effort(false);
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("已设为完全离线模式并停用定时更新任务"));
+            Ok(())
+        }
+        UpdateCmd::Settings { stdin } => {
+            if !stdin {
+                return Err(CtlError::invalid_argument(
+                    "update settings 需要通过 --stdin 传入设置补丁 JSON",
+                ));
+            }
+            let patch: UpdaterSettingsPatch = read_stdin_json()?;
+            let toggle_timer = patch.update_check_enabled;
+            let updater = build_updater(ep)?;
+            let snap = updater
+                .update_settings(patch)
+                .map_err(CtlError::from_anyhow)?;
+            if let Some(en) = toggle_timer {
+                sync_timer_best_effort(en);
+            }
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("已更新联网与更新偏好设置"));
+            Ok(())
+        }
+        UpdateCmd::Check => {
+            let updater = build_updater(ep)?;
+            let report = workflow::run_update_cycle(ep, &updater, true, false, false, |ev| {
+                emit_progress(mode, &ev);
+            })
+            .await?;
+            let val = serde_json::to_value(&report.snapshot)
+                .map_err(|e| CtlError::internal(e.to_string()))?;
+            let msg = if report.snapshot.app_update_available
+                && let Some(rel) = &report.snapshot.preferred_app_release
+            {
+                format!("更新目录检查完成：发现新版本 v{}", rel.version)
+            } else {
+                "更新目录检查完成：当前已是最新".to_owned()
+            };
+            emit_result(mode, &val, Some(&msg));
+            Ok(())
+        }
+        UpdateCmd::Run { force } => {
+            let updater = build_updater(ep)?;
+            let report = workflow::run_update_cycle(ep, &updater, force, true, false, |ev| {
+                emit_progress(mode, &ev);
+            })
+            .await?;
+            let val = serde_json::to_value(&report.snapshot)
+                .map_err(|e| CtlError::internal(e.to_string()))?;
+            let msg = if let Some(mid) = &report.auto_swapped_model_id {
+                format!("更新完成：已自动热切换至模型 {mid}")
+            } else if let Some(ver) = &report.staged_app_version {
+                format!("更新完成：v{ver} 安装包已下载并校验就绪")
+            } else {
+                "更新检查与同步完成".to_owned()
+            };
+            emit_result(mode, &val, Some(&msg));
+            Ok(())
+        }
+        UpdateCmd::Tick => {
+            // 定时器冷唤醒快速路径：先只读主配置，未授权直接退出码 0（零网络、零唤醒 runtime）
+            let cfg_path = paths::default_config_path();
+            let state_path = paths::default_updater_state_path();
+            if state_path.is_file() {
+                let cfg = config_bridge::load_config_from_disk_readonly(&cfg_path);
+                if !cfg.updater.consent_decided || !cfg.updater.update_check_enabled {
+                    let val = json!({"ok": true, "skipped": "no_consent"});
+                    emit_result(mode, &val, Some("未开启联网更新，已静默跳过"));
+                    return Ok(());
+                }
+            }
+            let updater = build_updater(ep)?;
+            let report = workflow::run_update_tick(ep, &updater).await?;
+            let val = json!({
+                "ok": true,
+                "skipped_no_consent": report.skipped_no_consent,
+                "skipped_busy": report.skipped_busy,
+                "auto_swapped_model_id": report.auto_swapped_model_id,
+                "staged_app_version": report.staged_app_version,
+                "feature_flags_synced": report.feature_flags_synced,
+                "app_update_available": report.snapshot.app_update_available,
+            });
+            emit_result(mode, &val, Some("定时更新检查已完成"));
+            Ok(())
+        }
+        UpdateCmd::Announcements => {
+            let updater = build_updater(ep)?;
+            let snap = updater.snapshot();
+            let val = json!({
+                "ok": true,
+                "active": snap.active_announcements,
+                "all": snap.all_matching_announcements,
+            });
+            emit_result(mode, &val, None);
+            Ok(())
+        }
+        UpdateCmd::DismissAnnouncement { id } => {
+            let updater = build_updater(ep)?;
+            let snap = updater
+                .dismiss_announcement(&id)
+                .map_err(CtlError::from_anyhow)?;
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some("已关闭该公告"));
+            Ok(())
+        }
+        UpdateCmd::DownloadApp { version } => {
+            let updater = build_updater(ep)?;
+            let (_staged, snap) =
+                workflow::download_app_update(&updater, &version, |ev| emit_progress(mode, &ev))
+                    .await?;
+            let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+            emit_result(mode, &val, Some(&format!("v{version} 安装包已下载并校验完成")));
+            Ok(())
+        }
+        UpdateCmd::Apply {
+            version,
+            relaunch_studio,
+        } => {
+            if !can_auto_update_app() {
+                let hint = if cfg!(target_os = "macos") {
+                    "请下载新版安装包或运行 frontends/macos/install.sh 升级"
+                } else {
+                    linux_upgrade_command_hint()
+                };
+                if mode.is_machine() {
+                    return Err(CtlError::unsupported(format!(
+                        "当前平台请使用系统途径升级：{hint}"
+                    )));
+                }
+                emit_result(
+                    mode,
+                    &json!({"ok": true, "manual_upgrade_hint": hint}),
+                    Some(&format!("请使用系统途径升级：{hint}")),
+                );
+                return Ok(());
+            }
+            let updater = build_updater(ep)?;
+            let target_ver = match version {
+                Some(v) => v,
+                None => updater
+                    .snapshot()
+                    .staged_app_update
+                    .map(|s| s.version)
+                    .ok_or_else(|| {
+                        CtlError::invalid_argument("当前没有已就绪的安装包，请先指定版本号下载")
+                    })?,
+            };
+            updater
+                .apply_staged_windows_update(&target_ver, relaunch_studio)
+                .map_err(CtlError::from_anyhow)?;
+            let msg = format!("已启动 Windows v{target_ver} 安装升级程序");
+            emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+            Ok(())
+        }
+        UpdateCmd::Timer { action } => match action {
+            TimerCmd::Status => {
+                let st = service::query_service_status(ep);
+                let val = json!({
+                    "ok": true,
+                    "manager": st.manager,
+                    "installed": st.update_timer_installed,
+                    "enabled": st.update_timer_enabled,
+                });
+                let human = format!(
+                    "后台定时更新（{}）：{} / {}",
+                    st.manager,
+                    if st.update_timer_installed { "已安装" } else { "未安装" },
+                    if st.update_timer_enabled { "已启用" } else { "已停用" },
+                );
+                emit_result(mode, &val, Some(&human));
+                Ok(())
+            }
+            TimerCmd::Enable => {
+                let msg = service::sync_update_timer(true).map_err(CtlError::from_anyhow)?;
+                emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+                Ok(())
+            }
+            TimerCmd::Disable => {
+                let msg = service::sync_update_timer(false).map_err(CtlError::from_anyhow)?;
+                emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
+                Ok(())
+            }
+        },
+        UpdateCmd::Telemetry { action } => match action {
+            TelemetryCmd::Status => {
+                let updater = build_updater(ep)?;
+                let snap = updater.snapshot();
+                let val = json!({
+                    "ok": true,
+                    "telemetry_enabled": snap.settings.telemetry_enabled,
+                    "client_id": snap.settings.client_id,
+                    "last_telemetry_utc_day": snap.settings.last_telemetry_utc_day,
+                });
+                emit_result(mode, &val, None);
+                Ok(())
+            }
+            TelemetryCmd::Enable => {
+                let updater = build_updater(ep)?;
+                let snap = updater
+                    .update_settings(UpdaterSettingsPatch {
+                        update_check_enabled: Some(true),
+                        telemetry_enabled: Some(true),
+                        ..Default::default()
+                    })
+                    .map_err(CtlError::from_anyhow)?;
+                sync_timer_best_effort(true);
+                let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+                emit_result(mode, &val, Some("已开启匿名活跃统计"));
+                Ok(())
+            }
+            TelemetryCmd::Disable => {
+                let updater = build_updater(ep)?;
+                let snap = updater
+                    .update_settings(UpdaterSettingsPatch {
+                        telemetry_enabled: Some(false),
+                        ..Default::default()
+                    })
+                    .map_err(CtlError::from_anyhow)?;
+                let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+                emit_result(mode, &val, Some("已关闭匿名活跃统计并清除本地匿名 ID"));
+                Ok(())
+            }
+            TelemetryCmd::ResetId => {
+                let updater = build_updater(ep)?;
+                let snap = updater
+                    .reset_telemetry_id()
+                    .map_err(CtlError::from_anyhow)?;
+                let val = serde_json::to_value(&snap).map_err(|e| CtlError::internal(e.to_string()))?;
+                emit_result(mode, &val, Some("已重置本地匿名 UUID"));
+                Ok(())
+            }
+            TelemetryCmd::Preview => {
+                let updater = build_updater(ep)?;
+                let (_online, active_mid, _rt) = ipc::query_runtime_identity(ep);
+                let payload = updater.preview_telemetry_payload(&active_mid);
+                let val = serde_json::to_value(&payload)
+                    .map_err(|e| CtlError::internal(e.to_string()))?;
+                emit_result(mode, &val, None);
+                Ok(())
+            }
+        },
+    }
+}
