@@ -7,6 +7,13 @@ use crate::updater::verify::ensure_valid_https_url;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
+/// 为 macOS 后台子进程设置独立进程组，避免随父进程退出或信号广播被连带中断。
+#[cfg(target_os = "macos")]
+pub(crate) fn detach_process_group(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
 /// 返回当前协议约定操作系统标识（`"windows"`、`"macos"` 或 `"linux"`）。
 pub fn current_os() -> &'static str {
     #[cfg(windows)]
@@ -146,10 +153,16 @@ pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
             .args(["-d", "com.apple.quarantine"])
             .arg(installer_path)
             .status();
-        std::process::Command::new("open")
+        let status = std::process::Command::new("/usr/bin/open")
             .arg(installer_path)
-            .spawn()
+            .status()
             .map_err(|e| anyhow::anyhow!("无法调用 macOS 安装程序打开安装包：{e}"))?;
+        if !status.success() {
+            bail!(
+                "macOS 未能打开安装包（退出码：{status}），请手动前往缓存目录打开：{}",
+                installer_path.display()
+            );
+        }
         Ok(())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -262,7 +275,6 @@ pub fn launch_windows_uninstaller() -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
         let ask_script = r#"set btn to button returned of (display dialog "确定要卸载 Otoha 音羽输入法吗？将自动停止后台服务、移除输入法与启动项。" buttons {"取消", "彻底清除数据", "卸载并保留模型"} default button "卸载并保留模型" with title "卸载 Otoha 音羽输入法" with icon caution)
@@ -281,13 +293,38 @@ return btn"#;
             _ => bail!("已取消卸载"),
         };
 
-        // 在独立进程组中延迟执行清理，等待 Otoha Studio 进程体面退出后再移除文件与自启项。
+        // 在独立进程组中延迟执行清理：优先处理需要管理员授权的系统级应用包，
+        // 若用户取消授权或移除受保护目录失败，立即中止并告警，绝不继续执行数据清除。
         let purge_flag = if purge_data { "1" } else { "0" };
-        let cleanup_script = r#"sleep 0.8
-pkill -x "Otoha Studio" 2>/dev/null || true
+        let cleanup_script = r#"set -eu
+sleep 0.8
+pkill -x otoha-studio 2>/dev/null || true
 pkill -x Otoha 2>/dev/null || true
 pkill -x otoha-runtime 2>/dev/null || true
 sleep 0.3
+
+NEED_ADMIN=0
+if [ -e "/Library/Input Methods/Otoha.app" ] || [ -e "/Library/Application Support/Otoha" ]; then
+  NEED_ADMIN=1
+fi
+if [ -e "/Applications/Otoha Studio.app" ] && [ ! -w "/Applications" ]; then
+  NEED_ADMIN=1
+fi
+
+if [ "$NEED_ADMIN" = "1" ]; then
+  if ! osascript -e 'do shell script "rm -rf \"/Library/Input Methods/Otoha.app\" \"/Library/Application Support/Otoha\" \"/Applications/Otoha Studio.app\"" with administrator privileges' >/dev/null 2>&1; then
+    osascript -e 'display alert "卸载已中止" message "未获得管理员授权或移除系统目录失败，已保留您的个人配置与模型数据。" as warning' 2>/dev/null || true
+    exit 1
+  fi
+elif [ -e "/Applications/Otoha Studio.app" ]; then
+  if ! rm -rf "/Applications/Otoha Studio.app" 2>/dev/null; then
+    if ! osascript -e 'do shell script "rm -rf \"/Applications/Otoha Studio.app\"" with administrator privileges' >/dev/null 2>&1; then
+      osascript -e 'display alert "卸载已中止" message "移除 /Applications/Otoha Studio.app 失败，已保留您的个人配置与模型数据。" as warning' 2>/dev/null || true
+      exit 1
+    fi
+  fi
+fi
+
 UID_NUM="$(id -u)"
 for plist in "$HOME/Library/LaunchAgents/dev.otoha.worker.plist" "$HOME/Library/LaunchAgents/dev.otoha.studio.plist"; do
   if [ -f "$plist" ]; then
@@ -296,14 +333,10 @@ for plist in "$HOME/Library/LaunchAgents/dev.otoha.worker.plist" "$HOME/Library/
   fi
 done
 rm -rf "$HOME/Library/Input Methods/Otoha.app"
+rm -rf "$HOME/Applications/Otoha Studio.app"
 rm -f "$HOME/.local/bin/otoha-runtime"
 rm -f "$HOME/Library/Caches/otoha/worker.sock" "/tmp/otoha/worker.sock"
-if [ -d "/Applications/Otoha Studio.app" ]; then
-  rm -rf "/Applications/Otoha Studio.app" 2>/dev/null || osascript -e 'do shell script "rm -rf \"/Applications/Otoha Studio.app\"" with administrator privileges' 2>/dev/null || true
-fi
-if [ -d "/Library/Input Methods/Otoha.app" ]; then
-  osascript -e 'do shell script "rm -rf \"/Library/Input Methods/Otoha.app\"" with administrator privileges' 2>/dev/null || true
-fi
+
 if [ "${OTOHA_PURGE_DATA:-0}" = "1" ]; then
   rm -rf "$HOME/.config/otoha" "$HOME/.local/share/otoha" "$HOME/.cache/otoha" "$HOME/Library/Caches/otoha"
 fi
@@ -316,7 +349,7 @@ osascript -e 'display notification "Otoha 音羽输入法已完成卸载。" wit
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        cmd.process_group(0);
+        detach_process_group(&mut cmd);
         cmd.spawn()
             .map_err(|e| anyhow::anyhow!("无法启动 macOS 后台卸载脚本：{e}"))?;
         Ok(())

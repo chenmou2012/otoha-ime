@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Otoha 音羽输入法 macOS 终端一键安装脚本（方案 B：经终端下载与 SHA-256 校验，天然免受浏览器 quarantine 拦截）。
+# Otoha 音羽输入法 macOS (Apple Silicon) 终端一键安装脚本（方案 B：终端下载并强制校验 SHA-256，免受浏览器隔离拦截）。
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/packaging/macos/install-release.sh | bash
 # 可选环境变量：
 #   OTOHA_REPO=sakura-madoromi/otoha-ime
-#   OTOHA_VERSION=v0.4.0   （默认自动获取最新 Release）
+#   OTOHA_VERSION=v0.4.1   （默认自动获取最新 Release）
 #
 # 许可证：GPL-3.0-or-later
 set -euo pipefail
@@ -14,16 +14,21 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-REPO="${OTOHA_REPO:-sakura-madoromi/otoha-ime}"
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
   arm64|aarch64) ARCH="arm64" ;;
-  x86_64|amd64) ARCH="x86_64" ;;
+  x86_64|amd64)
+    echo "错误：当前官方预编译包仅提供 Apple Silicon（arm64，macOS 14+）版本，暂不提供 Intel（x86_64）预编译归档。" >&2
+    echo "Intel Mac 请参考仓库 macos/README.md 从源码本地构建安装。" >&2
+    exit 1
+    ;;
   *)
     echo "错误：不支持的 macOS 处理器架构：$ARCH_RAW" >&2
     exit 1
     ;;
 esac
+
+REPO="${OTOHA_REPO:-sakura-madoromi/otoha-ime}"
 
 TAG="${OTOHA_VERSION:-}"
 if [[ -z "$TAG" ]]; then
@@ -47,18 +52,24 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 echo "正在下载 ${ASSET}（${TAG}）..."
 curl -fL --retry 3 --retry-delay 2 "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
-if curl -fsSL "${BASE_URL}/${SUM_ASSET}" -o "${TMP_DIR}/${SUM_ASSET}" 2>/dev/null; then
-  echo "正在校验 SHA-256 哈希..."
-  EXPECTED="$(awk -v f="$ASSET" '$2 == f || $2 == "*"f {print $1; exit}' "${TMP_DIR}/${SUM_ASSET}")"
-  if [[ -n "$EXPECTED" ]]; then
-    ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
-    if [[ "$EXPECTED" != "$ACTUAL" ]]; then
-      echo "错误：安装包 SHA-256 校验失败！（期望 ${EXPECTED}，实际 ${ACTUAL}）" >&2
-      exit 1
-    fi
-    echo "SHA-256 校验通过：${ACTUAL}"
-  fi
+echo "正在下载并强制校验 SHA-256 清单..."
+if ! curl -fL --retry 3 --retry-delay 2 "${BASE_URL}/${SUM_ASSET}" -o "${TMP_DIR}/${SUM_ASSET}"; then
+  echo "错误：无法下载校验清单 ${SUM_ASSET}，出于安全考虑已中止安装。" >&2
+  exit 1
 fi
+
+EXPECTED="$(awk -v f="$ASSET" '$2 == f || $2 == "*"f {print tolower($1); exit}' "${TMP_DIR}/${SUM_ASSET}")"
+if [[ ! "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "错误：校验清单 ${SUM_ASSET} 中缺少 ${ASSET} 的合法 64 位 SHA-256 摘要，已中止安装。" >&2
+  exit 1
+fi
+
+ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print tolower($1)}')"
+if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+  echo "错误：安装包 SHA-256 校验失败！（期望 ${EXPECTED}，实际 ${ACTUAL}）" >&2
+  exit 1
+fi
+echo "SHA-256 校验通过：${ACTUAL}"
 
 echo "正在解压安装包..."
 tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
@@ -70,7 +81,7 @@ if [[ ! -d "$SRC_DIR/Otoha.app" || ! -d "$SRC_DIR/Otoha Studio.app" ]]; then
 fi
 
 echo "正在停止旧版 Otoha 进程（如有）..."
-pkill -x "Otoha Studio" 2>/dev/null || true
+pkill -x otoha-studio 2>/dev/null || true
 pkill -x Otoha 2>/dev/null || true
 pkill -x otoha-runtime 2>/dev/null || true
 sleep 0.3
@@ -129,4 +140,4 @@ echo "  - 后台服务：已配置 LaunchAgent 开机自启（dev.otoha.worker�
 echo
 echo "接下来："
 echo "  1. 打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」添加「Otoha 音羽输入法」"
-echo "  2. 打开 Otoha Studio，在「本地模型」或「更新与公告」页一键下载或导入 .omp 模型包"
+echo "  2. 打开 Otoha Studio，在「模型管理」中一键下载或导入 .omp 模型包"

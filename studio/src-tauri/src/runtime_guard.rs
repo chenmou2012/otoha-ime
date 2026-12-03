@@ -300,15 +300,13 @@ fn locate_macos_runtime_exe() -> Result<PathBuf, String> {
 /// 在 macOS 上拉起一次 `otoha-runtime` 并等待本地套接字就绪。
 #[cfg(target_os = "macos")]
 pub fn spawn_macos_worker(ep: &str) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-
     let bin = locate_macos_runtime_exe()?;
     let mut cmd = Command::new(&bin);
     cmd.args(["serve", "--auto", ep])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    crate::updater::platform::detach_process_group(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法拉起 {}：{e}", bin.display()))?;

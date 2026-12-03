@@ -18,7 +18,7 @@ Otoha Studio (Tauri 2 + Vue 3 菜单栏与控制面板)
 
 由于当前开源预编译包采用本地 ad-hoc 签名（暂未购买付费 Apple 公证），通过终端一键安装或 Homebrew 安装可天然避免浏览器 `com.apple.quarantine` 拦截：
 
-### 方式 1：终端一键安装（自动识别 Apple Silicon / Intel 并校验 SHA-256）
+### 方式 1：终端一键安装（Apple Silicon / macOS 14+，强制校验 SHA-256）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/packaging/macos/install-release.sh | bash
@@ -26,11 +26,13 @@ curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/pack
 
 ### 方式 2：Homebrew Cask
 
-仓库提供标准 Cask 模板 [`packaging/macos/homebrew/otoha.rb`](../packaging/macos/homebrew/otoha.rb)，同步至 Homebrew Tap 后即可一行安装：
+仓库提供标准 Cask 模板 [`packaging/macos/homebrew/otoha.rb`](../packaging/macos/homebrew/otoha.rb)，同步至 Homebrew Tap 后即可安装：
 
 ```bash
-brew install --cask --no-quarantine <owner>/tap/otoha
+brew install --cask <owner>/tap/otoha
 ```
+
+> 注：若安装后首次打开仍遇 Gatekeeper 拦截，可执行下方「方式 3」中的 `xattr` 命令解除隔离。Intel Mac 用户请参考下方「开发者从源码构建」在本地编译安装。
 
 ### 方式 3：手动下载 GitHub Release `.pkg` / `.tar.gz`
 

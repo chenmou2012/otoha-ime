@@ -18,8 +18,9 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
-echo "[1/4] 编译 otoha-runtime（release）..."
+echo "[1/4] 编译 otoha-runtime（release，目标 macOS ${MACOSX_DEPLOYMENT_TARGET}）..."
 cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
 
 echo "[2/4] 组装 Otoha.app 目录结构与图标资源..."
@@ -107,11 +108,13 @@ mkdir -p "$RESOURCES_DIR/licenses"
 [[ -f "$ROOT/NOTICE" ]] && cp "$ROOT/NOTICE" "$RESOURCES_DIR/licenses/NOTICE.md"
 [[ -n "$ORT_LIC" && -f "$ORT_LIC" ]] && cp "$ORT_LIC" "$RESOURCES_DIR/licenses/LICENSE-ONNXRUNTIME-MIT.txt"
 
-echo "[3/4] 编译 Swift InputMethodKit 前端（Otoha）..."
+echo "[3/4] 编译 Swift InputMethodKit 前端（Otoha，目标 macOS ${MACOSX_DEPLOYMENT_TARGET}）..."
 SDK_PATH="$(xcrun --show-sdk-path)"
+SWIFT_ARCH="$(uname -m)"
 swiftc \
   -O \
   -swift-version 5 \
+  -target "${SWIFT_ARCH}-apple-macos${MACOSX_DEPLOYMENT_TARGET}" \
   -sdk "$SDK_PATH" \
   -framework Cocoa \
   -framework InputMethodKit \

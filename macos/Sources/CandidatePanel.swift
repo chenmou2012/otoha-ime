@@ -340,7 +340,8 @@ private final class CandidateContentView: NSView {
             var x: CGFloat = padX
             var rowH: CGFloat = 28
             var rowIndex = 0
-            var widestRowEnd: CGFloat = padX + 60
+            var firstRowEnd: CGFloat = padX + 60
+            var laterRowsMaxEnd: CGFloat = padX + 60
 
             for (offset, cand) in slice.enumerated() {
                 let gIdx = snapshot.pageStart + offset
@@ -360,7 +361,11 @@ private final class CandidateContentView: NSView {
                 let itemH = ceil(max(textSize.height, 19)) + itemPadY * 2
 
                 if x > padX && x + itemW > rowLimit {
-                    widestRowEnd = max(widestRowEnd, x - itemGap)
+                    if rowIndex == 0 {
+                        firstRowEnd = max(firstRowEnd, x - itemGap)
+                    } else {
+                        laterRowsMaxEnd = max(laterRowsMaxEnd, x - itemGap)
+                    }
                     cursorY += rowH + rowGap
                     rowIndex += 1
                     x = padX
@@ -379,13 +384,15 @@ private final class CandidateContentView: NSView {
                 ))
                 x += itemW + itemGap
             }
-            widestRowEnd = max(widestRowEnd, x - itemGap)
-            let rowTotalW = max(widestRowEnd + padX, padX * 2 + 60)
-            if rowIndex == 0 && badgeExtra > 0 {
-                maxWidth = min(clampedMaxPanelW, max(maxWidth, rowTotalW + badgeExtra))
+            if rowIndex == 0 {
+                firstRowEnd = max(firstRowEnd, x - itemGap)
             } else {
-                maxWidth = min(clampedMaxPanelW, max(maxWidth, rowTotalW))
+                laterRowsMaxEnd = max(laterRowsMaxEnd, x - itemGap)
             }
+            let firstRowTotalW = firstRowEnd + badgeExtra + padX
+            let laterRowsTotalW = laterRowsMaxEnd + padX
+            let rowTotalW = max(max(firstRowTotalW, laterRowsTotalW), padX * 2 + 60)
+            maxWidth = min(clampedMaxPanelW, max(maxWidth, rowTotalW))
             cursorY += rowH
         }
 

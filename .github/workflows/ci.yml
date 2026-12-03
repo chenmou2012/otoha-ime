@@ -164,10 +164,15 @@ jobs:
           shared-key: macos-ci
       - name: Validate macOS shell scripts syntax
         run: |
-          bash -n macos/build.sh macos/install.sh macos/uninstall.sh \
+          for script in \
+            macos/build.sh \
+            macos/install.sh \
+            macos/uninstall.sh \
             packaging/macos/fetch-ort-macos.sh \
             packaging/macos/build-pkg.sh \
-            packaging/macos/install-release.sh
+            packaging/macos/install-release.sh; do
+            bash -n "$script"
+          done
       - name: Build Vue 3 frontend (for Tauri embed check)
         working-directory: studio
         run: |
@@ -179,16 +184,21 @@ jobs:
         run: cargo clippy --locked --all-targets --workspace -- -D warnings
       - name: Build Swift InputMethodKit frontend & run IPC smoke test
         run: |
+          export MACOSX_DEPLOYMENT_TARGET=14.0
           SDK_PATH="$(xcrun --show-sdk-path)"
-          swiftc -typecheck -swift-version 5 -sdk "$SDK_PATH" \
+          ARCH="$(uname -m)"
+          swiftc -O -swift-version 5 -target "${ARCH}-apple-macos14.0" -sdk "$SDK_PATH" \
             -framework Cocoa -framework InputMethodKit -framework Carbon \
             macos/Sources/OtohaTypes.swift \
             macos/Sources/OtohaIPC.swift \
             macos/Sources/CandidatePanel.swift \
             macos/Sources/OtohaInputController.swift \
-            macos/Sources/main.swift
+            macos/Sources/main.swift \
+            -o /tmp/otoha-macos-imkit-check
+          # 核验生成的 Mach-O 最低系统版本不高于声明的 macOS 14.0
+          vtool -show-build /tmp/otoha-macos-imkit-check | grep -q 'minos 14\.0'
           cargo build --locked -p otoha-runtime
-          swiftc -swift-version 5 -sdk "$SDK_PATH" \
+          swiftc -swift-version 5 -target "${ARCH}-apple-macos14.0" -sdk "$SDK_PATH" \
             macos/Sources/OtohaTypes.swift \
             macos/Sources/OtohaIPC.swift \
             macos/Tests/ipc_smoke_test.swift \

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 Otoha macOS 统一分发包（.tar.gz 与 .pkg），包含：
+# 构建 Otoha macOS (Apple Silicon / arm64) 统一分发包（.tar.gz 与 .pkg），包含：
 #   1. Otoha.app（原生 InputMethodKit 前端 + 内嵌 otoha-runtime + 微软官方独立 libonnxruntime.dylib）
 #   2. Otoha Studio.app（Tauri 2 + Vue 3 控制面板）
 #   3. LaunchAgent 自启模板、开源许可证及自动解除隔离/注册输入源安装脚本
@@ -16,14 +16,14 @@ VERSION="${OTOHA_VERSION:-$(awk -F'"' '/^version =/{print $2; exit}' "$ROOT/runt
 ARCH="${OTOHA_ARCH:-$(uname -m)}"
 case "$ARCH" in
   arm64|aarch64) ARCH="arm64" ;;
-  x86_64|amd64) ARCH="x86_64" ;;
   *)
-    echo "错误：不支持的架构 $ARCH" >&2
+    echo "错误：官方预编译安装包仅支持 Apple Silicon (arm64)，当前架构：$ARCH" >&2
     exit 1
     ;;
 esac
 
 export PATH="$HOME/.cargo/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 DIST_DIR="$ROOT/packaging/macos/dist"
 WORK_DIR="$ROOT/packaging/macos/work/stage-${ARCH}"
@@ -41,10 +41,10 @@ ORT_VER="${ORT_VERSION:-1.24.4}"
 ORT_DYLIB="$ROOT/packaging/macos/work/deps/onnxruntime-osx-${ARCH}-${ORT_VER}/libonnxruntime.dylib"
 ORT_LICENSE="$ROOT/packaging/macos/work/deps/onnxruntime-osx-${ARCH}-${ORT_VER}/LICENSE-ONNXRUNTIME-MIT.txt"
 
-echo "[2/5] 构建 Otoha.app（InputMethodKit + otoha-runtime）..."
+echo "[2/5] 构建 Otoha.app（InputMethodKit + otoha-runtime，目标 macOS ${MACOSX_DEPLOYMENT_TARGET}）..."
 ORT_DYLIB_PATH="$ORT_DYLIB" ORT_LICENSE_PATH="$ORT_LICENSE" bash "$ROOT/macos/build.sh"
 
-echo "[3/5] 构建 Otoha Studio.app（Tauri 2 + Vue 3）..."
+echo "[3/5] 构建 Otoha Studio.app（Tauri 2 + Vue 3，目标 macOS ${MACOSX_DEPLOYMENT_TARGET}）..."
 (
   cd "$ROOT/studio"
   pnpm install --frozen-lockfile
@@ -61,6 +61,34 @@ if [[ ! -d "$STUDIO_APP" ]]; then
 fi
 
 OTOHA_APP="$ROOT/macos/build/Otoha.app"
+
+# 核验包内全部 Mach-O 二进制的最低系统版本不高于声明的 MACOSX_DEPLOYMENT_TARGET
+check_macho_minos() {
+  local bin="$1"
+  local max_ver="$MACOSX_DEPLOYMENT_TARGET"
+  if ! command -v vtool >/dev/null 2>&1; then
+    return 0
+  fi
+  local minos
+  minos="$(vtool -show-build "$bin" 2>/dev/null | awk '/minos /{print $2; exit}')"
+  if [[ -n "$minos" ]]; then
+    python3 - "$bin" "$minos" "$max_ver" <<'PY'
+import sys
+bin_path, minos, max_ver = sys.argv[1:4]
+def parse(v):
+    parts = [int(x) for x in v.split(".") if x.isdigit()]
+    return tuple(parts + [0] * (3 - len(parts)))
+if parse(minos) > parse(max_ver):
+    sys.stderr.write(f"错误：{bin_path} 的 Mach-O minos={minos} 高于声明的最低系统版本 {max_ver}\n")
+    sys.exit(1)
+PY
+  fi
+}
+
+check_macho_minos "$OTOHA_APP/Contents/MacOS/Otoha"
+check_macho_minos "$OTOHA_APP/Contents/MacOS/otoha-runtime"
+check_macho_minos "$OTOHA_APP/Contents/Frameworks/libonnxruntime.dylib"
+check_macho_minos "$STUDIO_APP/Contents/MacOS/otoha-studio"
 
 # 可选 Developer ID 应用签名；未配置时执行标准 ad-hoc 签名
 sign_app() {
@@ -97,7 +125,7 @@ chmod 755 "$PKG_ROOT/Library/Application Support/Otoha/uninstall.sh"
 cat > "$PKG_SCRIPTS/preinstall" <<'PRE_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-pkill -x "Otoha Studio" 2>/dev/null || true
+pkill -x otoha-studio 2>/dev/null || true
 pkill -x Otoha 2>/dev/null || true
 pkill -x otoha-runtime 2>/dev/null || true
 sleep 0.3
@@ -113,33 +141,37 @@ IM_APP="/Library/Input Methods/Otoha.app"
 STUDIO_APP="/Applications/Otoha Studio.app"
 PLIST_SRC="/Library/Application Support/Otoha/dev.otoha.worker.plist"
 
-# 清除隔离属性，避免未公证开源构建被 Gatekeeper 静默阻止加载输入法或动态库
+# 仅以 root 身份操作受系统保护的全局目录（清除隔离属性）
 xattr -dr com.apple.quarantine "$IM_APP" "$STUDIO_APP" 2>/dev/null || true
 
+# 所有涉及用户家目录的文件创建、软链接、LaunchAgent 写入与服务加载均严格降权为当前登录用户执行，
+# 避免以 root 权限穿越用户可控路径或将 ~/.local 属主写为 root。
 CONSOLE_USER="$(stat -f%Su /dev/console 2>/dev/null || true)"
 if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
-  USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-  USER_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
-  if [[ -n "$USER_HOME" && -d "$USER_HOME" ]]; then
+  su - "$CONSOLE_USER" -c '
+    set -euo pipefail
+    IM_APP="/Library/Input Methods/Otoha.app"
+    PLIST_SRC="/Library/Application Support/Otoha/dev.otoha.worker.plist"
+    UID_NUM="$(id -u)"
+
     # 移除用户目录下的旧开发版 Otoha.app，避免与系统目录 /Library/Input Methods/Otoha.app 冲突
-    rm -rf "$USER_HOME/Library/Input Methods/Otoha.app" 2>/dev/null || true
+    rm -rf "$HOME/Library/Input Methods/Otoha.app" 2>/dev/null || true
 
-    # 建立 ~/.local/bin/otoha-runtime 软链接便于终端调用
-    mkdir -p "$USER_HOME/.local/bin" "$USER_HOME/Library/LaunchAgents"
-    ln -sf "$IM_APP/Contents/MacOS/otoha-runtime" "$USER_HOME/.local/bin/otoha-runtime"
-    chown -h "$CONSOLE_USER" "$USER_HOME/.local/bin/otoha-runtime" 2>/dev/null || true
+    mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
+    ln -sf "$IM_APP/Contents/MacOS/otoha-runtime" "$HOME/.local/bin/otoha-runtime"
 
-    # 写入并启动 LaunchAgent（登录自动预热 otoha-runtime）
-    USER_PLIST="$USER_HOME/Library/LaunchAgents/dev.otoha.worker.plist"
-    sed "s|__RUNTIME_BIN__|$IM_APP/Contents/MacOS/otoha-runtime|g" "$PLIST_SRC" > "$USER_PLIST"
-    chown "$CONSOLE_USER" "$USER_PLIST" 2>/dev/null || true
-    chmod 644 "$USER_PLIST"
+    USER_PLIST="$HOME/Library/LaunchAgents/dev.otoha.worker.plist"
+    TMP_PLIST="$(mktemp "$HOME/Library/LaunchAgents/.dev.otoha.worker.XXXXXX")"
+    sed "s|__RUNTIME_BIN__|$IM_APP/Contents/MacOS/otoha-runtime|g" "$PLIST_SRC" > "$TMP_PLIST"
+    chmod 644 "$TMP_PLIST"
+    mv -f "$TMP_PLIST" "$USER_PLIST"
 
-    if [[ -n "$USER_UID" ]]; then
-      su - "$CONSOLE_USER" -c "launchctl bootout gui/$USER_UID '$USER_PLIST' 2>/dev/null || true; launchctl bootstrap gui/$USER_UID '$USER_PLIST' 2>/dev/null || true" || true
-      su - "$CONSOLE_USER" -c "swift -e 'import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$IM_APP\") as CFURL)' >/dev/null 2>&1 || true" || true
+    launchctl bootout "gui/$UID_NUM" "$USER_PLIST" 2>/dev/null || true
+    launchctl bootstrap "gui/$UID_NUM" "$USER_PLIST" 2>/dev/null || true
+    if command -v swift >/dev/null 2>&1; then
+      swift -e "import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$IM_APP\") as CFURL)" >/dev/null 2>&1 || true
     fi
-  fi
+  ' || true
 fi
 
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
