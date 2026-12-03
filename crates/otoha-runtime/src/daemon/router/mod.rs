@@ -1,0 +1,124 @@
+//! 守护进程客户端连接主循环与 IPC 消息分发入口。
+//!
+//! 许可证：GPL-3.0-or-later
+
+mod admin;
+mod session;
+
+use crate::{
+    daemon::state::{ReplySink, RuntimeState, cancel_client_job, reply_writer},
+    ipc::wake_server_endpoint,
+    protocol::Message,
+};
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use zeroize::Zeroize;
+
+/// 处理单个已建立的本地 IPC 客户端会话，直至连接关闭或收到 `shutdown`。
+pub fn handle_client<R: Read, W: Write + Send + 'static>(
+    reader: R,
+    writer: Arc<Mutex<W>>,
+    shared: Arc<RuntimeState>,
+    sync_predict_reply: bool,
+) {
+    let sink: Arc<dyn ReplySink> = writer.clone();
+    let mut reader = BufReader::new(reader);
+    let mut sessions: HashMap<u64, bool> = HashMap::new();
+    let client_alive = Arc::new(AtomicBool::new(true));
+    let mut last_job_cancel: Option<Arc<AtomicBool>> = None;
+
+    // 单行请求上限设为 4 MiB，既可承载大批量用户自定义短语导入，又防止恶意长帧耗尽内存。
+    const MAX_REQUEST_LINE_BYTES: usize = 4 * 1024 * 1024;
+    loop {
+        let mut bytes = Vec::new();
+        match reader
+            .by_ref()
+            .take((MAX_REQUEST_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut bytes)
+        {
+            Ok(0) | Err(_) => break,
+            _ => {}
+        }
+        if bytes.len() > MAX_REQUEST_LINE_BYTES || bytes.last() != Some(&b'\n') {
+            break;
+        }
+        let Ok(message) = serde_json::from_slice::<Message>(&bytes) else {
+            bytes.zeroize();
+            continue;
+        };
+        bytes.zeroize();
+
+        match message {
+            Message::Predict { request } => session::handle_predict(
+                request,
+                &shared,
+                &writer,
+                &sink,
+                &mut sessions,
+                &client_alive,
+                &mut last_job_cancel,
+                sync_predict_reply,
+            ),
+            Message::Compose { request } => session::handle_compose(
+                request,
+                &shared,
+                &writer,
+                &sink,
+                &mut sessions,
+                &client_alive,
+                &mut last_job_cancel,
+                sync_predict_reply,
+            ),
+            Message::SessionClear { session } => {
+                shared.clear_session_compose(session);
+            }
+            Message::Cancel { session } => {
+                sessions.entry(session).or_insert(false);
+                cancel_client_job(&shared, &mut last_job_cancel);
+            }
+            Message::CommitStats { event } => {
+                session::handle_commit_stats(event, &shared, &sessions);
+            }
+            Message::KeyTelemetry { event } => {
+                session::handle_key_telemetry(event, &shared, &sessions);
+            }
+            Message::Privacy {
+                session,
+                sensitive,
+                excluded,
+            } => {
+                session::handle_privacy(
+                    session,
+                    sensitive,
+                    excluded,
+                    &shared,
+                    &mut sessions,
+                    &mut last_job_cancel,
+                );
+            }
+            Message::Shutdown => {
+                shared.shutdown_flag.store(true, Ordering::SeqCst);
+                shared.stats_store.shutdown_flush();
+                shared.clear_all_caches();
+                shared.queue.1.notify_all();
+                reply_writer(&writer, &json!({ "type": "shutdown", "ok": true }));
+                wake_server_endpoint(shared.endpoint.clone());
+                break;
+            }
+            other => admin::handle_admin_message(other, &shared, &writer),
+        }
+    }
+
+    client_alive.store(false, Ordering::Relaxed);
+    cancel_client_job(&shared, &mut last_job_cancel);
+    for sid in sessions.keys() {
+        shared.clear_session_compose(*sid);
+    }
+}

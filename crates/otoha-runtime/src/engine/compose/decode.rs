@@ -1,0 +1,420 @@
+//! 完整多音节神经解码编排：模糊音路径规范化、LRU 缓存查表、续写后缀切片与多路径贝叶斯融合。
+//!
+//! 许可证：GPL-3.0-or-later
+
+use super::{
+    ComposeOutcome,
+    cache::{ComposeLruCache, SessionComposeState, fuzzy_config_mask},
+    ranker::slice_suffix_hypotheses,
+};
+use crate::{
+    engine::{
+        lexicon::Lexicon,
+        neural::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
+        pinyin::{
+            ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path, expand_fuzzy_syllables,
+        },
+    },
+    protocol::{ComposeRequest, Hypothesis},
+    storage::config::{FuzzyPinyinConfig, RuntimeConfig},
+};
+use std::time::{Duration, Instant};
+
+pub(super) struct DecodePlan {
+    pub active_paths: Vec<Vec<ParsedSyllable>>,
+    pub prior_deltas: Vec<f32>,
+    pub use_prior_fusion: bool,
+}
+
+pub(super) struct DecodeResult {
+    pub hypotheses: Vec<Hypothesis>,
+    pub final_paths: Vec<Vec<ParsedSyllable>>,
+    pub final_end: usize,
+    pub fallback_partial: bool,
+}
+
+/// 若启用模糊音且非简拼还音路径，优先通过词库 Viterbi 规范化主路径并保留原路径作为备选。
+pub(super) fn prepare_decode_plan(
+    mut active_paths: Vec<Vec<ParsedSyllable>>,
+    mut prior_deltas: Vec<f32>,
+    parsed_restored: bool,
+    cfg: &RuntimeConfig,
+    lex: &Lexicon,
+) -> DecodePlan {
+    let mut use_prior_fusion = parsed_restored;
+    if !parsed_restored
+        && cfg.fuzzy_pinyin.is_active()
+        && let Some(primary) = active_paths.first()
+        && let Some((canon_path, prior_gain)) =
+            canonicalize_fuzzy_path(primary, &cfg.fuzzy_pinyin, lex)
+    {
+        active_paths.insert(0, canon_path);
+        prior_deltas = vec![0.0; active_paths.len()];
+        if prior_deltas.len() > 1 {
+            prior_deltas[1] = -prior_gain;
+        }
+        use_prior_fusion = true;
+    }
+    DecodePlan {
+        active_paths,
+        prior_deltas,
+        use_prior_fusion,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_cached_path(
+    syls: &[ParsedSyllable],
+    prefix: Option<&str>,
+    budget: Duration,
+    cfg: &RuntimeConfig,
+    private: bool,
+    fuzzy_mask: u64,
+    model: &mut Model,
+    lex: &Lexicon,
+    lru: &mut ComposeLruCache,
+    received_at: Instant,
+    is_cancelled: &impl Fn() -> bool,
+    out: &mut ComposeOutcome,
+) -> anyhow::Result<Vec<Hypothesis>> {
+    let py_vec: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
+    out.ran_neural = true;
+    if !private
+        && let Some(hit) = lru.get(fuzzy_mask, &py_vec, prefix)
+    {
+        return Ok(hit);
+    }
+    out.all_cache_hit = false;
+    let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
+        Some(
+            py_vec
+                .iter()
+                .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let res = model.predict_with_options(
+        &py_vec,
+        fuzzy_alts.as_deref(),
+        prefix,
+        || is_cancelled() || received_at.elapsed() > budget,
+    )?;
+    out.beam_steps_total += res.beam_steps_total;
+    out.beam_steps_pruned += res.beam_steps_pruned;
+    if !private && !is_cancelled() {
+        lru.insert(
+            (fuzzy_mask, py_vec, prefix.map(ToOwned::to_owned)),
+            res.hypotheses.clone(),
+        );
+    }
+    Ok(res.hypotheses)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_continuing_suffix(
+    req: &ComposeRequest,
+    active_scheme: &str,
+    active_paths: &[Vec<ParsedSyllable>],
+    abbr_enabled: bool,
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
+    cfg: &RuntimeConfig,
+    private: bool,
+    fuzzy_mask: u64,
+    model: &mut Model,
+    lex: &Lexicon,
+    pinyin: &PinyinEngine,
+    session: &mut SessionComposeState,
+    lru: &mut ComposeLruCache,
+    received_at: Instant,
+    is_cancelled: &impl Fn() -> bool,
+    out: &mut ComposeOutcome,
+) -> Vec<Hypothesis> {
+    let max_model_len = model.manifest.config.max_length;
+    let rem_lens: Vec<usize> = active_paths.iter().map(Vec::len).collect();
+    let mut rem = slice_suffix_hypotheses(&session.full_hypotheses, &req.confirmed, &rem_lens);
+    if rem.len() >= 2 {
+        return rem;
+    }
+
+    let all_parsed = pinyin.parse_with_tail(
+        active_scheme,
+        &req.full_raw,
+        0,
+        cfg.max_segmentation_paths,
+        1,
+        abbr_enabled,
+        fuzzy_opt,
+        lex,
+    );
+    let all_paths = if !all_parsed.partial {
+        all_parsed.paths
+    } else {
+        Vec::new()
+    };
+    let conf_chars = req.confirmed.chars().count();
+    if let Some(ap0) = all_paths.first()
+        && conf_chars + active_paths[0].len() == ap0.len()
+    {
+        let valid_all: Vec<&Vec<ParsedSyllable>> = all_paths
+            .iter()
+            .filter(|ap| ap.len() > conf_chars && ap.len() <= max_model_len)
+            .collect();
+        if let Some(first_all) = valid_all.first()
+            && let Ok(full_h) = predict_cached_path(
+                first_all,
+                Some(&req.confirmed),
+                Duration::from_millis(120),
+                cfg,
+                private,
+                fuzzy_mask,
+                model,
+                lex,
+                lru,
+                received_at,
+                is_cancelled,
+                out,
+            )
+        {
+            let expected_rem: Vec<usize> =
+                valid_all.iter().map(|ap| ap.len() - conf_chars).collect();
+            let sliced = slice_suffix_hypotheses(&full_h, &req.confirmed, &expected_rem);
+            if !sliced.is_empty() {
+                session.full_hypotheses = full_h;
+                rem = sliced;
+            }
+        }
+    }
+
+    if rem.is_empty()
+        && let Ok(fresh) = predict_cached_path(
+            &active_paths[0],
+            None,
+            Duration::from_millis(120),
+            cfg,
+            private,
+            fuzzy_mask,
+            model,
+            lex,
+            lru,
+            received_at,
+            is_cancelled,
+            out,
+        )
+    {
+        rem = fresh;
+    }
+    rem
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_full_multipath(
+    plan: &DecodePlan,
+    cfg: &RuntimeConfig,
+    private: bool,
+    fuzzy_mask: u64,
+    model: &mut Model,
+    lex: &Lexicon,
+    lru: &mut ComposeLruCache,
+    received_at: Instant,
+    is_cancelled: &impl Fn() -> bool,
+    out: &mut ComposeOutcome,
+) -> Vec<Hypothesis> {
+    let p0_t0 = Instant::now();
+    let Ok(primary) = predict_cached_path(
+        &plan.active_paths[0],
+        None,
+        Duration::from_millis(120),
+        cfg,
+        private,
+        fuzzy_mask,
+        model,
+        lex,
+        lru,
+        received_at,
+        is_cancelled,
+        out,
+    ) else {
+        return Vec::new();
+    };
+
+    let primary_ms = p0_t0.elapsed();
+    let max_extra = cfg.max_segmentation_paths.saturating_sub(1);
+    if plan.active_paths.len() <= 1 || max_extra == 0 {
+        return primary;
+    }
+
+    let primary_len = plan.active_paths[0].len();
+    let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
+    let mut merged_paths = vec![(0usize, primary_len, primary)];
+    // 为多路径简拼还音预留合理备选预算；快速连续击键时由 is_cancelled() 立即抢占退出。
+    let alt_budget = if cfg!(debug_assertions) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_millis(65)
+    };
+
+    for (idx, alt) in plan.active_paths.iter().skip(1).take(max_extra).enumerate() {
+        if alt.len() > primary_len && primary_score >= MULTIPATH_PRIMARY_SCORE_THRESHOLD {
+            continue;
+        }
+        let elapsed = received_at.elapsed();
+        if is_cancelled()
+            || elapsed >= alt_budget
+            || elapsed.saturating_add(primary_ms) > alt_budget
+        {
+            break;
+        }
+        out.ran_multipath = true;
+        if let Ok(mut ah) = predict_cached_path(
+            alt,
+            None,
+            alt_budget,
+            cfg,
+            private,
+            fuzzy_mask,
+            model,
+            lex,
+            lru,
+            received_at,
+            is_cancelled,
+            out,
+        ) {
+            // 多路径合并引入词图对数先验差（贝叶斯联合打分）：
+            // 2–3 字短词采用较高先验权重，4 字及以上长句保留更温和先验权重。
+            if plan.use_prior_fusion {
+                let (prior_w, alt_margin) = if primary_len <= 3 {
+                    (0.7f32, 0.5f32)
+                } else {
+                    (0.45f32, 0.15f32)
+                };
+                let delta = plan.prior_deltas.get(idx + 1).copied().unwrap_or(0.0).min(0.0);
+                let prior_adj = prior_w * delta - alt_margin;
+                for h in &mut ah {
+                    h.score += prior_adj;
+                }
+            }
+            merged_paths.push((idx + 1, alt.len(), ah));
+        }
+    }
+
+    if merged_paths.len() == 1 {
+        merged_paths.pop().unwrap().2
+    } else {
+        let keep = model.beam_width() + plan.active_paths.len() - 1;
+        merge_multi_path_hypotheses(merged_paths, keep)
+    }
+}
+
+/// 执行完整多音节解码并处理会话精确复用、超时前缀回退与会话状态落录。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_neural_decoding(
+    req: &ComposeRequest,
+    active_scheme: &str,
+    plan: &DecodePlan,
+    target_end: usize,
+    abbr_enabled: bool,
+    bypass_neural_for_short: bool,
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
+    cfg: &RuntimeConfig,
+    private: bool,
+    model: &mut Model,
+    lex: &Lexicon,
+    pinyin: &PinyinEngine,
+    session: &mut SessionComposeState,
+    lru: &mut ComposeLruCache,
+    received_at: Instant,
+    is_cancelled: &impl Fn() -> bool,
+    out: &mut ComposeOutcome,
+) -> DecodeResult {
+    let fuzzy_mask = fuzzy_config_mask(cfg);
+    // 仅在启用神经引擎、未命中短词直出开关且非隐私上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新）。
+    let cached_exact_hyps: Option<Vec<Hypothesis>> =
+        if !private && cfg.enabled && !bypass_neural_for_short && (req.cycle_index > 0 || req.allow_hint)
+        {
+            session
+                .find_complete_exact(req.seg_start, &req.raw, active_scheme)
+                .map(|e| e.hypotheses.clone())
+        } else {
+            None
+        };
+
+    let continuing = req.seg_start > 0
+        && !req.confirmed.is_empty()
+        && !session.full_raw.is_empty()
+        && req.full_raw == session.full_raw
+        && session.full_scheme == active_scheme;
+
+    let mut hypotheses = if let Some(hit) = cached_exact_hyps {
+        hit
+    } else if !cfg.enabled || private || bypass_neural_for_short {
+        Vec::new()
+    } else if continuing {
+        decode_continuing_suffix(
+            req,
+            active_scheme,
+            &plan.active_paths,
+            abbr_enabled,
+            fuzzy_opt,
+            cfg,
+            private,
+            fuzzy_mask,
+            model,
+            lex,
+            pinyin,
+            session,
+            lru,
+            received_at,
+            is_cancelled,
+            out,
+        )
+    } else {
+        decode_full_multipath(
+            plan,
+            cfg,
+            private,
+            fuzzy_mask,
+            model,
+            lex,
+            lru,
+            received_at,
+            is_cancelled,
+            out,
+        )
+    };
+
+    // 若偶发超时无结果，回退到本句最长已缓存前缀，避免候选栏闪烁消失
+    let mut final_paths = plan.active_paths.clone();
+    let mut final_end = target_end;
+    let mut fallback_partial = false;
+    if hypotheses.is_empty() && cfg.enabled && !private && !continuing && !bypass_neural_for_short {
+        if let Some(fb) = session.find_complete_longest_prefix(req.seg_start, &req.raw, active_scheme)
+        {
+            hypotheses = fb.hypotheses.clone();
+            final_paths = fb.paths.clone();
+            final_end = req.seg_start + fb.seg_raw.len();
+            fallback_partial = true;
+        }
+    } else if !hypotheses.is_empty() && !private {
+        session.record_complete(
+            req.seg_start,
+            &req.raw,
+            active_scheme,
+            plan.active_paths.clone(),
+            hypotheses.clone(),
+        );
+        if req.seg_start == 0 {
+            session.full_raw = req.raw.clone();
+            session.full_scheme = active_scheme.to_owned();
+            session.full_hypotheses = hypotheses.clone();
+        }
+    }
+
+    DecodeResult {
+        hypotheses,
+        final_paths,
+        final_end,
+        fallback_partial,
+    }
+}
