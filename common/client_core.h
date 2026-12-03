@@ -48,6 +48,7 @@ struct LiveConfig {
   bool tools_unicode = true;
   bool stats_enabled = true;
   std::unordered_set<std::string> excluded_apps;
+  std::unordered_set<std::string> stats_excluded_apps;
 };
 
 /// 判断候选类型是否为离线或无模型只读提示。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 首次启动联网与匿名活跃度统计显式授权弹窗（Opt-in 隐私门禁）。 */
 import { ref } from "vue";
-import { ShieldCheck, ChevronDown, ChevronRight } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-vue-next";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import type { ConsentSubmission } from "../../types/updater";
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   open: boolean;
   saving: boolean;
   canAutoUpdateApp: boolean;
+  modelReady?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -47,67 +48,73 @@ function submitOffline() {
 <template>
   <div
     v-if="open"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 backdrop-blur-[1px]"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="otoha-consent-title"
   >
-    <div class="panel-surface w-full max-w-lg overflow-hidden shadow-2xl">
-      <header class="flex items-center gap-2 border-b border-border bg-bg-sunken/80 px-4 py-3">
+    <div class="panel-surface w-full max-w-md overflow-hidden shadow-2xl">
+      <header class="flex items-center gap-2.5 border-b border-border bg-bg-sunken/70 px-5 py-3.5">
         <ShieldCheck class="h-4 w-4 shrink-0 text-primary" />
         <h2 id="otoha-consent-title" class="text-sm font-bold text-text">
-          联网更新检测与匿名活跃统计授权
+          选择联网与更新偏好
         </h2>
       </header>
 
-      <div class="space-y-3 px-4 py-3.5 text-xs leading-relaxed text-text-secondary">
-        <div class="rounded-[3px] border border-signal/35 bg-signal/10 px-3 py-2 text-[11px] text-text">
-          <span class="font-semibold text-signal">物理隔离承诺：</span>
-          核心推理进程 <code>otoha-runtime</code> 与输入法前端（Fcitx5 / Windows 小狼毫）不包含任何网络代码，永不联网，也绝不采集任何您输入的汉字、拼音或按键记录。以下选项仅控制 Otoha Studio 控制面板。
-        </div>
+      <div class="space-y-3.5 px-5 py-4 text-xs leading-relaxed text-text-secondary">
+        <p class="rounded-[6px] border border-signal/35 bg-signal-bg px-3.5 py-2.5 text-xs text-text">
+          打字推理引擎本身<strong>永不联网</strong>，也不会采集任何输入的文字。以下开关仅控制 Otoha Studio 控制面板。
+        </p>
 
-        <div class="divide-y divide-border-subtle rounded-[3px] border border-border bg-bg-sunken/40">
-          <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+        <p
+          v-if="props.modelReady === false"
+          class="rounded-[6px] border border-primary/35 bg-primary-bg px-3.5 py-2.5 text-xs text-text"
+        >
+          检测到本地尚未安装神经模型包（<code class="font-mono">.omp</code>）。保持前两项开启并点击确认，将立即从签名官方源下载并激活推荐模型（约 59 MiB）；若选择完全离线，稍后也可导入本地模型文件。
+        </p>
+
+        <div class="divide-y divide-border-subtle rounded-[6px] border border-border bg-bg-sunken/40">
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
             <div>
-              <div class="font-semibold text-text">启用联网更新检测与官方公告</div>
-              <div class="text-[11px] text-text-muted">
-                定期拉取经离线数字签名校验的版本目录（{{ props.canAutoUpdateApp ? "Windows 支持提示升级与模型热更新" : "Linux 仅检测程序新版本，支持用户目录模型热更新" }}），该请求零用户标识
+              <div class="font-semibold text-text">检查更新与官方公告</div>
+              <div class="mt-0.5 text-[11px] text-text-muted">
+                {{ props.canAutoUpdateApp ? "获取经签名校验的新版程序与模型目录，零设备标识" : "仅提醒新版程序与模型目录，不修改系统包，零设备标识" }}
               </div>
             </div>
             <ToggleSwitch
               :model-value="enableUpdateCheck"
               :disabled="saving"
-              label="启用联网更新检测"
+              label="检查更新与官方公告"
               @update:model-value="handleUpdateToggle"
             />
           </div>
 
-          <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
             <div>
-              <div class="font-semibold text-text">允许模型静默自动热更新</div>
-              <div class="text-[11px] text-text-muted">
-                检测到兼容的新版官方首选 <code>.omp</code> 模型时后台下载校验并原子切换，保留上一版本随时可一键回滚
+              <div class="font-semibold text-text">自动更新推荐模型</div>
+              <div class="mt-0.5 text-[11px] text-text-muted">
+                发现兼容新版模型后后台下载校验并切换，旧版保留可一键回滚
               </div>
             </div>
             <ToggleSwitch
               :model-value="enableAutoModel"
               :disabled="saving || !enableUpdateCheck"
-              label="允许模型静默自动热更新"
+              label="自动更新推荐模型"
               @update:model-value="(v) => (enableAutoModel = v)"
             />
           </div>
 
-          <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
             <div>
-              <div class="font-semibold text-text">协助统计匿名活跃用户量（可选）</div>
-              <div class="text-[11px] text-text-muted">
-                每日至多上报 1 次可随时重置的本地随机 UUID、系统平台、版本号与模型 ID，服务端不记录 IP 地址
+              <div class="font-semibold text-text">匿名活跃统计（可选）</div>
+              <div class="mt-0.5 text-[11px] text-text-muted">
+                每日至多上报 1 次可重置随机 ID 与版本信息，不记录 IP
               </div>
             </div>
             <ToggleSwitch
               :model-value="enableTelemetry"
               :disabled="saving || !enableUpdateCheck"
-              label="协助统计匿名活跃用户量"
+              label="匿名活跃统计"
               @update:model-value="(v) => (enableTelemetry = v)"
             />
           </div>
@@ -116,36 +123,36 @@ function submitOffline() {
         <div>
           <button
             type="button"
-            class="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-primary"
+            class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary"
             @click="showFields = !showFields"
           >
-            <ChevronDown v-if="showFields" class="h-3 w-3" />
-            <ChevronRight v-else class="h-3 w-3" />
-            查看开启匿名统计后上报的完整 6 项字段白名单
+            <ChevronDown v-if="showFields" class="h-3.5 w-3.5" />
+            <ChevronRight v-else class="h-3.5 w-3.5" />
+            查看匿名统计仅上报的 6 项字段
           </button>
           <pre
             v-if="showFields"
-            class="mt-1.5 overflow-x-auto rounded-[3px] border border-border bg-bg-sunken p-2 font-mono text-[10px] text-text-secondary"
+            class="mt-2 overflow-x-auto rounded-[6px] border border-border bg-bg-sunken p-2.5 font-mono text-[11px] text-text-secondary"
           >{
-  "client_id": "&lt;本地可重置随机 UUIDv4&gt;",
+  "client_id": "&lt;本地可重置随机 UUID&gt;",
   "os": "windows | linux",
   "arch": "x86_64 | aarch64",
-  "app_version": "0.4.0",
+  "app_version": "0.4.1",
   "model_id": "otoha-20261202y",
   "channel": "stable"
 }</pre>
         </div>
 
         <p class="text-[11px] text-text-muted">
-          以上全部设置随时可在侧栏「更新与公告」页面修改、重置匿名 ID 或切回完全离线模式。
+          以上选项随时可在「更新与公告」中修改或切回完全离线模式。
         </p>
       </div>
 
-      <footer class="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-bg-sunken/60 px-4 py-2.5">
+      <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken/60 px-5 py-3">
         <button
           type="button"
           :disabled="saving"
-          class="rounded-[3px] border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
+          class="rounded-[6px] border border-border bg-bg-panel px-3.5 py-1.5 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
           @click="submitOffline"
         >
           保持完全离线
@@ -153,10 +160,10 @@ function submitOffline() {
         <button
           type="button"
           :disabled="saving"
-          class="rounded-[3px] bg-primary px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          class="rounded-[6px] bg-primary px-4 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
           @click="submitChoice"
         >
-          {{ saving ? "保存中..." : "确认并继续" }}
+          {{ saving ? "保存中…" : "确认" }}
         </button>
       </footer>
     </div>

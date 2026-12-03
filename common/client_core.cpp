@@ -160,6 +160,12 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
       if (a.is_string()) cfg.excluded_apps.insert(a.get<std::string>());
     }
   }
+  if (c.contains("stats_excluded_apps") && c["stats_excluded_apps"].is_array()) {
+    cfg.stats_excluded_apps.clear();
+    for (const auto& a : c["stats_excluded_apps"]) {
+      if (a.is_string()) cfg.stats_excluded_apps.insert(a.get<std::string>());
+    }
+  }
   if (config_version != nullptr && ver > 0) {
     *config_version = ver;
   }

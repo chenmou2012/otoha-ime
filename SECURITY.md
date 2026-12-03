@@ -1,8 +1,6 @@
 # 安全策略（Security Policy）
 
-输入法直接接触用户的日常键入文本，安全性与隐私边界是 Otoha 的首要设计前提。感谢安全研究者与社区开发者帮助我们持续审查和加固项目。
-
----
+输入法会接触用户日常敲下的大部分文字，请通过本页的私密通道反馈安全与隐私问题。
 
 ## 受支持的版本
 
@@ -11,48 +9,39 @@
 | `0.4.x`（当前 OMP v1.0 架构） | 支持 |
 | `< 0.4.0` | 不再维护 |
 
----
+## 安全与隐私边界
 
-## 安全与隐私边界摘要
+如果在审计代码时发现以下任一约束被打破，均视为有效安全漏洞，请私密上报：
 
-如果你在审计代码时发现以下任一承诺被破坏，均视为**有效安全漏洞**，请立即通过私密通道上报：
-
-1. **进程隔离与本地 IPC 鉴权**：
-   - Linux：Unix Domain Socket 必须位于用户私有运行时目录、权限为 `0600` 并通过 `SO_PEERCRED` 校验对端 UID；进程启动设置 `umask 077` 且禁用核心转储（`RLIMIT_CORE = 0`）。
+1. 本机 IPC 隔离与鉴权
+   - Linux：Unix Domain Socket 必须位于用户私有运行时目录、权限为 `0600`，并通过 `SO_PEERCRED` 校验对端 UID；进程启动时设置 `umask 077` 并禁用核心转储（`RLIMIT_CORE = 0`）。
    - Windows：命名管道按当前用户 SID 隔离，并由显式 SDDL DACL 限制仅 `SYSTEM` 与当前用户可连接。
-2. **零明文落盘与核心引擎物理断网**：
-   - 禁止将用户输入的汉字、拼音串或原始按键字符写入磁盘日志、配置文件或 SQLite 统计库；
-   - `otoha-runtime` 推理守护进程与 `fcitx5-otoha` / Windows Weasel 前端**不包含任何 HTTP/TLS 网络依赖，绝不发起任何网络连接**（由 CI `cargo tree` 门禁强制守护）。
-3. **可选更新检测与匿名活跃统计（仅限 Otoha Studio，需显式 Opt-in）**：
-   - 所有联网检测、公告拉取与模型下载均收敛在永不接触用户输入文本的 `otoha-studio` 进程内；首次启动未获得用户明确同意前不发出任何网络请求；
-   - 版本目录与官方公告必须通过内置公钥的离线 **Ed25519 或 OpenPGP（GPG）** 强签名校验及单调递增 `catalog_seq` 防回放检查，下载的 `.omp` / Windows 安装包均执行精确 `size_bytes` + `SHA-256` 校验；
-   - 匿名活跃统计为独立可选开关，每 UTC 日至多上报 1 次严格 6 字段白名单载荷（可随时重置的随机 UUIDv4、系统、架构、版本号、模型 ID、通道）；配套开源服务端（`services/update-server/`）不读取也不落盘客户端 IP；
-   - Linux 端在编译期与运行期双重禁用程序本体自动覆盖安装（仅保留新版本检测与包管理器升级指引）。
-4. **`.omp` 模型包安全解包**：
-   - 纯 Rust 流式解包器必须拦截路径穿越（`..`、绝对路径、驱动器前缀）、符号链接/硬链接与解压炸弹（条目数、单文件大小与总解压体积硬上限），并在任意校验失败时原子回滚临时目录。
-5. **前端权限隔离**：
-   - `fcitx5-otoha` 与 Windows Rime/Weasel 前端仅传递本地 IPC 协议消息，不信任来自未校验外部来源的二进制载荷。
-
----
+2. 核心引擎不联网、不落盘键入明文
+   - 任何磁盘日志、配置文件或 SQLite 统计库都不能写入用户输入的汉字、拼音串或原始按键字符。
+   - `otoha-runtime` 推理守护进程和 `fcitx5-otoha` / Windows Weasel 前端不得包含 HTTP/TLS 网络依赖，也不发起网络连接（CI 已配置 `cargo tree` 检查）。
+3. 仅在 Otoha Studio 内按需联网
+   - 更新检测、公告拉取与模型下载都在不接触用户输入流的 `otoha-studio` 进程内运行；首次启动未获得用户明确同意前不发出任何请求。
+   - 更新目录与公告必须通过内置公钥的离线 Ed25519 或 OpenPGP（GPG）验签，以及单调递增的 `catalog_seq` 防回放检查；下载的 `.omp` 与 Windows 安装包必须同时校验精确 `size_bytes` 和 `SHA-256`。
+   - 匿名活跃统计默认关闭。开启后每 UTC 日至多上报 1 次固定 6 字段载荷（可随时重置的随机 UUIDv4、系统、架构、版本号、模型 ID、通道），服务端（`services/update-server/`）不读取也不落盘客户端 IP。
+   - Linux 端在编译期与运行期都禁用程序本体自动覆盖安装，仅提示通过系统包管理器更新。
+4. `.omp` 模型包安全解包
+   - 纯 Rust 流式解包器必须拦截路径穿越（`..`、绝对路径、驱动器前缀）、符号链接/硬链接与超限解压（条目数、单文件体积与总解压体积上限），任意校验失败时清理临时目录。
+5. 前端权限隔离
+   - `fcitx5-otoha` 与 Windows Rime/Weasel 前端只传递本机 IPC 消息，不执行来自未校验外部来源的二进制载荷。
 
 ## 如何私密报告漏洞
 
-**请勿在公开 GitHub Issue、Pull Request 或 Discussions 中直接披露尚未修复的安全漏洞细节。**
+不要在公开 GitHub Issue、Pull Request 或 Discussions 中披露尚未修复的漏洞细节。请通过 GitHub Private Vulnerability Reporting 提交：
 
-请通过本仓库的 **GitHub Private Vulnerability Reporting** 私密上报：
+- [提交私密安全报告（GitHub Security Advisories）](https://github.com/sakura-madoromi/otoha-ime/security/advisories/new)
 
-- 前往 [提交私密安全报告（GitHub Security Advisories）](https://github.com/sakura-madoromi/otoha-ime/security/advisories/new)
+报告里建议附带：
 
-为便于快速定位，建议在报告中附带：
-
-- 漏洞类型与受影响模块（如 `runtime/ipc`、`runtime/package`、`fcitx5`、`rime`、`studio` 等）
-- 受影响版本号与操作系统环境
-- 最小复现步骤、概念验证（PoC）或恶意构造的最小样例
-- 潜在影响评估与可能的修复建议（如有）
-
----
+- 漏洞类型与涉及模块（如 `runtime/ipc`、`runtime/package`、`fcitx5`、`rime`、`studio`）
+- 受影响的版本号与操作系统环境
+- 最小复现步骤、PoC 或触发样例
+- 影响范围评估与修复建议（如有）
 
 ## 响应与披露约定
 
-- **初步确认**：维护者（`@sakura-madoromi`）通常会在 **3 个工作日内** 确认收到报告并同步初步评估。
-- **修复与协同披露**：确认漏洞后，我们将在私密分支开发补丁、补充回归测试并发布修复版本；除非双方另行约定，我们在补丁发布前不公开细节，并在安全公告中按报告者意愿致谢署名。
+维护者（`@sakura-madoromi`）通常在 3 个工作日内确认收到报告并同步初步评估。确认后会在私密分支开发补丁、补充回归测试并发布修复版本；除非双方另行约定，补丁发布前不公开细节，并在安全公告中按报告者意愿致谢署名。

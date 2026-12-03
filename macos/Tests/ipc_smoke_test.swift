@@ -35,6 +35,50 @@ struct OtohaMacOSSmokeTest {
         assertTrue(OtohaText.hasAnyHanzi("hello音"), "检测汉字")
         assertTrue(!OtohaText.hasAnyHanzi("hello123"), "纯 ASCII 不含汉字")
 
+        // 1.5 预编辑视觉光标映射（全拼撇号精确映射 + 双拼展开中部编辑回退原码）与跨进程通知冷却判重
+        let fullMapped = OtohaText.computePreeditDisplayAndCursor(
+            tail: "wshizgr",
+            displayTail: "w'shi'z'g'r",
+            relCursorUtf8: 4
+        )
+        assertEqual(fullMapped.text, "w'shi'z'g'r", "全拼中部编辑保留撇号")
+        assertEqual(fullMapped.cursorUtf8, 5, "全拼中部光标跳过撇号落在 w'shi| 位置")
+
+        let dpMid = OtohaText.computePreeditDisplayAndCursor(
+            tail: "jbtm",
+            displayTail: "jin'tian",
+            relCursorUtf8: 3
+        )
+        assertEqual(dpMid.text, "jbtm", "双拼中部编辑自动回退原码串")
+        assertEqual(dpMid.cursorUtf8, 3, "双拼中部光标准确落在 jbt|m")
+
+        let dpEnd = OtohaText.computePreeditDisplayAndCursor(
+            tail: "jbtm",
+            displayTail: "jin'tian",
+            relCursorUtf8: 4
+        )
+        assertEqual(dpEnd.text, "jin'tian", "双拼末尾光标保留展开全拼")
+        assertEqual(dpEnd.cursorUtf8, 8, "双拼末尾光标落在末尾")
+
+        let stampPath = "/tmp/otoha-swift-stamp-\(ProcessInfo.processInfo.processIdentifier).stamp"
+        try? FileManager.default.removeItem(atPath: stampPath)
+        assertTrue(OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1000, cooldownSeconds: 60), "首次允许通知")
+        assertTrue(!OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1020, cooldownSeconds: 60), "冷却期内去重")
+        assertTrue(OtohaIPCClient.claimCrossProcessNotifySlot(stampPath: stampPath, nowSeconds: 1060, cooldownSeconds: 60), "冷却期满重新放行")
+        try? FileManager.default.removeItem(atPath: stampPath)
+
+        var cfgCheck = LiveConfig()
+        cfgCheck.apply(json: [
+            "excluded_apps": ["keepassxc"],
+            "stats_excluded_apps": ["wechat"],
+            "classic_short_lexicon_enabled": true,
+            "classic_short_lexicon_max_chars": 3,
+        ])
+        assertTrue(cfgCheck.excludedApps.contains("keepassxc"), "隐私直通应用解码")
+        assertTrue(cfgCheck.statsExcludedApps.contains("wechat"), "仅排除统计应用解码")
+        assertTrue(cfgCheck.classicShortLexiconEnabled, "短词传统词库开关解码")
+        assertEqual(cfgCheck.classicShortLexiconMaxChars, 3, "短词字数阈值解码")
+
         // 2. 端到端 IPC 冒烟测试（由命令行传入 --runtime <path> 时执行）
         let args = CommandLine.arguments
         if let idx = args.firstIndex(of: "--runtime"), idx + 1 < args.count {
@@ -85,7 +129,7 @@ struct OtohaMacOSSmokeTest {
                 fputs("ERROR: 等待 otoha-runtime 待机套接字就绪超时\n", stderr)
                 exit(1)
             }
-            assertEqual(st["runtime_version"] as? String, "0.4.0", "runtime_version 匹配")
+            assertEqual(st["runtime_version"] as? String, "0.4.1", "runtime_version 匹配")
             assertEqual(st["model_ready"] as? Bool, false, "无模型待机态")
 
             // 拉取配置并应用至 LiveConfig

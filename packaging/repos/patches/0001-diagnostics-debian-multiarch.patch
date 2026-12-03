@@ -1,0 +1,12 @@
+--- a/runtime/src/daemon/diagnostics.rs
++++ b/runtime/src/daemon/diagnostics.rs
+@@ -54,6 +54,8 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
+         let home = std::env::var("HOME").unwrap_or_default();
+         let native_candidates = [
+             PathBuf::from("/usr/lib/fcitx5/libotoha.so"),
+             PathBuf::from("/usr/lib64/fcitx5/libotoha.so"),
++            PathBuf::from("/usr/lib/x86_64-linux-gnu/fcitx5/libotoha.so"),
++            PathBuf::from("/usr/lib/aarch64-linux-gnu/fcitx5/libotoha.so"),
+             PathBuf::from(&home).join(".local/lib/fcitx5/libotoha.so"),
+         ];
+         if let Some(native_so) = native_candidates.iter().find(|p| p.is_file()) {

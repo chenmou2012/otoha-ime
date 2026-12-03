@@ -236,6 +236,110 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     assert_ne!(r_off["candidates"][0]["text"], "我是中国人");
     let _ = call(json!({"type": "update_config", "patch": {"abbr_pinyin_enabled": true}}));
 
+    // 2.7 临时特性开关：<= x 字（默认 2，可配置 1~4）跳过神经网络推理，直出传统词库
+    let r_nihao_neural = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 420,
+        "raw": "nihao", "seg_start": 0, "confirmed": "", "full_raw": "nihao",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_nihao_neural["candidates"][0]["text"], "你好");
+    assert_eq!(r_nihao_neural["candidates"][0]["source"], "otoha");
+
+    let u_short_on = call(json!({
+        "type": "update_config",
+        "patch": {"classic_short_lexicon_enabled": true}
+    }));
+    assert_eq!(u_short_on["config"]["classic_short_lexicon_enabled"], true);
+    assert_eq!(u_short_on["config"]["classic_short_lexicon_max_chars"], 2);
+
+    // 默认 <= 2 字：2 字 `nihao` / 多路径 `fangan` / 简拼 `zhg` 均直出传统词库，3 字 `zhongguoren` 仍走神经网络
+    let r_nihao_lex = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 421,
+        "raw": "nihao", "seg_start": 0, "confirmed": "", "full_raw": "nihao",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_nihao_lex["candidates"][0]["text"], "你好");
+    assert_eq!(r_nihao_lex["candidates"][0]["source"], "otoha_lex");
+    assert_eq!(r_nihao_lex["candidates"][0]["underline_bytes"], 0);
+
+    let r_fangan_lex = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 422,
+        "raw": "fangan", "seg_start": 0, "confirmed": "", "full_raw": "fangan",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_fangan_lex["candidates"][0]["source"], "otoha_lex");
+    let fangan_top5: Vec<&str> = r_fangan_lex["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(5)
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    assert!(
+        fangan_top5.contains(&"方案") && fangan_top5.contains(&"反感"),
+        "多路径 `fangan` 直出传统词库应合并「方案」与「反感」，实际：{fangan_top5:?}"
+    );
+
+    let r_zhg_lex = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 423,
+        "raw": "zhg", "seg_start": 0, "confirmed": "", "full_raw": "zhg",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_zhg_lex["candidates"][0]["source"], "otoha_lex");
+    assert_eq!(r_zhg_lex["candidates"][0]["text"], "中国");
+
+    let r_3char_neural = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 424,
+        "raw": "zhongguoren", "seg_start": 0, "confirmed": "", "full_raw": "zhongguoren",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_3char_neural["candidates"][0]["text"], "中国人");
+    assert_eq!(r_3char_neural["candidates"][0]["source"], "otoha");
+
+    // 上调阈值至 4 字：3 字与 4 字改为直出传统词库，5 字长句仍走神经网络
+    let u_short_4 = call(json!({
+        "type": "update_config",
+        "patch": {"classic_short_lexicon_max_chars": 4}
+    }));
+    assert_eq!(u_short_4["config"]["classic_short_lexicon_max_chars"], 4);
+
+    let r_3char_lex = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 425,
+        "raw": "zhongguoren", "seg_start": 0, "confirmed": "", "full_raw": "zhongguoren",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_3char_lex["candidates"][0]["text"], "中国人");
+    assert_eq!(r_3char_lex["candidates"][0]["source"], "otoha_lex");
+
+    let r_4char_lex = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 426,
+        "raw": "buhaoyisi", "seg_start": 0, "confirmed": "", "full_raw": "buhaoyisi",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_4char_lex["candidates"][0]["text"], "不好意思");
+    assert_eq!(r_4char_lex["candidates"][0]["source"], "otoha_lex");
+
+    let r_5char_neural = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 427,
+        "raw": "wshizgr", "seg_start": 0, "confirmed": "", "full_raw": "wshizgr",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_5char_neural["candidates"][0]["text"], "我是中国人");
+    assert_eq!(r_5char_neural["candidates"][0]["source"], "otoha");
+
+    // 关闭开关后立刻恢复神经网络推理
+    let _ = call(json!({
+        "type": "update_config",
+        "patch": {"classic_short_lexicon_enabled": false, "classic_short_lexicon_max_chars": 2}
+    }));
+    let r_nihao_restored = call(json!({
+        "type": "compose", "version": 1, "session": 7, "request": 428,
+        "raw": "nihao", "seg_start": 0, "confirmed": "", "full_raw": "nihao",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_nihao_restored["candidates"][0]["text"], "你好");
+    assert_eq!(r_nihao_restored["candidates"][0]["source"], "otoha");
+
     // 3. 热切微软双拼（含分号 `;` -> ing）
     let u2 = call(json!({"type": "update_config", "patch": {"input_scheme": "mspy"}}));
     assert_eq!(u2["config"]["scheme_uses_semicolon"], true);

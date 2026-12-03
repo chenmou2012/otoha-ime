@@ -297,8 +297,9 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
       const std::string text = context->GetCommitText();
       const std::string app = context->get_property("client_app");
       const bool prop_sensitive = context->get_property("otoha_sensitive") == "1";
-      const bool privacy_blocked =
-          cur.sensitive || prop_sensitive || g_rt.cfg.excluded_apps.count(app) > 0;
+      const bool privacy_blocked = cur.sensitive || prop_sensitive ||
+                                   g_rt.cfg.excluded_apps.count(app) > 0 ||
+                                   g_rt.cfg.stats_excluded_apps.count(app) > 0;
 
       std::string source = "otoha_lex";
       size_t candidate_index = 0;
@@ -543,7 +544,8 @@ class OtohaProcessor : public rime::Processor {
     if (kc == XK_Escape) {
       const std::string app = ctx->get_property("client_app");
       const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
-                           g_rt.cfg.excluded_apps.count(app) > 0;
+                           g_rt.cfg.excluded_apps.count(app) > 0 ||
+                           g_rt.cfg.stats_excluded_apps.count(app) > 0;
       if (!blocked && g_rt.cfg.stats_enabled && g_rt.ipc.is_connected()) {
         J ev = {{"session", st.wire_id},
                 {"keystrokes", st.keystrokes},
@@ -1046,12 +1048,9 @@ static void rime_otoha_initialize() {
   r.Register("otoha_segmentor", new rime::Component<OtohaSegmentor>);
   r.Register("otoha_translator", new rime::Component<OtohaTranslator>);
   g_rt.initialized = true;
-#ifdef _WIN32
-  // Windows 下在 OtohaWeaselServer 初始化 librime 时提前探测命名管道；
-  // 若 otoha-runtime.exe 未运行则立即以无窗口方式静默拉起，避免首键冷启动延迟，
-  // 且彻底与 Otoha Studio 窗口生命周期解耦。
-  (void)g_rt.ipc.ensure_connected();
-#endif
+  // 前端模块加载时异步探测本地推理守护进程；若未运行则在后台自动尝试拉起（失败超过 3 次发送系统通知），
+  // 既避免首键冷启动延迟，又与 Otoha Studio 窗口生命周期解耦。
+  otoha::start_runtime_bootstrap_async();
 }
 
 static void rime_otoha_finalize() {

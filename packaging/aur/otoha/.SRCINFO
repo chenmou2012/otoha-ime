@@ -1,5 +1,5 @@
 pkgbase = otoha
-	pkgver = 0.4.0
+	pkgver = 0.4.1
 	pkgrel = 1
 	url = https://github.com/sakura-madoromi/otoha-ime
 	arch = x86_64
@@ -16,20 +16,21 @@ pkgbase = otoha
 	makedepends = libayatana-appindicator
 	makedepends = librsvg
 	options = !lto
-	source = otoha-ime-0.4.0.tar.gz::https://github.com/sakura-madoromi/otoha-ime/archive/refs/tags/v0.4.0.tar.gz
+	source = otoha-ime-0.4.1.tar.gz::https://github.com/sakura-madoromi/otoha-ime/archive/refs/tags/v0.4.1.tar.gz
+	source = otoha-release-keys.json
 	sha256sums = SKIP
+	sha256sums = 8706ad0803f445c821c546f323486814b94c392ca780159ef1a064952b9f235e
 
 pkgname = otoha-runtime
-	pkgdesc = 音羽本地神经网络输入法推理与编排守护进程（支持 OMP v1.0 自包含模型包）
+	pkgdesc = 音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0）
 	depends = glibc
 	depends = libgcc
 	depends = onnxruntime
-	optdepends = otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）
 	optdepends = fcitx5-otoha: Fcitx5 原生直连输入法前端插件
-	optdepends = otoha-studio: 桌面托盘与精密控制面板
+	optdepends = otoha-studio: 桌面托盘、在线模型管理与脱敏统计控制面板
 
 pkgname = otoha-studio
-	pkgdesc = 音羽输入法桌面系统托盘、方案热切换与脱敏打字统计控制面板
+	pkgdesc = 音羽输入法桌面系统托盘、在线模型获取与设置控制面板
 	depends = otoha-runtime
 	depends = cairo
 	depends = dbus
@@ -44,7 +45,7 @@ pkgname = otoha-studio
 	depends = webkit2gtk-4.1
 
 pkgname = fcitx5-otoha
-	pkgdesc = 音羽原生直连 Fcitx5 输入法插件（零 librime 依赖，与 fcitx5-rime 零冲突共存）
+	pkgdesc = 音羽原生直连 Fcitx5 输入法插件（独立于 fcitx5-rime，含极光深浅主题）
 	install = otoha.install
 	depends = otoha-runtime
 	depends = fcitx5
@@ -59,4 +60,3 @@ pkgname = otoha
 	depends = otoha-runtime
 	depends = otoha-studio
 	depends = fcitx5-otoha
-	optdepends = otoha-model: 官方默认自包含 OMP v1.0 模型包（含神经权重与 OLEX v1 经典词库）

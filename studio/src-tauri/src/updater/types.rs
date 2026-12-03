@@ -143,6 +143,26 @@ pub struct ModelsCatalog {
     pub releases: Vec<ModelReleaseEntry>,
 }
 
+fn default_short_lexicon_max_chars() -> u8 {
+    2
+}
+
+/// 临时短词传统词库直出特性开关（由签名更新目录远程切换，用于规避现行模型短词缺陷）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShortLexiconOnlyFlag {
+    pub enabled: bool,
+    /// 远程下发的默认字数上限（合法范围 1..=4，默认 2）。
+    #[serde(default = "default_short_lexicon_max_chars")]
+    pub max_chars: u8,
+}
+
+/// 更新目录随附的可选远程特性开关集合。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogFeatureFlags {
+    #[serde(default)]
+    pub short_lexicon_only: Option<ShortLexiconOnlyFlag>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CatalogPayload {
     pub schema_version: u32,
@@ -151,6 +171,8 @@ pub struct CatalogPayload {
     pub apps: AppsCatalog,
     pub models: ModelsCatalog,
     pub announcements: Vec<AnnouncementEntry>,
+    #[serde(default)]
+    pub feature_flags: CatalogFeatureFlags,
 }
 
 /// 严格 6 字段白名单的匿名活跃度上报载荷（仅在用户同意开启遥测后发送）。

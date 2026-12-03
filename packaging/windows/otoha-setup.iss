@@ -15,15 +15,15 @@
 #define MyAppName "Otoha 音羽输入法 (over Rime + Weasel)"
 #define MyAppShortName "Otoha 音羽输入法"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.4.1"
 #endif
 #define MyAppPublisher "Otoha Project (over Rime + Weasel)"
 #define MyAppURL "https://github.com/sakura-madoromi/otoha-ime"
 
-; --- OMP v1.0 自包含模型包在线下载配置（正式发布模型 Release 后替换下方 SHA-256 即可启用安装期直下） ---
-#define DefaultModelId "otoha-20261202a"
-#define DefaultModelUrl "https://github.com/sakura-madoromi/otoha-ime/releases/download/model-20261202a/otoha-20261202a.omp"
-#define DefaultModelSha256 "PLACEHOLDER_SHA256_REPLACE_BEFORE_RELEASE"
+; --- OMP v1.0 自包含模型包在线下载配置（指向官方 Cloudflare R2 镜像与真实 SHA-256） ---
+#define DefaultModelId "otoha-20261202y"
+#define DefaultModelUrl "https://otoha-updates.xyber-nova.space/models/otoha-20261202y.omp"
+#define DefaultModelSha256 "47c1913c05bc11010221b159acec0053d248e32227d680008ab07b5dcfcde256"
 
 #ifndef StageDir
   #define StageDir "work\installer-stage"

@@ -496,6 +496,15 @@ pub fn verify_catalog_envelope_with_keys(
         }
     }
 
+    // 校验可选远程特性开关参数范围
+    if let Some(flag) = &catalog.feature_flags.short_lexicon_only {
+        ensure!(
+            (1..=4).contains(&flag.max_chars),
+            "feature_flags.short_lexicon_only.max_chars 必须在 1..=4 范围内（收到 {}）",
+            flag.max_chars
+        );
+    }
+
     Ok(catalog)
 }
 

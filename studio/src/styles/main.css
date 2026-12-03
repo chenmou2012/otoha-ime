@@ -52,8 +52,8 @@
     background-color: var(--c-bg-page);
     color: var(--c-text);
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 1.45;
+    font-size: 13.5px;
+    line-height: 1.55;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -76,6 +76,12 @@
     font-family: var(--font-sans);
   }
 
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+
   a:focus-visible,
   button:focus-visible,
   input:focus-visible,
@@ -91,38 +97,27 @@
     scrollbar-color: var(--c-border-strong) transparent;
   }
 
-  /* 终端滑块控件 */
+  /* 简洁平滑滑块控件 */
   input[type="range"].otoha-range {
     -webkit-appearance: none;
     appearance: none;
-    height: 2px;
-    border-radius: 0;
+    height: 3px;
+    border-radius: 999px;
     background: var(--c-border-strong);
     cursor: pointer;
   }
   input[type="range"].otoha-range::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 10px;
-    height: 14px;
-    border-radius: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
     background: var(--c-primary);
-    border: 1px solid var(--c-bg-sunken);
+    border: 2px solid var(--c-bg-panel);
   }
   input[type="range"].otoha-range::-webkit-slider-thumb:hover {
     background: var(--c-primary-light);
   }
-}
-
-/* 页面主标题前缀提示符与大写等宽表头。 */
-html main h1::before {
-  content: "> " / "";
-  color: var(--c-primary);
-}
-
-html thead th {
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 .mono-num {

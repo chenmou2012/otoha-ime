@@ -55,6 +55,7 @@ class OtohaState : public fcitx::InputContextProperty {
   void copyTo(fcitx::InputContextProperty* other) override {
     if (auto* dst = dynamic_cast<OtohaState*>(other)) {
       dst->ascii_mode_ = ascii_mode_;
+      dst->ascii_punct_ = ascii_punct_;
     }
   }
 
@@ -63,6 +64,7 @@ class OtohaState : public fcitx::InputContextProperty {
 
   uint64_t wire_id_ = 0;
   bool ascii_mode_ = false;
+  bool ascii_punct_ = false;
   bool shift_pressed_alone_ = false;
   uint64_t shift_press_us_ = 0;
   fcitx::KeySym shift_sym_ = FcitxKey_None;
@@ -76,6 +78,7 @@ class OtohaState : public fcitx::InputContextProperty {
 
   std::string raw_;
   size_t seg_start_ = 0;
+  size_t cursor_ = 0;
   std::string confirmed_;
   std::string display_preedit_;
   size_t prev_syllable_cut_ = 0;

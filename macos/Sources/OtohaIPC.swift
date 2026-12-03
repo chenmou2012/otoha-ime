@@ -10,11 +10,20 @@ final class OtohaIPCClient {
     private static let maxResponseBytes = 8 * 1024 * 1024
     private static let spawnCooldownSec: TimeInterval = 3.0
     private static let retryBackoffSec: TimeInterval = 0.25
+    /// 触发系统通知的连续自拉起失败阈值（失败超过 3 次，即第 4 次失败时告警）。
+    static let autostartNotifyFailureThreshold = 3
+    static let autostartMaxAttempts = autostartNotifyFailureThreshold + 1
+    static let crossProcessNotifyCooldownSec: Int64 = 60
+
+    private static let bootstrapLock = NSLock()
+    private static var bootstrapStarted = false
 
     private var fd: Int32 = -1
     private var readBuffer = Data()
     private var backoffUntil: TimeInterval = 0
     private var lastSpawnAttempt: TimeInterval = 0
+    private var consecutiveAutoStartFailures: Int = 0
+    private var notifiedAutoStartFailure: Bool = false
 
     let endpoint: String
     private let autoSpawn: Bool
@@ -68,7 +77,7 @@ final class OtohaIPCClient {
         }
     }
 
-    /// 确保本地连接可用；若守护进程离线则尝试静默自拉起 `otoha-runtime`。
+    /// 确保本地连接可用；若守护进程离线则尝试静默自拉起 `otoha-runtime`，连续失败超过 3 次发送系统通知。
     func ensureConnected() -> Bool {
         if fd >= 0 {
             return true
@@ -78,23 +87,141 @@ final class OtohaIPCClient {
             return false
         }
         if connectOnce() {
+            consecutiveAutoStartFailures = 0
+            notifiedAutoStartFailure = false
             return true
         }
-        // 首次连接失败时尝试按需拉起本地 otoha-runtime 守护进程。
-        if autoSpawn && now - lastSpawnAttempt >= Self.spawnCooldownSec {
+        // 首次或断连后尝试按需拉起本地 otoha-runtime 守护进程。
+        if autoSpawn && !Self.isEnvFlagEnabled("OTOHA_NO_AUTOSTART") && now - lastSpawnAttempt >= Self.spawnCooldownSec {
             lastSpawnAttempt = now
+            var recovered = false
             if spawnRuntimeDaemon() {
                 let deadline = ProcessInfo.processInfo.systemUptime + 1.5
                 while ProcessInfo.processInfo.systemUptime < deadline {
                     if connectOnce() {
-                        return true
+                        recovered = true
+                        break
                     }
                     usleep(40_000)
                 }
             }
+            if recovered {
+                consecutiveAutoStartFailures = 0
+                notifiedAutoStartFailure = false
+                return true
+            }
+            consecutiveAutoStartFailures += 1
+            if consecutiveAutoStartFailures > Self.autostartNotifyFailureThreshold && !notifiedAutoStartFailure {
+                notifiedAutoStartFailure = true
+                Self.sendAutoStartFailureNotification(failures: consecutiveAutoStartFailures)
+            }
         }
         backoffUntil = ProcessInfo.processInfo.systemUptime + Self.retryBackoffSec
         return false
+    }
+
+    static func isEnvFlagEnabled(_ name: String) -> Bool {
+        ProcessInfo.processInfo.environment[name] == "1"
+    }
+
+    /// 跨进程通知去重时间戳文件路径（与 Otoha Studio `runtime_guard.rs` 保持一致）。
+    static func notifyStampPath() -> String {
+        let env = ProcessInfo.processInfo.environment
+        if let xdg = env["XDG_RUNTIME_DIR"], !xdg.isEmpty {
+            let dir = "\(xdg)/otoha"
+            try? FileManager.default.createDirectory(
+                atPath: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            return "\(dir)/autostart-notify.stamp"
+        }
+        return "/tmp/otoha-autostart-notify.stamp"
+    }
+
+    /// 跨进程 60 秒通知冷却判重，防止前端与 Otoha Studio 同时失败弹出重复告警。
+    static func claimCrossProcessNotifySlot(
+        stampPath: String? = nil,
+        nowSeconds: Int64? = nil,
+        cooldownSeconds: Int64 = crossProcessNotifyCooldownSec
+    ) -> Bool {
+        let path = stampPath ?? notifyStampPath()
+        let now = nowSeconds ?? Int64(Date().timeIntervalSince1970)
+        if let raw = try? String(contentsOfFile: path, encoding: .utf8),
+           let prev = Int64(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+           now >= prev,
+           now - prev < cooldownSeconds
+        {
+            return false
+        }
+        try? "\(now)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    /// 发送 macOS 原生系统通知，告知用户自动拉起 `otoha-runtime` 多次失败。
+    static func sendAutoStartFailureNotification(failures: Int) {
+        if isEnvFlagEnabled("OTOHA_NO_NOTIFY") || !claimCrossProcessNotifySlot() {
+            return
+        }
+        let title = "Otoha 后台推理服务启动失败"
+        let body = "已连续 \(failures) 次自动拉起 otoha-runtime 失败，中文候选暂时不可用。请打开 Otoha Studio 查看「环境体检」排查。"
+        let script = "display notification \"\(body)\" with title \"\(title)\""
+        DispatchQueue.global(qos: .utility).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+        }
+    }
+
+    /// 前端进程启动时在后台异步探测并自动拉起 `otoha-runtime`（最多尝试 4 次，全部失败即发送系统通知）。
+    static func startRuntimeBootstrapAsync(endpoint: String? = nil) {
+        if isEnvFlagEnabled("OTOHA_NO_AUTOSTART") {
+            return
+        }
+        bootstrapLock.lock()
+        if bootstrapStarted {
+            bootstrapLock.unlock()
+            return
+        }
+        bootstrapStarted = true
+        bootstrapLock.unlock()
+
+        let ep = endpoint ?? defaultEndpoint()
+        DispatchQueue.global(qos: .utility).async {
+            let probe = OtohaIPCClient(endpoint: ep, autoSpawn: false)
+            if probe.connectOnce() {
+                probe.disconnect(backoffSeconds: 0)
+                return
+            }
+            var failures = 0
+            for attempt in 1...autostartMaxAttempts {
+                if probe.spawnRuntimeDaemon() {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 2.5
+                    while ProcessInfo.processInfo.systemUptime < deadline {
+                        if probe.connectOnce() {
+                            probe.disconnect(backoffSeconds: 0)
+                            return
+                        }
+                        usleep(60_000)
+                    }
+                }
+                if probe.connectOnce() {
+                    probe.disconnect(backoffSeconds: 0)
+                    return
+                }
+                failures += 1
+                if attempt < autostartMaxAttempts {
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
+            }
+            if failures > autostartNotifyFailureThreshold {
+                sendAutoStartFailureNotification(failures: failures)
+            }
+        }
     }
 
     /// 发送单行 JSON 消息（无需等待回复，如 privacy / session_clear / commit_stats）。

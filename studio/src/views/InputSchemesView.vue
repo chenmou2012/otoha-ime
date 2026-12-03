@@ -1,7 +1,7 @@
 <script setup lang="ts">
-/** 输入方案与模糊音页：支持 9 套方案单击即时热切换并联动下方键位图谱。 */
+/** 输入方案与模糊音页：单击即时热切换方案，仅在选中双拼时展开键位图谱，降低全拼首屏干扰。 */
 import { computed, ref, watch } from "vue";
-import { Pencil } from "lucide-vue-next";
+import { Check, Pencil } from "lucide-vue-next";
 import DoublePinyinKeyboard from "../components/schemes/DoublePinyinKeyboard.vue";
 import CustomKeymapModal from "../components/schemes/CustomKeymapModal.vue";
 import FuzzyPinyinMatrix from "../components/schemes/FuzzyPinyinMatrix.vue";
@@ -49,6 +49,8 @@ const previewScheme = computed<SchemeMeta | null>(() => {
   );
 });
 
+const isFullPinyin = computed(() => (props.config?.input_scheme ?? "full_pinyin") === "full_pinyin");
+
 function handleCellClick(sc: SchemeMeta) {
   previewId.value = sc.id;
   if (!props.online || props.saving) return;
@@ -69,26 +71,26 @@ function handleSaveCustom(def: DoublePinyinDef) {
 </script>
 
 <template>
-  <div class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-      <div class="flex items-baseline gap-2.5">
-        <h1 class="text-[17px] font-bold text-text">输入方案与模糊音</h1>
-        <span class="hidden text-xs text-text-muted sm:inline">
-          // 9 套方案热切换 · 零 Rime 重新部署
-        </span>
+  <div class="space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div>
+        <h1 class="text-[18px] font-bold tracking-tight text-text">输入方案</h1>
+        <p class="mt-0.5 text-xs text-text-muted">
+          单击即可即时生效，支持全拼、7 套主流双拼与自定义键位
+        </p>
       </div>
       <button
         type="button"
         :disabled="!online"
-        class="inline-flex items-center gap-1.5 rounded-[3px] border border-border-strong bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+        class="inline-flex items-center gap-1.5 rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
         @click="openCustomModal"
       >
-        <Pencil class="h-3 w-3" />
-        编辑自定义双拼
+        <Pencil class="h-3.5 w-3.5" />
+        自定义双拼键位
       </button>
     </div>
 
-    <!-- 9 套输入方案网格 -->
+    <!-- 9 套输入方案清爽网格 -->
     <section class="panel-surface overflow-hidden">
       <div class="grid grid-cols-1 gap-px bg-border sm:grid-cols-2 lg:grid-cols-3">
         <div
@@ -96,7 +98,7 @@ function handleSaveCustom(def: DoublePinyinDef) {
           :key="sc.id"
           role="button"
           tabindex="0"
-          class="flex flex-col justify-between px-3 py-2.5 text-left transition-colors"
+          class="flex flex-col justify-between px-3.5 py-3 text-left transition-colors"
           :class="[
             config?.input_scheme === sc.id
               ? 'bg-primary-bg'
@@ -108,66 +110,58 @@ function handleSaveCustom(def: DoublePinyinDef) {
           @keydown.space.prevent="handleCellClick(sc)"
         >
           <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2">
-              <span
-                class="h-1.5 w-1.5 shrink-0 rounded-full"
-                :class="config?.input_scheme === sc.id ? 'bg-signal' : 'bg-border-strong'"
+            <span
+              class="truncate text-[13.5px] font-semibold"
+              :class="config?.input_scheme === sc.id ? 'text-primary' : 'text-text'"
+            >
+              {{ sc.name }}
+            </span>
+            <span class="flex shrink-0 items-center gap-1.5">
+              <span v-if="sc.uses_semicolon" class="mono-num text-[11px] text-warning" title="该方案使用分号键参与编码">
+                含 ; 键
+              </span>
+              <Check
+                v-if="config?.input_scheme === sc.id"
+                class="h-4 w-4 text-primary"
               />
-              <span
-                class="truncate text-xs font-semibold"
-                :class="config?.input_scheme === sc.id ? 'text-primary' : 'text-text'"
-              >
-                {{ sc.name }}
-              </span>
-            </div>
-            <div class="flex shrink-0 items-center gap-1.5 text-[10px]">
-              <span v-if="sc.uses_semicolon" class="text-warning">[;]</span>
-              <span class="uppercase text-text-muted">
-                {{ sc.kind === "full_pinyin" ? "FULL" : "DP" }}
-              </span>
-            </div>
+            </span>
           </div>
 
           <p
-            class="mt-1.5 line-clamp-1 text-[11px] text-text-muted"
+            class="mt-1 line-clamp-1 text-xs text-text-muted"
             :title="sc.description.replace(/`/g, '')"
           >
             {{ sc.description.replace(/`/g, "") }}
           </p>
 
-          <div class="mt-2 flex items-center justify-between text-[11px]">
-            <span class="text-text-muted">{{ sc.id }}</span>
-            <div class="flex items-center gap-2">
-              <button
-                v-if="sc.id === 'custom'"
-                type="button"
-                class="text-primary hover:underline"
-                @click.stop="openCustomModal"
-              >
-                编辑
-              </button>
-              <span
-                v-if="config?.input_scheme === sc.id"
-                class="font-semibold text-signal"
-              >
-                ACTIVE
-              </span>
-            </div>
+          <div v-if="sc.id === 'custom'" class="mt-2">
+            <button
+              type="button"
+              class="text-xs font-medium text-primary hover:underline"
+              @click.stop="openCustomModal"
+            >
+              编辑键位映射
+            </button>
           </div>
         </div>
       </div>
     </section>
 
-    <DoublePinyinKeyboard :scheme="previewScheme" />
+    <!-- 仅在选中双拼方案时展示键位图谱，避免全拼用户看到满屏无关键盘 -->
+    <DoublePinyinKeyboard
+      v-if="previewScheme && previewScheme.kind !== 'full_pinyin'"
+      :scheme="previewScheme"
+    />
 
-    <!-- 全拼简码与简全混拼两阶段还音开关（严格仅在全拼方案生效） -->
-    <section v-if="config" class="panel-surface flex items-center justify-between gap-4 px-3 py-2.5">
+    <!-- 仅在全拼模式下展示全拼简码与混拼开关 -->
+    <section
+      v-if="config && isFullPinyin"
+      class="panel-surface flex items-center justify-between gap-4 px-4 py-3"
+    >
       <div class="min-w-0">
-        <div class="text-xs font-semibold text-text">
-          全拼简码与简全混拼 <span class="font-normal text-text-muted">abbr_pinyin_enabled</span>
-        </div>
-        <div class="text-[11px] text-text-muted">
-          支持纯声母简拼（wm / wsm / zgr / bhys）与整句简全混拼（wshizgr / xianzzenmban），仅在全拼方案生效
+        <div class="text-[13px] font-semibold text-text">全拼简码与简全混拼</div>
+        <div class="mt-0.5 text-xs text-text-muted">
+          允许用声母简拼与完整音节混输整句（例如输入 <code class="text-text-secondary">wshizgr</code> 输出「我是中国人」）
         </div>
       </div>
       <ToggleSwitch

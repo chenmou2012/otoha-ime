@@ -86,6 +86,8 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
         let native_candidates = [
             PathBuf::from("/usr/lib/fcitx5/libotoha.so"),
             PathBuf::from("/usr/lib64/fcitx5/libotoha.so"),
+            PathBuf::from("/usr/lib/x86_64-linux-gnu/fcitx5/libotoha.so"),
+            PathBuf::from("/usr/lib/aarch64-linux-gnu/fcitx5/libotoha.so"),
             PathBuf::from(&home).join(".local/lib/fcitx5/libotoha.so"),
         ];
         if let Some(native_so) = native_candidates.iter().find(|p| p.is_file()) {
@@ -124,7 +126,7 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
                 (
                     false,
                     format!("未找到原生 fcitx5-otoha 插件或 {}", schema_p.display()),
-                    "安装 fcitx5-otoha（AUR）或在 fcitx5-configtool 添加 Otoha 音羽".to_owned(),
+                    "通过系统软件源安装 fcitx5-otoha，并在 fcitx5-configtool 中添加「Otoha（音羽）」".to_owned(),
                 )
             };
             if has_rime_adapter {
@@ -140,7 +142,7 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
                 (
                     false,
                     "未检测到 fcitx5-otoha 或 Rime 接入层动态库".to_owned(),
-                    "安装 fcitx5-otoha（AUR）或运行 bash build.sh && bash install.sh"
+                    "通过系统软件源安装 fcitx5-otoha 或运行 bash build.sh && bash install.sh"
                         .to_owned(),
                     s_ok,
                     s_det,
@@ -234,7 +236,7 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
                 models.len(),
                 compat_count
             ),
-            "请在 Otoha Studio「本地模型」页导入 .omp 模型包，或在 Arch 安装 otoha-model",
+            "请在 Otoha Studio「模型管理」页下载或导入 .omp 模型包",
         )
     };
 

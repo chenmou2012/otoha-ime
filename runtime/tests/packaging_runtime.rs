@@ -261,7 +261,7 @@ fn standby_mode_skips_incompatible_packs_and_serves_schemes_diagnostics_cleanly(
         thread::sleep(Duration::from_millis(40));
     }
     let st = ready_status.expect("等待待机守护进程就绪超时");
-    assert_eq!(st["runtime_version"], "0.4.0");
+    assert_eq!(st["runtime_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(st["model_ready"], false);
     assert_eq!(st["lexicon_ready"], false);
     assert_eq!(st["model_id"], "");

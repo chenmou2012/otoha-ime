@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://otoha.xyber-nova.space/sitemap.xml

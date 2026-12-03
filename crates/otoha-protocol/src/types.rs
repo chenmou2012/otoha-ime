@@ -42,6 +42,9 @@ fn default_candidate_nav_mode() -> String {
 fn default_candidate_page_size() -> usize {
     7
 }
+fn default_classic_short_lexicon_max_chars() -> usize {
+    2
+}
 fn default_punct_auto_commit_keys() -> Vec<String> {
     vec![
         ",".into(),
@@ -199,11 +202,21 @@ pub struct RuntimeConfig {
     pub tools_enabled: ToolsConfig,
     #[serde(default = "default_true")]
     pub stats_enabled: bool,
+    /// 隐私直通应用列表（如密码管理器）：在这些应用内完全跳过输入法引擎、直接透传英文且零统计。
     #[serde(default)]
     pub excluded_apps: Vec<String>,
+    /// 仅排除统计的应用列表：照常提供中文输入，仅在这些应用内暂停本地零明文打字计数。
+    #[serde(default)]
+    pub stats_excluded_apps: Vec<String>,
     /// 派生只读标志：当前输入方案是否将分号 `;` 用作编码字母（由运行时自动刷新，供前端参考）
     #[serde(default)]
     pub scheme_uses_semicolon: bool,
+    /// 临时特性开关（由更新服务签名目录 feature_flags 控制）：开启后对 <= `classic_short_lexicon_max_chars` 字的短输入跳过神经推理，直接使用传统词库。
+    #[serde(default)]
+    pub classic_short_lexicon_enabled: bool,
+    /// 短词跳过神经推理、直出传统词库的最大字数阈值（范围 `1..=4`，默认 `2`）。
+    #[serde(default = "default_classic_short_lexicon_max_chars")]
+    pub classic_short_lexicon_max_chars: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -237,7 +250,10 @@ impl Default for RuntimeConfig {
             tools_enabled: ToolsConfig::default(),
             stats_enabled: true,
             excluded_apps: Vec::new(),
+            stats_excluded_apps: Vec::new(),
             scheme_uses_semicolon: false,
+            classic_short_lexicon_enabled: false,
+            classic_short_lexicon_max_chars: default_classic_short_lexicon_max_chars(),
         }
     }
 }
@@ -306,10 +322,32 @@ impl RuntimeConfig {
             .filter(|s| !s.is_empty() && s.len() <= 128)
             .collect();
         self.excluded_apps = dedup.into_iter().collect();
+        let stats_dedup: BTreeSet<String> = self
+            .stats_excluded_apps
+            .drain(..)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .collect();
+        self.stats_excluded_apps = stats_dedup.into_iter().collect();
+        self.classic_short_lexicon_max_chars = self.classic_short_lexicon_max_chars.clamp(1, 4);
     }
 
+    /// 判断应用是否属于「隐私直通应用」（完全禁用输入法与统计）。
     pub fn is_excluded(&self, app: &str) -> bool {
         !app.is_empty() && self.excluded_apps.iter().any(|a| a == app)
+    }
+
+    /// 判断应用是否需要跳过本地打字统计（包含隐私直通应用与仅排除统计应用）。
+    pub fn is_stats_excluded(&self, app: &str) -> bool {
+        !app.is_empty()
+            && (self.is_excluded(app) || self.stats_excluded_apps.iter().any(|a| a == app))
+    }
+
+    /// 判断给定音节长度的短输入是否命中「临时跳过神经推理、直出传统词库」开关。
+    pub fn should_use_classic_short_lexicon(&self, syllable_len: usize) -> bool {
+        self.classic_short_lexicon_enabled
+            && syllable_len > 0
+            && syllable_len <= self.classic_short_lexicon_max_chars.clamp(1, 4)
     }
 }
 
@@ -343,6 +381,9 @@ pub struct ConfigPatch {
     pub tools_enabled: Option<ToolsConfig>,
     pub stats_enabled: Option<bool>,
     pub excluded_apps: Option<Vec<String>>,
+    pub stats_excluded_apps: Option<Vec<String>>,
+    pub classic_short_lexicon_enabled: Option<bool>,
+    pub classic_short_lexicon_max_chars: Option<usize>,
 }
 
 
@@ -476,6 +517,56 @@ impl DoublePinyinDef {
             zero_initial_hint: zero_hint.into(),
             keymap,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_short_lexicon_defaults_clamp_and_boundary_check() {
+        let mut cfg = RuntimeConfig::default();
+        assert!(!cfg.classic_short_lexicon_enabled);
+        assert_eq!(cfg.classic_short_lexicon_max_chars, 2);
+        assert!(!cfg.should_use_classic_short_lexicon(1));
+        assert!(!cfg.should_use_classic_short_lexicon(2));
+
+        cfg.classic_short_lexicon_enabled = true;
+        assert!(!cfg.should_use_classic_short_lexicon(0));
+        assert!(cfg.should_use_classic_short_lexicon(1));
+        assert!(cfg.should_use_classic_short_lexicon(2));
+        assert!(!cfg.should_use_classic_short_lexicon(3));
+
+        // 越界阈值自动钳制到 1..=4
+        cfg.classic_short_lexicon_max_chars = 0;
+        cfg.sanitize();
+        assert_eq!(cfg.classic_short_lexicon_max_chars, 1);
+        assert!(cfg.should_use_classic_short_lexicon(1));
+        assert!(!cfg.should_use_classic_short_lexicon(2));
+
+        cfg.classic_short_lexicon_max_chars = 9;
+        cfg.sanitize();
+        assert_eq!(cfg.classic_short_lexicon_max_chars, 4);
+        assert!(cfg.should_use_classic_short_lexicon(4));
+        assert!(!cfg.should_use_classic_short_lexicon(5));
+
+        // 兼容旧版未包含新字段的 config.json 反序列化
+        let legacy: RuntimeConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.classic_short_lexicon_enabled);
+        assert_eq!(legacy.classic_short_lexicon_max_chars, 2);
+        assert!(legacy.stats_excluded_apps.is_empty());
+
+        // 区分隐私直通应用（禁用输入法与统计）与仅排除统计应用（照常输入中文、仅暂停统计）
+        cfg.excluded_apps = vec![" keepassxc ".into(), "keepassxc".into()];
+        cfg.stats_excluded_apps = vec![" wechat ".into(), "wechat".into()];
+        cfg.sanitize();
+        assert_eq!(cfg.excluded_apps, vec!["keepassxc"]);
+        assert_eq!(cfg.stats_excluded_apps, vec!["wechat"]);
+        assert!(cfg.is_excluded("keepassxc"));
+        assert!(cfg.is_stats_excluded("keepassxc"));
+        assert!(!cfg.is_excluded("wechat"));
+        assert!(cfg.is_stats_excluded("wechat"));
     }
 }
 

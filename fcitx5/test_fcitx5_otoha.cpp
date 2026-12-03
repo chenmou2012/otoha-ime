@@ -38,6 +38,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using J = nlohmann::json;
@@ -92,6 +93,15 @@ class MockRuntimeServer {
     smart_number_punct_.store(enabled);
     config_version_.fetch_add(1);
   }
+  void setVerticalNav(bool vertical) {
+    vertical_nav_.store(vertical);
+    config_version_.fetch_add(1);
+  }
+  void setStatsExcludeEmptyProgram(bool enabled) {
+    stats_exclude_testapp_.store(enabled);
+    config_version_.fetch_add(1);
+  }
+  int commitStatsCount() const { return commit_stats_count_.load(); }
 
  private:
   void serveLoop() {
@@ -135,13 +145,15 @@ class MockRuntimeServer {
                    {"smart_number_punct", smart_number_punct_.load()},
                    {"comma_period_paging", false},
                    {"select_char_brackets", true},
-                   {"candidate_nav_mode", "horizontal"},
+                   {"candidate_nav_mode", vertical_nav_.load() ? "vertical" : "horizontal"},
                    {"candidate_page_size", 5},
                    {"inline_preedit", false},
                    {"candidate_underline", true},
                    {"tools_enabled", {{"calculator", true}, {"unicode", true}}},
                    {"stats_enabled", true},
-                   {"excluded_apps", J::array()}};
+                   {"excluded_apps", J::array()},
+                   {"stats_excluded_apps",
+                    stats_exclude_testapp_.load() ? J::array({"testapp"}) : J::array()}};
         };
         if (type == "get_config") {
           J rep = {
@@ -219,6 +231,8 @@ class MockRuntimeServer {
             }
             sendLine(fd, rep.dump());
           }
+        } else if (type == "commit_stats") {
+          commit_stats_count_.fetch_add(1);
         }
       }
     }
@@ -240,6 +254,9 @@ class MockRuntimeServer {
   std::atomic<bool> running_{false};
   std::atomic<bool> standby_{false};
   std::atomic<bool> smart_number_punct_{true};
+  std::atomic<bool> vertical_nav_{false};
+  std::atomic<bool> stats_exclude_testapp_{false};
+  std::atomic<int> commit_stats_count_{0};
   std::atomic<uint64_t> config_version_{1};
   std::thread thread_;
 };
@@ -281,14 +298,20 @@ int main() {
             "[Groups/0/Items/0]\nName=otoha\nLayout=\n\n"
             "[GroupOrder]\n0=Default\n");
 
-  // 合并系统自带 testfrontend / testui 所在目录与本次编译目录
-  const std::string addon_dirs = addon_dir.string() + ":/usr/lib/fcitx5";
+  // 合并系统自带 testfrontend / testui 所在目录（兼容 Arch / Fedora / Debian 多架构路径）与本次编译目录
+  const std::string addon_dirs = addon_dir.string() +
+                                 ":/usr/lib/fcitx5:/usr/lib64/fcitx5"
+                                 ":/usr/lib/x86_64-linux-gnu/fcitx5"
+                                 ":/usr/lib/aarch64-linux-gnu/fcitx5";
   const std::string data_dirs = data_dir.string() + ":/usr/share";
   ::setenv("FCITX_ADDON_DIRS", addon_dirs.c_str(), 1);
   ::setenv("XDG_DATA_DIRS", data_dirs.c_str(), 1);
   ::setenv("XDG_DATA_HOME", (root / "xdg_data").c_str(), 1);
   ::setenv("XDG_CONFIG_HOME", cfg_dir.c_str(), 1);
   ::setenv("OTOHA_WORKER_SOCKET", sock_path.c_str(), 1);
+  // 隔离无头测试：禁止拉起宿主机真实 otoha-runtime 或弹出桌面系统通知
+  ::setenv("OTOHA_NO_AUTOSTART", "1", 1);
+  ::setenv("OTOHA_NO_NOTIFY", "1", 1);
 
   MockRuntimeServer server(sock_path.string());
   server.start();
@@ -329,10 +352,14 @@ int main() {
     OTOHA_CHECK(clist->candidate(0).text().toString() == "我是中国人");
     OTOHA_CHECK(clist->candidate(0).text().formatAt(0).test(fcitx::TextFormatFlag::Underline));
 
-    // Tab 轮换至第二整句「我市中规人」
+    // Tab 轮换至第二整句「我市中规人」（Fcitx5 5.1.7 无独立 comment 字段，注释回退拼接至候选文本尾部）
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Tab), false);
     clist = ic->inputPanel().candidateList();
-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我市中规人");
+    const std::string expected_cycled =
+        std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text, fcitx::Text>
+            ? "我市中规人"
+            : "我市中规人 2/2";
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == expected_cycled);
 
     // 空格上屏
     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我市中规人");
@@ -401,6 +428,87 @@ int main() {
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
     server.setSmartNumberPunct(true);
 
+    // 1.9 竖排模式下左右方向键、Home/End、中部插入与 Delete 预编辑光标编辑
+    server.setVerticalNav(true);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    for (char ch : std::string("wshzgr")) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
+    }
+    // 左移 3 格到 `wsh|zgr`，插入 `i` -> `wshizgr`，预编辑转为 `w'shi'z'g'r` 且光标落在 `w'shi|`（偏移 5）
+    for (int i = 0; i < 3; ++i) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Left), false);
+    }
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 3);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_i), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "w'shi'z'g'r");
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 5);
+    // Home 跳至段首，Delete 删除首字母 `w`，End 跳回末尾
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Home), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 0);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Delete), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "shizgr");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_End), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 6);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    // 双拼 `jbtm` 在末尾展示展开全拼 `jin'tian`，左移进入中部时自动切回原码 `jbt|m` 避免光标错位
+    for (char ch : std::string("jbtm")) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
+    }
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin'tian");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Left), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jbtm");
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 3);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Right), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin'tian");
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 8);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    server.setVerticalNav(false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    // 1.10 Ctrl+. 快速切换半角标点与中文标点（空输入直通半角，组句中输出候选 + 半角标点）
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_period, fcitx::KeyState::Ctrl), false);
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_comma), false));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人,");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_comma), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_period, fcitx::KeyState::Ctrl), false);
+
+    // 1.11 小键盘选词 KP_1 与 KP_0 顶屏
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_KP_1), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人0");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_KP_0), false);
+
+    // 1.12 仅排除统计的应用（stats_excluded_apps）：照常输出中文候选，但不再上报 commit_stats
+    server.setStatsExcludeEmptyProgram(true);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    // 等待异步 commit_stats 消费稳定后记录基线计数
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const int stats_before = server.commitStatsCount();
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.commitStatsCount() == stats_before);
+    server.setStatsExcludeEmptyProgram(false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
     // 2. `[` 以词定字：键入 wo，按 `[` 上屏首字「我」
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
@@ -426,7 +534,7 @@ int main() {
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_n), false);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_i), false);
     clist = ic->inputPanel().candidateList();
-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "Otoha 未安装模型包");
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("Otoha 未安装模型包"));
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
     OTOHA_CHECK(!ic->inputPanel().empty());
     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("ni");
@@ -436,7 +544,7 @@ int main() {
     server.stop();
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_h), false);
     clist = ic->inputPanel().candidateList();
-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "OtohaRuntime 离线");
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("OtohaRuntime 离线"));
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
     OTOHA_CHECK(ic->inputPanel().empty());
 

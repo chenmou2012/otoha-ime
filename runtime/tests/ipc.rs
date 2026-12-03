@@ -162,16 +162,17 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     assert_eq!(fangan_res["hypotheses"][0]["text"], "我很反感");
     assert_eq!(fangan_res["hypotheses"][0]["path_index"], 1);
 
-    // Live config update + excluded_apps enforcement + sensitive session block.
+    // Live config update + excluded_apps (privacy passthrough) vs stats_excluded_apps (stats-only).
     send(
         &mut stream,
-        json!({"type":"update_config","patch":{"excluded_apps":["keepassxc"],"beam_width":4,"partial_completion_enabled":false}}),
+        json!({"type":"update_config","patch":{"excluded_apps":["keepassxc"],"stats_excluded_apps":["wechat"],"beam_width":4,"partial_completion_enabled":false}}),
     );
     let cfg_res = receive(&mut reader);
     assert_eq!(cfg_res["ok"], true);
     assert_eq!(cfg_res["config"]["beam_width"], 4);
     assert_eq!(cfg_res["config"]["partial_completion_enabled"], false);
     assert_eq!(cfg_res["config"]["excluded_apps"][0], "keepassxc");
+    assert_eq!(cfg_res["config"]["stats_excluded_apps"][0], "wechat");
 
     send(
         &mut stream,
@@ -184,6 +185,19 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     let excl_res = receive(&mut reader);
     assert_eq!(excl_res["error"], "private");
 
+    // 仅排除统计的应用（wechat）仍照常提供推理预测，绝不误判为隐私禁用
+    send(
+        &mut stream,
+        json!({
+            "type":"predict","version":1,"session":1,"request":4095,
+            "pinyin":["ni","hao"],"spans":[{"start":0,"end":2},{"start":2,"end":5}],
+            "app":"wechat"
+        }),
+    );
+    let stats_only_res = receive(&mut reader);
+    assert!(stats_only_res["error"].is_null());
+    assert_eq!(stats_only_res["hypotheses"][0]["text"], "你好");
+
     // Privacy-safe typing stats + reset.
     send(
         &mut stream,
@@ -192,6 +206,10 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     send(
         &mut stream,
         json!({"type":"commit_stats","event":{"session":1,"chars":4,"syllables":4,"source":"otoha","candidate_index":0,"input_scheme":"otoha_rime_ice","app":"keepassxc"}}),
+    );
+    send(
+        &mut stream,
+        json!({"type":"commit_stats","event":{"session":1,"chars":6,"syllables":6,"source":"otoha","candidate_index":0,"input_scheme":"otoha_rime_ice","app":"wechat"}}),
     );
     send(&mut stream, json!({"type":"get_stats","range":"today"}));
     let stats_res = receive(&mut reader);

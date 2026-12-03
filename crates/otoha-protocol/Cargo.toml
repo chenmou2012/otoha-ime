@@ -1,6 +1,6 @@
 [package]
 name = "otoha-protocol"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法跨进程通信协议、共享配置数据结构与跨平台 IPC 客户端"

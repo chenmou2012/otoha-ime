@@ -77,6 +77,17 @@ export interface AnnouncementEntry {
   dismissible: boolean;
 }
 
+export interface ShortLexiconOnlyFlag {
+  /** 是否开启临时短词传统词库直出开关（<= max_chars 字跳过神经推理）。 */
+  enabled: boolean;
+  /** 远程下发的默认字数上限（合法范围 1~4，默认 2）。 */
+  max_chars?: number;
+}
+
+export interface FeatureFlags {
+  short_lexicon_only?: ShortLexiconOnlyFlag | null;
+}
+
 export interface CatalogPayload {
   schema_version: 1;
   catalog_seq: number;
@@ -92,6 +103,7 @@ export interface CatalogPayload {
     releases: ModelReleaseEntry[];
   };
   announcements: AnnouncementEntry[];
+  feature_flags?: FeatureFlags;
 }
 
 export type SignatureFormat = "ed25519" | "openpgp";

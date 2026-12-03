@@ -1,0 +1,48 @@
+name: Website Build & Link Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "docs/**"
+      - "schema/**"
+      - "SECURITY.md"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - "docs/**"
+      - "schema/**"
+      - "SECURITY.md"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+
+jobs:
+  website-build:
+    name: VitePress Typecheck, Build & Dead-Link Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: website
+        run: pnpm install --frozen-lockfile
+      - name: Sync docs & assets
+        working-directory: website
+        run: pnpm sync
+      - name: Typecheck Vue & TypeScript
+        working-directory: website
+        run: pnpm typecheck
+      - name: Build static site with strict dead-link check
+        working-directory: website
+        run: pnpm build

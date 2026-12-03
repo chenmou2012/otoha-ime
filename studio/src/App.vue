@@ -4,9 +4,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   Activity,
+  AlertTriangle,
   Bell,
   BookOpen,
   Cpu,
+  Download,
   Keyboard,
   LayoutDashboard,
   Moon,
@@ -71,25 +73,25 @@ interface NavItem {
 
 const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
-    title: "遥测",
+    title: "概览",
     items: [
-      { id: "dashboard", label: "统计仪表板", code: "stats", group: "遥测", icon: LayoutDashboard },
+      { id: "dashboard", label: "统计概览", code: "stats", group: "概览", icon: LayoutDashboard },
     ],
   },
   {
-    title: "引擎与输入",
+    title: "输入设置",
     items: [
-      { id: "schemes", label: "输入方案", code: "pinyin", group: "引擎与输入", icon: Keyboard },
-      { id: "lexicon", label: "词库与工具", code: "olex", group: "引擎与输入", icon: BookOpen },
-      { id: "models", label: "本地模型", code: "onnx", group: "引擎与输入", icon: Cpu },
-      { id: "preferences", label: "手感与隐私", code: "cfg", group: "引擎与输入", icon: SlidersHorizontal },
+      { id: "schemes", label: "输入方案", code: "pinyin", group: "输入设置", icon: Keyboard },
+      { id: "lexicon", label: "词库与短语", code: "olex", group: "输入设置", icon: BookOpen },
+      { id: "models", label: "模型管理", code: "onnx", group: "输入设置", icon: Cpu },
+      { id: "preferences", label: "手感与隐私", code: "cfg", group: "输入设置", icon: SlidersHorizontal },
     ],
   },
   {
-    title: "运行运维",
+    title: "系统",
     items: [
-      { id: "diagnostics", label: "系统诊断", code: "diag", group: "运行运维", icon: Activity },
-      { id: "updates", label: "更新与公告", code: "upd", group: "运行运维", icon: Bell },
+      { id: "updates", label: "更新与公告", code: "upd", group: "系统", icon: Bell },
+      { id: "diagnostics", label: "系统诊断", code: "diag", group: "系统", icon: Activity },
     ],
   },
 ];
@@ -172,6 +174,32 @@ const activeSchemeLabel = computed(() => {
 });
 
 const modelReady = computed(() => status.value?.model_ready ?? false);
+
+/** 后台推理引擎版本与当前 Otoha Studio 版本不一致（常见于 Linux 包管理器升级后未重启后台服务）。 */
+const runtimeVersionMismatch = computed(() => {
+  const rt = status.value?.runtime_version?.trim();
+  const app = updaterState.value?.app_version?.trim();
+  return Boolean(online.value && rt && app && rt !== app);
+});
+
+/** 已验签在线目录中的官方默认推荐模型（供零模型首次引导一键下载）。 */
+const recommendedOnlineModel = computed(() => {
+  const catalog = updaterState.value?.catalog;
+  if (!catalog) return null;
+  const preferredId = catalog.models.preferred_model_id;
+  return (
+    catalog.models.releases.find((m) => m.model_id === preferredId && !m.deprecated) ??
+    catalog.models.releases.find((m) => m.preferred && !m.deprecated) ??
+    null
+  );
+});
+
+const showZeroModelOnboarding = computed(
+  () =>
+    online.value &&
+    !modelReady.value &&
+    (!updaterState.value || updaterState.value.settings.consent_decided),
+);
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
   const cmds: PaletteCommand[] = [];
@@ -646,6 +674,33 @@ async function handleDownloadOnlineModel(modelId: string) {
   }
 }
 
+async function handleEnableOnlineAndFetchModel() {
+  saving.value = true;
+  try {
+    updaterState.value = await api.updateUpdaterSettings({
+      update_check_enabled: true,
+      auto_update_model: true,
+    });
+    telemetryPreview.value = await api.previewTelemetryPayload();
+    checkingUpdates.value = true;
+    updaterState.value = await api.checkUpdatesNow();
+    await refreshModels();
+    await refreshCore();
+    if (status.value?.model_ready) {
+      notify("官方推荐模型已下载验签并热激活");
+    } else if (updaterState.value.last_error) {
+      notify(updaterState.value.last_error);
+    } else {
+      notify("已获取官方模型目录，可点击一键下载安装");
+    }
+  } catch (e) {
+    notify(`获取官方模型失败：${String(e)}`);
+  } finally {
+    checkingUpdates.value = false;
+    saving.value = false;
+  }
+}
+
 async function handleRollbackModel() {
   saving.value = true;
   try {
@@ -791,34 +846,33 @@ onBeforeUnmount(() => {
     >
       <!-- 侧栏品牌标识 -->
       <div
-        class="flex h-11 shrink-0 items-center border-b border-border"
-        :class="sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'"
+        class="flex h-12 shrink-0 items-center border-b border-border"
+        :class="sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3.5'"
       >
-        <div v-if="!sidebarCollapsed" class="flex min-w-0 items-baseline gap-0.5 truncate">
-          <span class="font-bold text-primary">&gt;_</span>
-          <span class="ml-1 text-[13px] font-bold tracking-tight text-text">otoha</span>
-          <span class="text-[11px] text-text-muted">://studio</span>
+        <div v-if="!sidebarCollapsed" class="flex min-w-0 items-center gap-2 truncate">
+          <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-primary" />
+          <span class="text-[14px] font-semibold tracking-tight text-text">Otoha 音羽</span>
         </div>
         <span
           v-else
           class="text-xs font-bold text-primary"
-          :title="`Otoha Studio ${status?.runtime_version ? 'v' + status.runtime_version : 'v0.4'}`"
-        >&gt;_</span>
-        <span v-if="!sidebarCollapsed" class="text-[10px] text-text-muted">
+          :title="`Otoha 音羽 ${status?.runtime_version ? 'v' + status.runtime_version : 'v0.4'}`"
+        >音</span>
+        <span v-if="!sidebarCollapsed" class="mono-num text-[11px] text-text-muted">
           {{ status?.runtime_version ? `v${status.runtime_version}` : "v0.4" }}
         </span>
       </div>
 
       <!-- 分组导航菜单 -->
-      <nav class="flex-1 overflow-y-auto py-2" :class="sidebarCollapsed ? 'px-1.5' : 'px-2'">
+      <nav class="flex-1 overflow-y-auto py-3" :class="sidebarCollapsed ? 'px-1.5' : 'px-2.5'">
         <div
           v-for="(group, gIdx) in NAV_GROUPS"
           :key="group.title"
-          :class="gIdx > 0 ? 'mt-3 pt-2 border-t border-border-subtle' : ''"
+          :class="gIdx > 0 ? 'mt-4 pt-3 border-t border-border-subtle' : ''"
         >
           <div
             v-if="!sidebarCollapsed"
-            class="mb-1 px-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-text-muted"
+            class="mb-1.5 px-2 text-[11px] font-medium text-text-muted"
           >
             {{ group.title }}
           </div>
@@ -828,44 +882,37 @@ onBeforeUnmount(() => {
               :key="item.id"
               type="button"
               :title="sidebarCollapsed ? item.label : undefined"
-              class="flex w-full items-center rounded-[3px] text-left text-xs transition-colors"
+              class="flex w-full items-center rounded-[6px] text-left text-[13px] transition-colors"
               :class="[
-                sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2 py-1.5',
+                sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2.5 py-2',
                 activeTab === item.id
                   ? 'bg-primary-bg font-semibold text-primary'
                   : 'text-text-secondary hover:bg-bg-sunken hover:text-text',
               ]"
               @click="handleSelectTab(item.id)"
             >
-              <span class="flex min-w-0 items-center gap-2">
-                <component :is="item.icon" class="h-3.5 w-3.5 shrink-0" />
+              <span class="flex min-w-0 items-center gap-2.5">
+                <component :is="item.icon" class="h-4 w-4 shrink-0" />
                 <span v-if="!sidebarCollapsed" class="truncate">{{ item.label }}</span>
-                <span
-                  v-if="item.id === 'updates' && hasUpdatesBadge"
-                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
-                />
               </span>
               <span
-                v-if="!sidebarCollapsed"
-                class="text-[10px]"
-                :class="activeTab === item.id ? 'text-primary/80' : 'text-text-muted/60'"
-              >
-                {{ item.code }}
-              </span>
+                v-if="item.id === 'updates' && hasUpdatesBadge"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+              />
             </button>
           </div>
         </div>
       </nav>
 
       <!-- 侧栏底部：神经解码主控开关 -->
-      <div class="border-t border-border p-2">
+      <div class="border-t border-border p-2.5">
         <button
           v-if="online && config"
           type="button"
           :disabled="saving"
           :title="config.enabled ? '点击暂停神经解码' : '点击恢复神经解码'"
-          class="flex w-full items-center rounded-[3px] text-xs transition-colors hover:bg-bg-sunken"
-          :class="sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2 py-1.5'"
+          class="flex w-full items-center rounded-[6px] text-xs transition-colors hover:bg-bg-sunken"
+          :class="sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2.5 py-2'"
           @click="
             patchConfig(
               { enabled: !config.enabled },
@@ -878,131 +925,210 @@ onBeforeUnmount(() => {
               class="h-3.5 w-3.5 shrink-0"
               :class="config.enabled ? 'text-signal' : 'text-text-muted'"
             />
-            <span v-if="!sidebarCollapsed" class="text-text-secondary">神经解码</span>
+            <span v-if="!sidebarCollapsed" class="text-text-secondary">神经整句</span>
           </span>
           <span
             v-if="!sidebarCollapsed"
             class="text-[11px] font-semibold"
             :class="config.enabled ? 'text-signal' : 'text-text-muted'"
           >
-            {{ config.enabled ? "ON" : "OFF" }}
+            {{ config.enabled ? "已开启" : "已暂停" }}
           </span>
         </button>
         <div
           v-else
           class="flex items-center text-[11px] text-text-muted"
-          :class="sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2 py-1.5'"
+          :class="sidebarCollapsed ? 'justify-center p-2' : 'justify-between px-2.5 py-2'"
         >
           <span class="h-1.5 w-1.5 rounded-full bg-error" />
-          <span v-if="!sidebarCollapsed">daemon offline</span>
+          <span v-if="!sidebarCollapsed">引擎离线</span>
         </div>
       </div>
     </aside>
 
     <!-- 右侧主工作区 -->
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <!-- 顶栏：折叠按钮、面包屑、Ctrl+K 命令入口与实时状态 -->
+      <!-- 顶栏：折叠按钮、当前页名、Ctrl+K 快捷入口与状态 -->
       <header
-        class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-bg-panel px-3"
+        class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-bg-panel px-4"
       >
-        <!-- 左侧：折叠按钮与路径面包屑 -->
-        <div class="flex min-w-0 items-center gap-2 text-xs">
+        <div class="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             :title="sidebarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'"
-            class="rounded-[3px] p-1 text-text-muted transition-colors hover:bg-bg-sunken hover:text-text"
+            class="rounded-[6px] p-1.5 text-text-muted transition-colors hover:bg-bg-sunken hover:text-text"
             @click="sidebarCollapsed = !sidebarCollapsed"
           >
             <PanelLeftOpen v-if="sidebarCollapsed" class="h-4 w-4" />
             <PanelLeftClose v-else class="h-4 w-4" />
           </button>
-
-          <div class="flex min-w-0 items-center gap-1.5 truncate text-xs">
-            <span class="hidden text-text-muted md:inline">otoha</span>
-            <span class="hidden text-border-strong md:inline">/</span>
-            <span class="hidden text-text-muted sm:inline">{{ currentNavItem.group }}</span>
-            <span class="hidden text-border-strong sm:inline">/</span>
-            <span class="truncate font-semibold text-text">{{ currentNavItem.label }}</span>
-          </div>
+          <span class="truncate text-sm font-semibold text-text">{{ currentNavItem.label }}</span>
         </div>
 
         <!-- 中部：Ctrl+K 命令面板入口 -->
         <button
           type="button"
-          class="hidden w-64 items-center justify-between gap-2 rounded-[3px] border border-border bg-bg-sunken px-2.5 py-1 text-xs text-text-muted transition-colors hover:border-border-strong hover:text-text sm:flex"
+          class="hidden w-64 items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-1.5 text-xs text-text-muted transition-colors hover:border-border-strong hover:text-text sm:flex"
           @click="paletteOpen = true"
         >
           <span class="inline-flex items-center gap-2 truncate">
-            <Search class="h-3 w-3 shrink-0 text-primary" />
-            <span class="truncate">跳转页面、切换方案或命令...</span>
+            <Search class="h-3.5 w-3.5 shrink-0 text-primary" />
+            <span class="truncate">快速搜索设置或命令…</span>
           </span>
-          <kbd class="shrink-0 rounded-[2px] border border-border bg-bg-panel px-1 py-px text-[10px] text-text-muted">
+          <kbd class="shrink-0 rounded-[4px] border border-border bg-bg-panel px-1.5 py-px text-[10px] text-text-muted">
             Ctrl+K
           </kbd>
         </button>
 
-        <!-- 右侧：实时状态与主题切换 -->
-        <div class="flex shrink-0 items-center divide-x divide-border text-xs">
-          <div class="flex items-center gap-1.5 pr-2.5">
+        <!-- 右侧：精简状态与主题切换 -->
+        <div class="flex shrink-0 items-center gap-2.5 text-xs">
+          <div class="flex items-center gap-1.5">
             <span
-              class="h-1.5 w-1.5 rounded-full"
+              class="h-2 w-2 rounded-full"
               :class="!online ? 'bg-error' : modelReady ? 'bg-signal' : 'bg-warning'"
             />
             <span
-              class="text-[11px] font-semibold uppercase tracking-wider"
-              :class="!online ? 'text-error' : modelReady ? 'text-signal' : 'text-warning'"
+              class="text-xs font-medium"
+              :class="!online ? 'text-error' : modelReady ? 'text-text-secondary' : 'text-warning'"
             >
-              {{ !online ? "OFFLINE" : modelReady ? "ONLINE" : "STANDBY" }}
+              {{ !online ? "服务离线" : modelReady ? activeSchemeLabel : "等待导入模型" }}
             </span>
             <button
               v-if="online && !modelReady"
               type="button"
-              class="ml-1 rounded-[2px] border border-warning/50 bg-warning/10 px-1.5 py-0.5 text-[10px] font-semibold text-warning hover:bg-warning/20"
+              class="ml-1 rounded-[4px] border border-warning/50 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/20"
               @click="handleSelectTab('models')"
             >
-              导入模型
+              去导入
             </button>
             <button
               v-if="!online"
               type="button"
               :disabled="restarting"
-              class="ml-1 inline-flex items-center gap-1 rounded-[2px] bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              class="ml-1 inline-flex items-center gap-1 rounded-[4px] bg-primary px-2 py-0.5 text-[11px] font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
               @click="handleRestartWorker"
             >
-              <RotateCw class="h-2.5 w-2.5" :class="restarting ? 'animate-spin' : ''" />
+              <RotateCw class="h-3 w-3" :class="restarting ? 'animate-spin' : ''" />
               拉起
             </button>
           </div>
 
           <button
-            v-if="online"
             type="button"
-            title="点击管理输入方案"
-            class="flex items-center gap-1.5 px-2.5 text-text-secondary transition-colors hover:text-primary"
-            @click="handleSelectTab('schemes')"
+            :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+            class="rounded-[6px] p-1.5 text-text-secondary transition-colors hover:bg-bg-sunken hover:text-text"
+            @click="handleToggleTheme"
           >
-            <span>{{ activeSchemeLabel }}</span>
-            <span
-              v-if="config?.traditional_chinese"
-              class="text-[10px] font-semibold text-primary"
-            >
-              [繁]
-            </span>
+            <Sun v-if="theme === 'dark'" class="h-4 w-4" />
+            <Moon v-else class="h-4 w-4" />
           </button>
+        </div>
+      </header>
 
-          <div class="pl-2">
+      <!-- 后台推理引擎版本与控制面板不一致提醒（常见于包管理器升级后未重启后台服务） -->
+      <div
+        v-if="runtimeVersionMismatch"
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs text-text"
+      >
+        <div class="flex min-w-0 items-center gap-2">
+          <AlertTriangle class="h-4 w-4 shrink-0 text-warning" />
+          <span>
+            后台推理引擎仍运行旧版本
+            <strong class="mono-num font-semibold">v{{ status?.runtime_version }}</strong>
+            （控制面板为 <strong class="mono-num font-semibold">v{{ updaterState?.app_version }}</strong>），重启引擎后新特性即可即时生效。
+          </span>
+        </div>
+        <button
+          type="button"
+          :disabled="restarting"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="handleRestartWorker"
+        >
+          <RotateCw class="h-3.5 w-3.5" :class="restarting ? 'animate-spin' : ''" />
+          {{ restarting ? "重启中…" : "立即平滑重启引擎" }}
+        </button>
+      </div>
+
+      <!-- 首次安装「零模型」一键引导横幅 -->
+      <div
+        v-if="showZeroModelOnboarding"
+        class="border-b border-primary/35 bg-primary-bg px-4 py-2.5 text-xs text-text"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-semibold text-text">首次使用引导：尚未安装神经网络模型包（.omp）</div>
+            <div v-if="updateProgress && updateProgress.kind === 'model'" class="text-text-secondary">
+              {{ updateProgress.message }}
+              <span v-if="updateProgress.mirror_name" class="text-text-muted">
+                （镜像：{{ updateProgress.mirror_name }}）
+              </span>
+            </div>
+            <div v-else-if="recommendedOnlineModel" class="text-text-secondary">
+              一键下载官方推荐模型「{{ recommendedOnlineModel.display_name }}」（约
+              {{ (recommendedOnlineModel.size_bytes / 1048576).toFixed(1) }} MiB，经 GPG 验签与 SHA-256 核验）即可开始打字。
+            </div>
+            <div v-else-if="updaterState && !updaterState.settings.update_check_enabled" class="text-text-secondary">
+              当前处于完全离线模式，可导入本地 <code class="font-mono">.omp</code> 模型包，或临时开启联网获取官方模型。
+            </div>
+            <div v-else class="text-text-secondary">
+              正在等待模型目录就绪，可立即拉取官方签名目录并一键安装推荐模型，或直接导入本地 <code class="font-mono">.omp</code> 文件。
+            </div>
+          </div>
+
+          <div
+            v-if="!(updateProgress && updateProgress.kind === 'model')"
+            class="flex shrink-0 flex-wrap items-center gap-2"
+          >
+            <button
+              v-if="recommendedOnlineModel"
+              type="button"
+              :disabled="saving || checkingUpdates"
+              class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              @click="handleDownloadOnlineModel(recommendedOnlineModel.model_id)"
+            >
+              <Download class="h-3.5 w-3.5" />
+              {{ saving ? "安装中…" : "一键下载并启用" }}
+            </button>
+            <button
+              v-else-if="updaterState && updaterState.settings.update_check_enabled"
+              type="button"
+              :disabled="saving || checkingUpdates"
+              class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              @click="handleCheckUpdates"
+            >
+              <Download class="h-3.5 w-3.5" />
+              {{ checkingUpdates ? "获取目录中…" : "获取官方推荐模型" }}
+            </button>
+            <button
+              v-else-if="updaterState"
+              type="button"
+              :disabled="saving || checkingUpdates"
+              class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              @click="handleEnableOnlineAndFetchModel"
+            >
+              <Download class="h-3.5 w-3.5" />
+              {{ saving || checkingUpdates ? "获取中…" : "联网获取官方模型" }}
+            </button>
             <button
               type="button"
-              :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-              class="rounded-[3px] p-1 text-text-secondary transition-colors hover:bg-bg-sunken hover:text-text"
-              @click="handleToggleTheme"
+              class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary"
+              @click="handleSelectTab('models')"
             >
-              <Sun v-if="theme === 'dark'" class="h-3.5 w-3.5" />
-              <Moon v-else class="h-3.5 w-3.5" />
+              导入本地 .omp
             </button>
           </div>
         </div>
-      </header>
+
+        <div
+          v-if="updateProgress && updateProgress.kind === 'model'"
+          class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-bg-sunken"
+        >
+          <div
+            class="h-full bg-primary transition-[width] duration-150"
+            :style="{ width: `${Math.min(100, Math.max(2, updateProgress.percent))}%` }"
+          />
+        </div>
+      </div>
 
       <!-- 全局官方公告横幅 -->
       <AnnouncementBanner
@@ -1067,7 +1193,7 @@ onBeforeUnmount(() => {
             :models="models"
             :active-model-id="activeModelId"
             :model-ready="modelReady"
-            :runtime-version="status?.runtime_version ?? '0.4.0'"
+            :runtime-version="status?.runtime_version ?? '0.4.1'"
             :config="config"
             :updater-state="updaterState"
             :update-progress="updateProgress"
@@ -1087,6 +1213,9 @@ onBeforeUnmount(() => {
           <PreferencesView
             v-else-if="activeTab === 'preferences'"
             :config="config"
+            :remote-short-lexicon-flag="
+              Boolean(updaterState?.catalog?.feature_flags?.short_lexicon_only?.enabled)
+            "
             :saving="saving"
             :online="online"
             @patch-config="(p) => patchConfig(p, '偏好设置已保存')"
@@ -1122,53 +1251,22 @@ onBeforeUnmount(() => {
         </div>
       </main>
 
-      <!-- 底部终端状态行（模仿精密 CLI / IDE 状态条） -->
+      <!-- 底部精简状态条 -->
       <footer
-        class="flex h-7 shrink-0 items-center justify-between gap-4 border-t border-border bg-bg-sunken px-3 text-[11px] text-text-muted"
+        class="flex h-7 shrink-0 items-center justify-between gap-4 border-t border-border bg-bg-sunken px-4 text-[11px] text-text-muted"
       >
-        <div class="flex min-w-0 items-center divide-x divide-border overflow-hidden">
-          <span class="shrink-0 pr-2.5">
-            daemon:
-            <span :class="online ? 'text-signal' : 'text-error'">
-              {{ online ? `v${status?.runtime_version ?? "0.4.0"}` : "offline" }}
-            </span>
+        <div class="flex min-w-0 items-center gap-3 overflow-hidden">
+          <span v-if="online && modelReady && activeModelId" class="truncate" :title="activeModelId">
+            当前模型：<span class="font-medium text-text-secondary">{{ status?.display_name || activeModelId }}</span>
           </span>
-          <span
-            v-if="online && modelReady && activeModelId"
-            class="truncate px-2.5"
-            :title="activeModelId"
-          >
-            model: <span class="text-text-secondary">{{ activeModelId }}</span>
+          <span v-else-if="online && !modelReady" class="truncate text-warning">
+            尚未加载模型（请在「模型管理」中导入或下载）
           </span>
-          <span v-else-if="online && !modelReady" class="truncate px-2.5 text-warning">
-            model: 未安装（待机）
-          </span>
-          <span
-            v-if="online && status?.lexicon?.loaded"
-            class="hidden shrink-0 px-2.5 lg:inline"
-          >
-            olex:
-            <span class="text-text-secondary">
-              {{ (status.lexicon.single_chars + status.lexicon.phrases_2_4).toLocaleString() }} entries
-            </span>
-          </span>
+          <span v-else class="text-error">后台推理服务离线</span>
         </div>
-
-        <div class="flex shrink-0 items-center divide-x divide-border">
-          <span v-if="online && config" class="hidden pr-2.5 sm:inline">
-            page: <span class="text-text-secondary">{{ config.candidate_page_size }}</span>
-          </span>
-          <span v-if="online && status" class="px-2.5">
-            cfg#{{ status.config_version }}
-          </span>
-          <button
-            type="button"
-            class="pl-2.5 text-text-muted hover:text-primary"
-            @click="paletteOpen = true"
-          >
-            Ctrl+K
-          </button>
-        </div>
+        <span class="mono-num shrink-0">
+          {{ online ? `本地引擎 v${status?.runtime_version ?? "0.4.1"}` : "离线" }}
+        </span>
       </footer>
     </div>
 
@@ -1184,16 +1282,17 @@ onBeforeUnmount(() => {
       :open="Boolean(updaterState && !updaterState.settings.consent_decided)"
       :saving="saving"
       :can-auto-update-app="updaterState?.can_auto_update_app ?? false"
+      :model-ready="modelReady"
       @submit="handleSubmitConsent"
     />
 
-    <!-- 轻量终端提示条 -->
+    <!-- 轻量提示条 -->
     <div
       v-if="toastMessage"
-      class="fixed bottom-9 right-4 z-50 rounded-[3px] border border-primary/60 bg-bg-elevated px-3 py-1.5 text-xs text-text"
+      class="fixed bottom-9 right-4 z-50 rounded-[6px] border border-primary/50 bg-bg-elevated px-3.5 py-2 text-xs text-text"
       style="box-shadow: var(--shadow-modal)"
     >
-      <span class="mr-1.5 font-bold text-primary">&gt;</span>{{ toastMessage }}
+      {{ toastMessage }}
     </div>
   </div>
 </template>

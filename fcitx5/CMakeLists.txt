@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(fcitx5-otoha VERSION 0.4.0 LANGUAGES CXX)
+project(fcitx5-otoha VERSION 0.4.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,10 @@ install(FILES otoha-im.conf
 # 隔离无头 Fcitx5 集成测试（加载真实的 libotoha.so 与 testfrontend，不触碰宿主桌面）
 option(BUILD_TESTING "构建无头 Fcitx5 集成测试" ON)
 if(BUILD_TESTING)
+    add_executable(test_ipc_autostart test_ipc_autostart.cpp)
+    target_link_libraries(test_ipc_autostart PRIVATE otoha_common)
+    add_test(NAME test_ipc_autostart COMMAND test_ipc_autostart)
+
     find_package(Fcitx5ModuleTestFrontend QUIET)
     if(Fcitx5ModuleTestFrontend_FOUND)
         add_executable(test_fcitx5_otoha test_fcitx5_otoha.cpp)

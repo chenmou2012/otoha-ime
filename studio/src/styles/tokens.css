@@ -1,87 +1,92 @@
-/* Otoha Studio 视觉 Token 系统：深色（默认）与浅色两套等宽界面主题。 */
+/* Otoha Studio 视觉 Token 系统：与 Fcitx5（otoha-dark / otoha-light）及 Windows Weasel 前端逐色统一。 */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* 1. 深空石板蓝表面与 1px 发丝边框 */
-  --c-bg-page: #0b1120;
-  --c-bg-panel: #111827;
-  --c-bg-elevated: #182235;
-  --c-bg-sunken: #070b14;
-  --c-border: #1e293b;
-  --c-border-subtle: #162033;
-  --c-border-strong: #334155;
+  /* 1. 深墨青表面与 1px 发丝边框（对齐 otoha-dark） */
+  --c-bg-page: #080e13;
+  --c-bg-panel: #0e161d;
+  --c-bg-elevated: #121e28;
+  --c-bg-sunken: #0b1218;
+  --c-border: #1e2d38;
+  --c-border-subtle: #16232d;
+  --c-border-strong: #213340;
 
   /* 2. 文字层次（全表面 WCAG AA >= 4.5:1） */
-  --c-text: #eef4fb;
-  --c-text-secondary: #a9b8cf;
-  --c-text-muted: #8b9bb4;
-  --c-text-on-color: #07101f;
+  --c-text: #e5ebf0;
+  --c-text-secondary: #a5b5c2;
+  --c-text-muted: #7c8a97;
+  --c-text-on-color: #05161a;
 
-  /* 3. 主交互色（精密天青蓝 Precision Sky） */
-  --c-primary: #38bdf8;
-  --c-primary-dark: #0ea5e9;
-  --c-primary-light: #7dd3fc;
-  --c-primary-bg: rgba(56, 189, 248, 0.12);
-  --c-primary-hover-bg: rgba(56, 189, 248, 0.2);
-  --c-primary-active-bg: rgba(56, 189, 248, 0.28);
+  /* 3. 主交互色（极光亮青 Aurora Teal） */
+  --c-primary: #2dd4bf;
+  --c-primary-dark: #14b8a6;
+  --c-primary-light: #5eead4;
+  --c-primary-bg: #11303b;
+  --c-primary-hover-bg: #153c4a;
+  --c-primary-active-bg: #1a4e5a;
 
   /* 4. 语义状态色 */
-  --c-signal: #00e07a;
-  --c-signal-bg: rgba(0, 224, 122, 0.12);
+  --c-signal: #2dd4bf;
+  --c-signal-bg: rgba(45, 212, 191, 0.14);
   --c-warning: #fbbf24;
   --c-warning-bg: rgba(251, 191, 36, 0.12);
   --c-error: #fb7185;
   --c-error-bg: rgba(251, 113, 133, 0.12);
 
-  /* 5. 圆角梯度 */
-  --radius-xs: 2px;
-  --radius-sm: 3px;
-  --radius-md: 4px;
-  --radius-lg: 6px;
+  /* 5. 圆角梯度（与候选悬浮窗 6px/9px 协调） */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
 
-  /* 6. 阴影层级（暗色面板仅靠边框区分层级，浮层与弹窗保留阴影） */
+  /* 6. 阴影层级（卡片以发丝边框分层，浮层与弹窗使用柔和阴影） */
   --shadow-card: none;
-  --shadow-dropdown: 0 10px 28px rgba(2, 6, 23, 0.65), 0 0 0 1px #334155;
-  --shadow-modal: 0 24px 64px rgba(2, 6, 23, 0.78), 0 0 0 1px #334155;
+  --shadow-dropdown: 0 10px 28px rgba(0, 0, 0, 0.52), 0 0 0 1px #213340;
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.68), 0 0 0 1px #213340;
 
-  /* 7. 等宽字体栈 */
-  --font-sans: "Geist Mono Variable", "JetBrains Mono", ui-monospace, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace;
-  --font-mono: "Geist Mono Variable", "JetBrains Mono", ui-monospace, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace;
+  /* 7. 正文无衬线 + 数据/代码等宽双字体栈 */
+  --font-sans:
+    "Geist Variable", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC",
+    "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono:
+    "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular,
+    "Noto Sans CJK SC", monospace;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --c-bg-page: #f7f8fa;
+  /* 对齐 otoha-light（#FFFFFF 卡片、#DCE2E6 边框、#ECFAF8 浅青胶囊、#0F766E 高对比翠青） */
+  --c-bg-page: #f6f9f9;
   --c-bg-panel: #ffffff;
   --c-bg-elevated: #ffffff;
-  --c-bg-sunken: #f1f5f9;
-  --c-border: #e2e8f0;
-  --c-border-subtle: #edf2f7;
-  --c-border-strong: #cbd5e1;
+  --c-bg-sunken: #f1f6f6;
+  --c-border: #dce2e6;
+  --c-border-subtle: #e7eef0;
+  --c-border-strong: #c5d1d6;
 
   --c-text: #0f172a;
-  --c-text-secondary: #475569;
-  --c-text-muted: #526071;
+  --c-text-secondary: #374151;
+  --c-text-muted: #5b6672;
   --c-text-on-color: #ffffff;
 
-  --c-primary: #0369a1;
-  --c-primary-dark: #075985;
-  --c-primary-light: #0284c7;
-  --c-primary-bg: #f0f9ff;
-  --c-primary-hover-bg: #e0f2fe;
-  --c-primary-active-bg: #bae6fd;
+  --c-primary: #0f766e;
+  --c-primary-dark: #115e59;
+  --c-primary-light: #0d9488;
+  --c-primary-bg: #ecfaf8;
+  --c-primary-hover-bg: #dcf5f1;
+  --c-primary-active-bg: #ccfbf1;
 
-  --c-signal: #047857;
-  --c-signal-bg: #ecfdf5;
+  --c-signal: #0f766e;
+  --c-signal-bg: #ecfaf8;
   --c-warning: #b45309;
   --c-warning-bg: #fffbeb;
   --c-error: #be123c;
   --c-error-bg: #fff1f2;
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-dropdown: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 0 0 1px #cbd5e1;
-  --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.16), 0 0 0 1px #cbd5e1;
+  --shadow-dropdown: 0 10px 25px -5px rgba(15, 23, 42, 0.09), 0 0 0 1px #dce2e6;
+  --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.16), 0 0 0 1px #dce2e6;
 }

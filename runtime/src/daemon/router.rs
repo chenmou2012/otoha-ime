@@ -171,9 +171,12 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             Message::CommitStats { mut event } => {
                 let (_, cfg) = shared.config_store.snapshot();
                 let session_private = *sessions.get(&event.session).unwrap_or(&false);
-                let app_excluded = event.app.as_deref().is_some_and(|a| cfg.is_excluded(a));
+                let app_stats_excluded = event
+                    .app
+                    .as_deref()
+                    .is_some_and(|a| cfg.is_stats_excluded(a));
                 shared.clear_session_compose(event.session);
-                if cfg.stats_enabled && !session_private && !app_excluded && event.chars <= 256 {
+                if cfg.stats_enabled && !session_private && !app_stats_excluded && event.chars <= 256 {
                     if event.input_scheme.is_empty() || event.input_scheme == "otoha" {
                         event.input_scheme = cfg.input_scheme.clone();
                     } else {
@@ -186,8 +189,11 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             Message::KeyTelemetry { event } => {
                 let (_, cfg) = shared.config_store.snapshot();
                 let session_private = *sessions.get(&event.session).unwrap_or(&false);
-                let app_excluded = event.app.as_deref().is_some_and(|a| cfg.is_excluded(a));
-                if cfg.stats_enabled && !session_private && !app_excluded {
+                let app_stats_excluded = event
+                    .app
+                    .as_deref()
+                    .is_some_and(|a| cfg.is_stats_excluded(a));
+                if cfg.stats_enabled && !session_private && !app_stats_excluded {
                     let scheme = if event.input_scheme.is_empty() || event.input_scheme == "otoha" {
                         cfg.input_scheme.clone()
                     } else {

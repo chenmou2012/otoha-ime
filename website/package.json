@@ -1,0 +1,28 @@
+{
+  "name": "otoha-website",
+  "private": true,
+  "version": "0.4.0",
+  "type": "module",
+  "description": "Otoha 音羽输入法官方网站与技术文档站",
+  "scripts": {
+    "sync": "node scripts/sync-docs.mjs",
+    "sync:catalog": "node scripts/sync-catalog.mjs",
+    "predev": "node scripts/sync-docs.mjs",
+    "prebuild": "node scripts/sync-docs.mjs",
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.2.8",
+    "@fontsource-variable/geist-mono": "^5.2.7",
+    "lucide-vue-next": "^0.511.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitepress": "^1.6.3",
+    "vue-tsc": "^2.2.8"
+  }
+}

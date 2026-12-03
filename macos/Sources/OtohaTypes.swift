@@ -37,6 +37,11 @@ struct LiveConfig {
     var toolsUnicode: Bool = true
     var statsEnabled: Bool = true
     var excludedApps: Set<String> = []
+    /// 仅排除本地打字统计的应用集合（照常使用中文输入）。
+    var statsExcludedApps: Set<String> = []
+    /// 临时特性开关：开启后对不超过 `classicShortLexiconMaxChars` 字的输入直出传统词库。
+    var classicShortLexiconEnabled: Bool = false
+    var classicShortLexiconMaxChars: Int = 2
 
     mutating func apply(json: [String: Any]) {
         if let v = json["enabled"] as? Bool { enabled = v }
@@ -70,6 +75,15 @@ struct LiveConfig {
         if let v = json["stats_enabled"] as? Bool { statsEnabled = v }
         if let arr = json["excluded_apps"] as? [String] {
             excludedApps = Set(arr)
+        }
+        if let arr = json["stats_excluded_apps"] as? [String] {
+            statsExcludedApps = Set(arr)
+        }
+        if let v = json["classic_short_lexicon_enabled"] as? Bool {
+            classicShortLexiconEnabled = v
+        }
+        if let v = json["classic_short_lexicon_max_chars"] as? Int {
+            classicShortLexiconMaxChars = min(max(v, 1), 4)
         }
     }
 }
@@ -182,6 +196,53 @@ enum OtohaText {
             endIndex = nextIdx
         }
         return (String(text[..<endIndex]) as NSString).length
+    }
+
+    /// 计算预编辑尾段的展示文本与视觉光标 UTF-8 字节偏移（对齐 Linux `fcitx5-otoha`）。
+    ///
+    /// - 光标位于末尾时保留后端格式化预编辑（全拼分节撇号或双拼展开全拼）；
+    /// - 光标位于中部时，若展示文本与原始编码除插入的 `'` 外逐字符一致，则精确映射光标；
+    ///   若为双拼展开等非等长展示，则临时展示原始编码串以确保所见即所得。
+    static func computePreeditDisplayAndCursor(
+        tail: String,
+        displayTail: String,
+        relCursorUtf8: Int
+    ) -> (text: String, cursorUtf8: Int) {
+        let tailBytes = Array(tail.utf8)
+        let clamped = min(max(0, relCursorUtf8), tailBytes.count)
+        if displayTail.isEmpty {
+            return (tail, clamped)
+        }
+        let dispBytes = Array(displayTail.utf8)
+        if clamped == tailBytes.count {
+            return (displayTail, dispBytes.count)
+        }
+        var i = 0
+        var j = 0
+        var mappedCursor = 0
+        var cursorRecorded = false
+        let apostrophe: UInt8 = 0x27
+        while i < tailBytes.count || j < dispBytes.count {
+            if !cursorRecorded && i == clamped {
+                mappedCursor = j
+                cursorRecorded = true
+            }
+            if j < dispBytes.count && dispBytes[j] == apostrophe
+                && (i >= tailBytes.count || tailBytes[i] != apostrophe)
+            {
+                j += 1
+                continue
+            }
+            if i >= tailBytes.count || j >= dispBytes.count || tailBytes[i] != dispBytes[j] {
+                return (tail, clamped)
+            }
+            i += 1
+            j += 1
+        }
+        if !cursorRecorded {
+            mappedCursor = j
+        }
+        return (displayTail, mappedCursor)
     }
 
     /// 映射中文全角标点（中英文成对引号状态由调用方维护）。

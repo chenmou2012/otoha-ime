@@ -179,6 +179,62 @@ describe("otoha-update-server", () => {
     expect(notMod.status).toBe(304);
   });
 
+  it("支持 feature_flags.short_lexicon_only 开关校验与原样签名透传，并拒绝非法阈值与未知开关", async () => {
+    const { db } = createSqliteD1();
+    const { privateKey, rawPubB64 } = generateTestKeyPair();
+    const env: Env = {
+      DB: db,
+      ADMIN_API_TOKEN: "ff-admin-token",
+      TRUSTED_PUBLIC_KEYS_JSON: JSON.stringify({ "test-k1": rawPubB64 }),
+    };
+
+    const putCatalog = (payloadObj: unknown) =>
+      handleFetch(
+        new Request("https://update.otoha.test/v1/admin/catalog", {
+          method: "PUT",
+          headers: { Authorization: "Bearer ff-admin-token" },
+          body: JSON.stringify(signPayload(payloadObj, privateKey)),
+        }),
+        env,
+      );
+
+    // 越界 max_chars（0 / 5 / 小数）必须被 400 拦截
+    for (const badMax of [0, 5, 2.5, "2"]) {
+      const bad = structuredClone(EXAMPLE_CATALOG);
+      bad.feature_flags = { short_lexicon_only: { enabled: true, max_chars: badMax } };
+      expect((await putCatalog(bad)).status).toBe(400);
+    }
+
+    // 非法未知 feature_flags 键或非布尔 enabled 必须被 400 拦截
+    const badKey = structuredClone(EXAMPLE_CATALOG);
+    badKey.feature_flags = { unknown_flag: { enabled: true } };
+    expect((await putCatalog(badKey)).status).toBe(400);
+
+    const badBool = structuredClone(EXAMPLE_CATALOG);
+    badBool.feature_flags = { short_lexicon_only: { enabled: "yes", max_chars: 2 } };
+    expect((await putCatalog(badBool)).status).toBe(400);
+
+    // 合法开关（enabled=true, max_chars=2）发布成功且 GET /v1/catalog 原样返回
+    const valid = structuredClone(EXAMPLE_CATALOG);
+    valid.catalog_seq = 10;
+    valid.feature_flags = { short_lexicon_only: { enabled: true, max_chars: 2 } };
+    expect((await putCatalog(valid)).status).toBe(200);
+
+    const fetched = await handleFetch(new Request("https://update.otoha.test/v1/catalog"), env);
+    expect(fetched.status).toBe(200);
+    const envelope = (await fetched.json()) as { payload: string };
+    const parsed = JSON.parse(envelope.payload) as {
+      feature_flags?: { short_lexicon_only?: { enabled: boolean; max_chars?: number } };
+    };
+    expect(parsed.feature_flags?.short_lexicon_only).toEqual({ enabled: true, max_chars: 2 });
+
+    // 允许省略 max_chars（由客户端默认 2 字）与后续关闭开关
+    const validDefault = structuredClone(EXAMPLE_CATALOG);
+    validDefault.catalog_seq = 11;
+    validDefault.feature_flags = { short_lexicon_only: { enabled: false } };
+    expect((await putCatalog(validDefault)).status).toBe(200);
+  });
+
   it("支持 OpenPGP (GPG) 签名信封发布与指纹白名单拦截", async () => {
     const { db } = createSqliteD1();
     const trustedFpr = "0123456789ABCDEF0123456789ABCDEF01234567";

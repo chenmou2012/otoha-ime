@@ -1,0 +1,310 @@
+/**
+ * Otoha 音羽输入法官方网站与文档站设计 Token 与排版覆写。
+ * 视觉色板与 Linux Fcitx5（otoha-dark / otoha-light）及 Windows Weasel 前端逐色统一：
+ * 深色为深墨青表面（#0E161D）+ 极光亮青主色（#2DD4BF）+ 深青胶囊（#11303B）；
+ * 浅色为纯白表面（#FFFFFF）+ 极光翠青主色（#0D9488 / #0F766E）+ 浅青胶囊（#ECFAF8）。
+ * 许可证：GPL-3.0-or-later
+ */
+
+:root {
+  /* 字体栈：正文面向中英清晰阅读，代码与数据指标沿用 Geist Mono */
+  --vp-font-family-base:
+    "Geist Variable", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC",
+    "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --vp-font-family-mono:
+    "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular,
+    "Noto Sans CJK SC", monospace;
+
+  /* 浅色主题：对齐 otoha-light（#FFFFFF 卡片、#DCE2E6 边框、#ECFAF8 浅青胶囊、#0D9488 翠青焦点） */
+  --vp-c-bg: #f6f9f9;
+  --vp-c-bg-alt: #eef4f4;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #ecfaf8;
+
+  --vp-c-border: #dce2e6;
+  --vp-c-divider: #e3e9ec;
+  --vp-c-gutter: #e3e9ec;
+
+  --vp-c-text-1: #0f172a;
+  --vp-c-text-2: #374151;
+  --vp-c-text-3: #5b6672;
+
+  /* 品牌交互色：浅色文字与链接采用同色系高对比 #0F766E（WCAG AA 5.4:1），主按钮与焦点延续 #0D9488 */
+  --vp-c-brand-1: #0f766e;
+  --vp-c-brand-2: #0d9488;
+  --vp-c-brand-3: #115e59;
+  --vp-c-brand-soft: #ecfaf8;
+
+  /* 扩展语义 Token（供自定义组件复用） */
+  --otoha-surface: #ffffff;
+  --otoha-surface-subtle: #f2f7f7;
+  --otoha-surface-strong: #ecfaf8;
+  --otoha-border: #dce2e6;
+  --otoha-border-strong: #c5d1d6;
+  --otoha-accent: #0f766e;
+  --otoha-accent-hover: #115e59;
+  --otoha-accent-text: #0f766e;
+  --otoha-accent-teal: #0d9488;
+  --otoha-accent-soft: #ecfaf8;
+  --otoha-accent-border: #99f6e4;
+  --otoha-signal: #0f766e;
+  --otoha-signal-soft: #ecfaf8;
+  --otoha-warning: #b45309;
+  --otoha-warning-soft: rgba(180, 83, 9, 0.1);
+  --otoha-on-accent: #ffffff;
+  --otoha-shadow-panel: 0 10px 28px -12px rgba(15, 23, 42, 0.11);
+  --otoha-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --vp-nav-bg-color: rgba(246, 249, 249, 0.9);
+  --vp-code-block-bg: #ffffff;
+  --vp-code-bg: #ecfaf8;
+  --vp-code-color: #0f766e;
+
+  --vp-custom-block-tip-border: #0d9488;
+  --vp-custom-block-tip-text: #115e59;
+  --vp-custom-block-tip-bg: #ecfaf8;
+  --vp-custom-block-info-border: #5e9e98;
+  --vp-custom-block-info-bg: #f2f7f7;
+}
+
+.dark {
+  /* 深色主题：对齐 otoha-dark（#0E161D 深墨青卡片、#213340 边框、#11303B 选中胶囊、#2DD4BF 极光亮青） */
+  --vp-c-bg: #080e13;
+  --vp-c-bg-alt: #060b0f;
+  --vp-c-bg-elv: #0e161d;
+  --vp-c-bg-soft: #11212b;
+
+  --vp-c-border: #213340;
+  --vp-c-divider: #1e2d38;
+  --vp-c-gutter: #192630;
+
+  --vp-c-text-1: #e5ebf0;
+  --vp-c-text-2: #a5b5c2;
+  --vp-c-text-3: #7c8a97;
+
+  --vp-c-brand-1: #2dd4bf;
+  --vp-c-brand-2: #5eead4;
+  --vp-c-brand-3: #14b8a6;
+  --vp-c-brand-soft: #11303b;
+
+  --otoha-surface: #0e161d;
+  --otoha-surface-subtle: #0b1218;
+  --otoha-surface-strong: #11303b;
+  --otoha-border: #1e2d38;
+  --otoha-border-strong: #213340;
+  --otoha-accent: #2dd4bf;
+  --otoha-accent-hover: #5eead4;
+  --otoha-accent-text: #2dd4bf;
+  --otoha-accent-teal: #67b8b0;
+  --otoha-accent-soft: #11303b;
+  --otoha-accent-border: #1a4e5a;
+  --otoha-signal: #2dd4bf;
+  --otoha-signal-soft: #11303b;
+  --otoha-warning: #fbbf24;
+  --otoha-warning-soft: rgba(251, 191, 36, 0.12);
+  --otoha-on-accent: #05161a;
+  --otoha-shadow-panel: 0 18px 40px -16px rgba(0, 0, 0, 0.56);
+
+  --vp-nav-bg-color: rgba(8, 14, 19, 0.9);
+  --vp-code-block-bg: #0b1218;
+  --vp-code-bg: #11303b;
+  --vp-code-color: #67e8d6;
+
+  --vp-custom-block-tip-border: #1a4e5a;
+  --vp-custom-block-tip-text: #99f6e4;
+  --vp-custom-block-tip-bg: rgba(17, 48, 59, 0.65);
+  --vp-custom-block-info-border: #213340;
+  --vp-custom-block-info-bg: rgba(14, 22, 29, 0.85);
+}
+
+/* 浏览器原生表面主题化：选区、光标、焦点环与滚动条 */
+::selection {
+  background-color: var(--otoha-accent-soft);
+  color: var(--vp-c-text-1);
+}
+
+html {
+  scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+}
+
+body {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--otoha-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--otoha-border-strong) transparent;
+}
+
+/* 顶部导航栏细节打磨 */
+.VPNavBar {
+  border-bottom: 1px solid var(--vp-c-divider) !important;
+  background-color: var(--vp-nav-bg-color) !important;
+}
+
+.VPNavBarTitle .logo {
+  height: 24px;
+  width: 24px;
+}
+
+.VPNavBarTitle .title {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+/* 平板临界宽度（768px–1024px）压缩顶栏间距，防止桌面横排导航横向溢出 */
+@media (min-width: 768px) and (max-width: 1024px) {
+  .VPNavBar .VPNavBarMenuLink,
+  .VPNavBar .VPNavBarMenuGroup .button {
+    padding: 0 7px !important;
+    font-size: 13px !important;
+  }
+
+  .VPNavBar .VPNavBarSearch {
+    padding-left: 12px !important;
+  }
+
+  .VPNavBar .DocSearch-Button {
+    padding: 0 8px !important;
+  }
+
+  .VPNavBar .DocSearch-Button-Placeholder {
+    display: none !important;
+  }
+
+  .VPNavBar .VPSocialLinks {
+    margin-right: 0 !important;
+  }
+}
+
+/* 文档长文排版（Read 模式：清晰行宽、稳重层次、无过度装饰） */
+.vp-doc {
+  font-size: 15.5px;
+  line-height: 1.78;
+}
+
+.vp-doc h1 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+
+.vp-doc h2 {
+  margin-top: 2.75rem;
+  margin-bottom: 1rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--vp-c-divider);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.vp-doc h3 {
+  margin-top: 1.9rem;
+  margin-bottom: 0.7rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.vp-doc p,
+.vp-doc li {
+  max-width: 72ch;
+}
+
+.vp-doc a {
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+
+.vp-doc th {
+  background-color: var(--otoha-surface-subtle);
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+  text-align: left;
+}
+
+.vp-doc tr {
+  background-color: transparent;
+}
+
+.vp-doc tr:nth-child(2n) {
+  background-color: var(--otoha-surface-subtle);
+}
+
+.vp-doc div[class*="language-"] {
+  border: 1px solid var(--otoha-border);
+  border-radius: 8px;
+}
+
+.vp-doc blockquote {
+  border-left: 1px solid var(--otoha-accent);
+  background-color: var(--otoha-surface-subtle);
+  padding: 0.85rem 1.15rem;
+  border-radius: 0 6px 6px 0;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .custom-block {
+  border: 1px solid var(--otoha-border);
+  border-radius: 8px;
+}
+
+/* 文档内实拍截图展示框：浅色/深色模式下均保持清晰边缘与克制图注 */
+.vp-doc .otoha-doc-figure {
+  margin: 1.5rem 0 1.75rem;
+}
+
+.vp-doc .otoha-doc-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 9px;
+  border: 1px solid var(--otoha-border-strong);
+  background-color: #ffffff;
+  box-shadow: var(--otoha-shadow-panel);
+}
+
+.vp-doc .otoha-doc-figure figcaption {
+  margin-top: 0.65rem;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--vp-c-text-3);
+}
+
+/* 等宽数据数字辅助类 */
+.otoha-num {
+  font-family: var(--vp-font-family-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 尊重系统减弱动态效果偏好 */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

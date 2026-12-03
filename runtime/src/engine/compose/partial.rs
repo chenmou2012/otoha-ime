@@ -320,10 +320,13 @@ pub(super) fn compose_partial_tail(
                 }
             }
         } else {
-            // 多音节 + 未完尾段：仅在启用神经引擎且非隐私上下文时复用缓存（会话精确 -> LRU -> 会话最长前缀）。
+            // 多音节 + 未完尾段：仅在启用神经引擎、未命中短词词库直出开关且非隐私上下文时复用神经缓存。
             type CachedNeuralSlice = (Vec<Hypothesis>, Vec<Vec<ParsedSyllable>>, usize, bool);
             let neural_cached: Option<CachedNeuralSlice> =
-                if !private && cfg.enabled {
+                if !private
+                    && cfg.enabled
+                    && !cfg.should_use_classic_short_lexicon(parsed.paths[0].len())
+                {
                     if let Some(cached) =
                         session.find_complete_exact(req.seg_start, seg_prefix_raw, active_scheme)
                     {

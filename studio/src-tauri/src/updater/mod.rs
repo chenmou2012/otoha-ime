@@ -444,6 +444,84 @@ impl UpdaterService {
         let _ = save_persisted_config(&self.config_path, &g.cfg);
     }
 
+    /// 根据当前已验签目录中的 `feature_flags` 计算需要下发给 `otoha-runtime` 的配置补丁。
+    ///
+    /// 返回 `Some((patch_json, target_enabled, target_max_chars))`；若目录尚未加载或运行期状态已一致则返回 `None`。
+    /// 仅当远程开关首次开启或远程默认字数上限发生变化时下发变更：
+    /// - 日常 10 分钟轮询不会覆盖用户本地微调的 1~4 字阈值；
+    /// - 若用户在「手感与隐私」设置中手动关闭该临时开关，稳态轮询同样尊重本地关闭选择，不会重新强制开启；
+    /// - 当服务端主动关闭或移除开关时，自动同步关闭以恢复全长度神经网络推理。
+    pub fn compute_runtime_feature_flag_patch(
+        &self,
+        runtime_current_enabled: bool,
+    ) -> Option<(serde_json::Value, bool, u8)> {
+        let mut g = self.inner.lock().unwrap();
+        let catalog = g.catalog.as_ref()?;
+        let (remote_enabled, remote_max_chars) = match &catalog.feature_flags.short_lexicon_only {
+            Some(f) => (f.enabled, f.max_chars.clamp(1, 4)),
+            None => (false, 2),
+        };
+
+        if remote_enabled {
+            let initial_enable = g.cfg.last_synced_short_lexicon_enabled != Some(true);
+            let max_chars_changed =
+                g.cfg.last_synced_short_lexicon_max_chars != Some(remote_max_chars);
+
+            // 用户在设置中主动关闭后，稳态 10 分钟轮询不再强制重新开启；
+            // 若远程同时更新了推荐阈值，仅同步记录基线，避免用户日后自选字数开启时被旧基线覆盖。
+            if !initial_enable && !runtime_current_enabled {
+                if max_chars_changed {
+                    g.cfg.last_synced_short_lexicon_max_chars = Some(remote_max_chars);
+                    let _ = save_persisted_config(&self.config_path, &g.cfg);
+                }
+                return None;
+            }
+            if !initial_enable && !max_chars_changed {
+                return None;
+            }
+
+            let mut patch = serde_json::Map::new();
+            if initial_enable {
+                patch.insert(
+                    "classic_short_lexicon_enabled".to_owned(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+            if max_chars_changed {
+                patch.insert(
+                    "classic_short_lexicon_max_chars".to_owned(),
+                    serde_json::Value::Number(serde_json::Number::from(remote_max_chars)),
+                );
+            }
+            return Some((serde_json::Value::Object(patch), true, remote_max_chars));
+        }
+
+        let enabled_needs_sync = runtime_current_enabled
+            || g.cfg.last_synced_short_lexicon_enabled != Some(false);
+        if !enabled_needs_sync {
+            return None;
+        }
+
+        let mut patch = serde_json::Map::new();
+        patch.insert(
+            "classic_short_lexicon_enabled".to_owned(),
+            serde_json::Value::Bool(false),
+        );
+        Some((serde_json::Value::Object(patch), false, remote_max_chars))
+    }
+
+    /// 记录远程特性开关已成功同步至 `otoha-runtime`，避免后续轮询重复覆写用户本地配置。
+    pub fn mark_runtime_feature_flags_synced(&self, enabled: bool, max_chars: u8) {
+        let mut g = self.inner.lock().unwrap();
+        g.cfg.last_synced_short_lexicon_enabled = Some(enabled);
+        if enabled {
+            g.cfg.last_synced_short_lexicon_max_chars = Some(max_chars.clamp(1, 4));
+        } else {
+            g.cfg.last_synced_short_lexicon_max_chars = None;
+        }
+        let _ = save_persisted_config(&self.config_path, &g.cfg);
+    }
+
     /// 执行一次更新目录拉取、Ed25519 验签与可选匿名心跳上报。
     ///
     /// - 若用户尚未授权或关闭联网，则零网络请求直接返回；
@@ -804,7 +882,7 @@ impl UpdaterService {
         F: FnMut(UpdateProgressEvent),
     {
         if !can_auto_update_app() {
-            bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（如 yay -Syu otoha）升级");
+            bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha");
         }
 
         let (rel, asset) = {
@@ -1423,5 +1501,130 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&tmpd);
         }
+    }
+
+    #[tokio::test]
+    async fn remote_feature_flags_sync_preserves_local_override_and_validates_range() {
+        let mut rng = rand_core::OsRng;
+        let signing_key = SigningKey::generate(&mut rng);
+        let pub_b64 = BASE64.encode(signing_key.verifying_key().to_bytes());
+        let mut keys = TrustedKeyRing::default();
+        keys.ed25519_keys.insert("k1".to_owned(), pub_b64);
+
+        let omp_bytes = b"fake-omp-feature-flag-test".to_vec();
+        let placeholder_env = Arc::new(Mutex::new(SignedCatalogEnvelope {
+            sig_format: "ed25519".into(),
+            key_id: "k1".into(),
+            signature: String::new(),
+            payload: String::new(),
+        }));
+        let (base_url, _, _) =
+            spawn_mock_server(placeholder_env.clone(), omp_bytes.clone()).await;
+
+        // 1. 越界 max_chars (0 / 5) 必须在验签阶段拒绝
+        for bad_max in [0u8, 5u8] {
+            let mut bad_cat = make_sample_catalog(2, &base_url, &omp_bytes, "0.4.0");
+            bad_cat["feature_flags"] = json!({
+                "short_lexicon_only": { "enabled": true, "max_chars": bad_max }
+            });
+            let bad_env = make_signed_envelope(&signing_key, "k1", bad_cat);
+            assert!(
+                verify_catalog_envelope_with_keys(&bad_env, &keys, 0, true).is_err(),
+                "max_chars={bad_max} 应被校验器拒绝"
+            );
+        }
+
+        // 2. 服务端开启 short_lexicon_only（缺省 max_chars 默认 2）
+        let mut cat_on = make_sample_catalog(2, &base_url, &omp_bytes, "0.4.0");
+        cat_on["feature_flags"] = json!({
+            "short_lexicon_only": { "enabled": true }
+        });
+        *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_on);
+
+        let tmp = std::env::temp_dir().join(format!("otoha-ff-test-{}", uuid::Uuid::new_v4()));
+        let svc = UpdaterService::new_custom(
+            tmp.join("studio_updater.json"),
+            tmp.join("cache"),
+            "0.4.0".to_owned(),
+            base_url.clone(),
+            keys,
+            true,
+        )
+        .unwrap();
+        svc.submit_consent(ConsentSubmission {
+            update_check_enabled: true,
+            telemetry_enabled: false,
+            auto_update_model: Some(false),
+        })
+        .unwrap();
+
+        svc.check_now("otoha-20261202y", "0.4.0", true)
+            .await
+            .unwrap();
+        let (patch1, en1, max1) = svc
+            .compute_runtime_feature_flag_patch(false)
+            .expect("首次同步应生成开启补丁");
+        assert!(en1);
+        assert_eq!(max1, 2);
+        assert_eq!(
+            patch1,
+            json!({
+                "classic_short_lexicon_enabled": true,
+                "classic_short_lexicon_max_chars": 2
+            })
+        );
+        svc.mark_runtime_feature_flags_synced(en1, max1);
+
+        // 3. 稳态 10 分钟轮询不应重复下发补丁，从而保护用户本地调成的 1..=4 字阈值
+        assert!(svc.compute_runtime_feature_flag_patch(true).is_none());
+
+        // 3b. 用户在设置中手动关闭开关后，稳态 10 分钟轮询必须尊重本地关闭，不得强制重新开启
+        assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
+
+        // 4. 服务端将远程推荐阈值调整为 3 字（seq=3），若用户保持开启则仅下发 max_chars 变更
+        let mut cat_max3 = make_sample_catalog(3, &base_url, &omp_bytes, "0.4.0");
+        cat_max3["feature_flags"] = json!({
+            "short_lexicon_only": { "enabled": true, "max_chars": 3 }
+        });
+        *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_max3);
+        svc.check_now("otoha-20261202y", "0.4.0", true)
+            .await
+            .unwrap();
+        let (patch2, en2, max2) = svc
+            .compute_runtime_feature_flag_patch(true)
+            .expect("远程 max_chars 调整应生成补丁");
+        assert!(en2);
+        assert_eq!(max2, 3);
+        assert_eq!(patch2, json!({ "classic_short_lexicon_max_chars": 3 }));
+        svc.mark_runtime_feature_flags_synced(en2, max2);
+
+        // 4b. 若用户此时处于手动关闭状态且远程再次改推荐阈值为 4 字（seq=4），依然保持关闭不强行打开
+        let mut cat_max4 = make_sample_catalog(4, &base_url, &omp_bytes, "0.4.0");
+        cat_max4["feature_flags"] = json!({
+            "short_lexicon_only": { "enabled": true, "max_chars": 4 }
+        });
+        *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_max4);
+        svc.check_now("otoha-20261202y", "0.4.0", true)
+            .await
+            .unwrap();
+        assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
+        // 用户后续若手动切回自选字数（开启状态），稳态轮询不应再拿旧的 4 字变更覆盖其自选值
+        assert!(svc.compute_runtime_feature_flag_patch(true).is_none());
+
+        // 5. 服务端关闭或移除 feature_flags（seq=5），应下发关闭补丁恢复纯神经推理
+        let cat_off = make_sample_catalog(5, &base_url, &omp_bytes, "0.4.0");
+        *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_off);
+        svc.check_now("otoha-20261202y", "0.4.0", true)
+            .await
+            .unwrap();
+        let (patch3, en3, _) = svc
+            .compute_runtime_feature_flag_patch(true)
+            .expect("服务端移除 feature_flags 应生成关闭补丁");
+        assert!(!en3);
+        assert_eq!(patch3, json!({ "classic_short_lexicon_enabled": false }));
+        svc.mark_runtime_feature_flags_synced(en3, 2);
+        assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

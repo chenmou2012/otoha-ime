@@ -6,7 +6,7 @@
 schema:
   schema_id: otoha
   name: Otoha 音羽
-  version: "0.3.0"
+  version: "0.4.1"
   author:
     - Otoha Project
   description: |
@@ -70,6 +70,7 @@ key_binder:
   bindings:
     - { when: has_menu, accept: minus, send: Page_Up }
     - { when: has_menu, accept: equal, send: Page_Down }
+    - { when: always, accept: Control+period, toggle: ascii_punct }
     - { when: always, accept: Control+Shift+3, toggle: ascii_punct }
     - { when: always, accept: Control+Shift+numbersign, toggle: ascii_punct }
     - { when: composing, accept: KP_0, send: 0 }

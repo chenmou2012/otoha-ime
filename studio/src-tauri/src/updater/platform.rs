@@ -143,7 +143,7 @@ pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = installer_path;
-        bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（如 yay -Syu otoha）升级")
+        bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha")
     }
 }
 
@@ -254,6 +254,6 @@ pub fn launch_windows_uninstaller() -> Result<()> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        bail!("Linux 端请通过系统包管理器（如 pacman -Rns otoha）或仓库内 uninstall.sh 卸载")
+        bail!("Linux 端请通过系统包管理器（pacman / apt / dnf）卸载 otoha，或运行仓库内 uninstall.sh")
     }
 }

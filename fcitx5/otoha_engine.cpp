@@ -12,7 +12,11 @@
 #endif
 
 #include <fcitx-utils/capabilityflags.h>
+#if __has_include(<fcitx-utils/eventloopinterface.h>)
 #include <fcitx-utils/eventloopinterface.h>
+#else
+#include <fcitx-utils/event.h>
+#endif
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/textformatflags.h>
@@ -30,6 +34,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <type_traits>
 #include <unordered_set>
 
 namespace otoha::fcitx5_addon {
@@ -52,6 +57,59 @@ int matchCycleKey(const fcitx::Key& key, const std::string& mode) {
     if (sym == FcitxKey_grave) return key.states().test(fcitx::KeyState::Shift) ? -1 : 1;
   }
   return 0;
+}
+
+/// 解析主键盘 1–9 或小键盘 KP_1–KP_9 对应的候选页内索引（0–8），非选词数字键返回 -1。
+int matchCandidateDigitIndex(fcitx::KeySym sym) {
+  if (sym >= FcitxKey_1 && sym <= FcitxKey_9) {
+    return static_cast<int>(sym - FcitxKey_1);
+  }
+  if (sym >= FcitxKey_KP_1 && sym <= FcitxKey_KP_9) {
+    return static_cast<int>(sym - FcitxKey_KP_1);
+  }
+  return -1;
+}
+
+/// 计算预编辑尾段的展示文本与视觉光标字节偏移。
+///
+/// - 光标位于编码末尾时，原样保留后端格式化后的预编辑（全拼分节撇号或双拼展开全拼）；
+/// - 光标位于编码中部时，若展示文本与原始编码除插入的 `'` 外逐字符一致（全拼场景），
+///   则精确映射光标到带撇号的对应位置；若为双拼展开文本等非等长展示，则临时展示原始编码串，
+///   确保左右移光标、插入与删除时所见即所得。
+std::pair<std::string, size_t> computePreeditDisplayAndCursor(const std::string& tail,
+                                                              const std::string& display_tail,
+                                                              size_t rel_cursor) {
+  const size_t clamped = std::min(rel_cursor, tail.size());
+  if (display_tail.empty()) {
+    return {tail, clamped};
+  }
+  if (clamped == tail.size()) {
+    return {display_tail, display_tail.size()};
+  }
+  size_t i = 0;
+  size_t j = 0;
+  size_t mapped_cursor = 0;
+  bool cursor_recorded = false;
+  while (i < tail.size() || j < display_tail.size()) {
+    if (!cursor_recorded && i == clamped) {
+      mapped_cursor = j;
+      cursor_recorded = true;
+    }
+    if (j < display_tail.size() && display_tail[j] == '\'' &&
+        (i >= tail.size() || tail[i] != '\'')) {
+      ++j;
+      continue;
+    }
+    if (i >= tail.size() || j >= display_tail.size() || tail[i] != display_tail[j]) {
+      return {tail, clamped};
+    }
+    ++i;
+    ++j;
+  }
+  if (!cursor_recorded) {
+    mapped_cursor = j;
+  }
+  return {display_tail, mapped_cursor};
 }
 
 /// 按神经预测下划线字节数构造带分段下划线格式的 Fcitx5 Text。
@@ -81,9 +139,7 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
       : fcitx::CandidateWord(buildCandidateText(item.text, show_underline ? item.underline_bytes : 0)),
         engine_(engine),
         index_(index) {
-    if (!item.comment.empty()) {
-      setComment(fcitx::Text(item.comment));
-    }
+    attachComment(item.comment);
   }
 
   void select(fcitx::InputContext* ic) const override {
@@ -93,6 +149,20 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
   }
 
  private:
+  template <typename Base = fcitx::CandidateWord>
+  void attachComment(const std::string& comment) {
+    if (comment.empty()) return;
+    // Fcitx5 5.1.8+ 提供独立 comment 字段；5.1.7 回退拼接到候选尾部显示
+    if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
+                                          fcitx::Text>) {
+      this->Base::setComment(fcitx::Text(comment));
+    } else {
+      fcitx::Text merged = this->text();
+      merged.append(" " + comment, fcitx::TextFormatFlag::NoFlag);
+      this->setText(std::move(merged));
+    }
+  }
+
   OtohaEngine* engine_;
   size_t index_;
 };
@@ -122,6 +192,7 @@ void OtohaState::clearComposition() {
   }
   candidates_.clear();
   seg_start_ = 0;
+  cursor_ = 0;
   prev_syllable_cut_ = 0;
   has_prev_syllable_cut_ = false;
   readonly_notice_ = false;
@@ -187,6 +258,9 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
           clearSession(ic, st, true);
         }
       }));
+
+  // 前端加载时异步探测后台推理服务，离线则自动尝试拉起（失败超过 3 次发送系统通知），不阻塞 Fcitx5 事件循环。
+  otoha::start_runtime_bootstrap_async();
 }
 
 OtohaEngine::~OtohaEngine() {
@@ -312,7 +386,11 @@ void OtohaEngine::reset(const fcitx::InputMethodEntry&, fcitx::InputContextEvent
 std::string OtohaEngine::subMode(const fcitx::InputMethodEntry&, fcitx::InputContext& ic) {
   auto* st = ic.propertyFor(&factory_);
   if (st && st->ascii_mode_) return "英文";
-  return otoha::scheme_display_name(cfg_.input_scheme);
+  std::string label = otoha::scheme_display_name(cfg_.input_scheme);
+  if (st && st->ascii_punct_) {
+    label += " · 半角标点";
+  }
+  return label;
 }
 
 std::string OtohaEngine::subModeLabelImpl(const fcitx::InputMethodEntry&,
@@ -434,8 +512,11 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
     return;
   }
 
-  const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-  const std::string& display_tail = st->display_preedit_.empty() ? tail : st->display_preedit_;
+  const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
+  const std::string tail = st->raw_.substr(seg_start);
+  const size_t clamped_cursor = std::clamp(st->cursor_, seg_start, st->raw_.size());
+  const auto [vis_tail, tail_cursor] =
+      computePreeditDisplayAndCursor(tail, st->display_preedit_, clamped_cursor - seg_start);
   const bool use_inline =
       cfg_.inline_preedit && ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
 
@@ -444,9 +525,9 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
     preedit.append(st->confirmed_, fcitx::TextFormatFlag::NoFlag);
   }
   // 浮窗内固定展示时去除冗余整段下划线，仅在显式开启行内预编辑时保留下划线以区分正文。
-  preedit.append(display_tail,
+  preedit.append(vis_tail,
                  use_inline ? fcitx::TextFormatFlag::Underline : fcitx::TextFormatFlag::NoFlag);
-  preedit.setCursor(static_cast<int>(preedit.textLength()));
+  preedit.setCursor(static_cast<int>(st->confirmed_.size() + tail_cursor));
 
   if (use_inline) {
     panel.setClientPreedit(preedit);
@@ -470,8 +551,17 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
 
   for (size_t i = 0; i < st->candidates_.size(); ++i) {
     if (st->readonly_notice_) {
-      clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
-                                                     fcitx::Text(st->candidates_[i].comment));
+      if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
+                                            fcitx::Text>) {
+        clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
+                                                       fcitx::Text(st->candidates_[i].comment));
+      } else {
+        fcitx::Text merged(st->candidates_[i].text);
+        if (!st->candidates_[i].comment.empty()) {
+          merged.append(" " + st->candidates_[i].comment, fcitx::TextFormatFlag::NoFlag);
+        }
+        clist->append<fcitx::DisplayOnlyCandidateWord>(std::move(merged));
+      }
     } else {
       clist->append<OtohaCandidateWord>(this, i, st->candidates_[i], cfg_.candidate_underline);
     }
@@ -624,7 +714,8 @@ void OtohaEngine::commitWithTelemetry(fcitx::InputContext* ic, OtohaState* st,
                                       size_t candidate_index, const std::string& trailing_punct,
                                       bool punct_auto_commit) {
   const std::string final_commit = text + trailing_punct;
-  const bool blocked = isSensitive(ic) || cfg_.excluded_apps.count(ic->program()) > 0;
+  const bool blocked = isSensitive(ic) || cfg_.excluded_apps.count(ic->program()) > 0 ||
+                       cfg_.stats_excluded_apps.count(ic->program()) > 0;
   const size_t chars = otoha::utf8_count(text);
   const bool should_record =
       !text.empty() &&
@@ -656,7 +747,8 @@ void OtohaEngine::commitWithTelemetry(fcitx::InputContext* ic, OtohaState* st,
 }
 
 void OtohaEngine::reportAbortTelemetry(fcitx::InputContext* ic, OtohaState* st) {
-  const bool blocked = isSensitive(ic) || cfg_.excluded_apps.count(ic->program()) > 0;
+  const bool blocked = isSensitive(ic) || cfg_.excluded_apps.count(ic->program()) > 0 ||
+                       cfg_.stats_excluded_apps.count(ic->program()) > 0;
   if (!blocked && cfg_.stats_enabled && ipc_.is_connected()) {
     J ev = {{"session", st->wire_id_},
             {"keystrokes", st->keystrokes_},
@@ -683,6 +775,7 @@ void OtohaEngine::selectCandidateByIndex(fcitx::InputContext* ic, size_t global_
         {picked.text, picked.start, picked.end, picked.source, global_index});
     st->confirmed_ += picked.text;
     st->seg_start_ = picked.end;
+    st->cursor_ = st->raw_.size();
     st->cycle_index_ = 0;
     st->sentence_count_ = 0;
     composeAndRender(ic, st, false);
@@ -782,6 +875,18 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     return;
   }
 
+  // 2.5 Ctrl+. 快速切换中文/半角英文标点（对齐 Windows/Rime 端习惯）
+  if (sym == FcitxKey_period && key.states().test(fcitx::KeyState::Ctrl) &&
+      !key.states().testAny(
+          fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super, fcitx::KeyState::Shift})) {
+    st->ascii_punct_ = !st->ascii_punct_;
+    st->last_key_was_digit_ = false;
+    ic->updateProperty(&factory_);
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    event.filterAndAccept();
+    return;
+  }
+
   const bool has_cas = key.states().testAny(
       fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
   const bool ctrl_only_bs =
@@ -807,7 +912,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       st->last_key_was_digit_ = true;
       return;
     }
-    if (cfg_.smart_number_punct && st->last_key_was_digit_ &&
+    if (!st->ascii_punct_ && cfg_.smart_number_punct && st->last_key_was_digit_ &&
         (sym == FcitxKey_period || sym == FcitxKey_colon)) {
       st->last_key_was_digit_ = false;
       ic->commitString(sym == FcitxKey_period ? "." : ":");
@@ -818,18 +923,20 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     if (sym == FcitxKey_equal && !key.states().test(fcitx::KeyState::Shift) &&
         cfg_.tools_calculator) {
       st->raw_.push_back('=');
+      st->cursor_ = st->raw_.size();
       composeAndRender(ic, st, false);
       event.filterAndAccept();
       return;
     }
     if (sym >= FcitxKey_a && sym <= FcitxKey_z && !key.states().test(fcitx::KeyState::Shift)) {
       st->raw_.push_back(static_cast<char>(sym));
+      st->cursor_ = st->raw_.size();
       ++st->keystrokes_;
       composeAndRender(ic, st, false);
       event.filterAndAccept();
       return;
     }
-    if (sym >= 0x20 && sym < 0x7f) {
+    if (!st->ascii_punct_ && sym >= 0x20 && sym < 0x7f) {
       const std::string punct = mapPunctuation(st, static_cast<char>(sym));
       if (!punct.empty()) {
         ic->commitString(punct);
@@ -840,7 +947,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     return;
   }
 
-  // 4. 组句中：Escape 放弃 / BackSpace（含 Ctrl+BackSpace 按音节退格） / Return 直出英文
+  // 4. 组句中：Escape 放弃 / BackSpace（含 Ctrl+BackSpace 按音节退格与中部编辑） / Delete / Return 直出英文
   if (sym == FcitxKey_Escape) {
     reportAbortTelemetry(ic, st);
     clearSession(ic, st, true);
@@ -851,16 +958,19 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   if (sym == FcitxKey_BackSpace) {
     ++st->backspaces_;
     const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
-    if (seg_start < st->raw_.size()) {
-      if (ctrl_only_bs) {
+    const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
+    if (cur > seg_start) {
+      if (ctrl_only_bs && cur == st->raw_.size()) {
         const size_t tail_len = st->raw_.size() - seg_start;
         const size_t next_tail =
             (st->has_prev_syllable_cut_ && st->prev_syllable_cut_ < tail_len)
                 ? st->prev_syllable_cut_
                 : (tail_len - 1);
         st->raw_.resize(seg_start + next_tail);
+        st->cursor_ = st->raw_.size();
       } else {
-        st->raw_.pop_back();
+        st->raw_.erase(cur - 1, 1);
+        st->cursor_ = cur - 1;
       }
       if (st->seg_start_ == st->raw_.size() && !st->confirmed_pieces_.empty()) {
         const auto last = st->confirmed_pieces_.back();
@@ -871,6 +981,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
           st->confirmed_.clear();
         }
         st->seg_start_ = last.code_start;
+        st->cursor_ = st->raw_.size();
       }
     } else if (!st->confirmed_pieces_.empty()) {
       const auto last = st->confirmed_pieces_.back();
@@ -881,11 +992,40 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
         st->confirmed_.clear();
       }
       st->seg_start_ = last.code_start;
+      st->cursor_ = std::min(last.code_end, st->raw_.size());
     }
     if (st->raw_.empty()) {
       clearSession(ic, st, true);
     } else {
       composeAndRender(ic, st, false);
+    }
+    event.filterAndAccept();
+    return;
+  }
+
+  if (sym == FcitxKey_Delete || sym == FcitxKey_KP_Delete) {
+    const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
+    const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
+    if (cur < st->raw_.size()) {
+      ++st->backspaces_;
+      st->raw_.erase(cur, 1);
+      st->cursor_ = std::min(cur, st->raw_.size());
+      if (st->seg_start_ == st->raw_.size() && !st->confirmed_pieces_.empty()) {
+        const auto last = st->confirmed_pieces_.back();
+        st->confirmed_pieces_.pop_back();
+        if (st->confirmed_.size() >= last.text.size()) {
+          st->confirmed_.erase(st->confirmed_.size() - last.text.size());
+        } else {
+          st->confirmed_.clear();
+        }
+        st->seg_start_ = last.code_start;
+        st->cursor_ = st->raw_.size();
+      }
+      if (st->raw_.empty()) {
+        clearSession(ic, st, true);
+      } else {
+        composeAndRender(ic, st, false);
+      }
     }
     event.filterAndAccept();
     return;
@@ -900,34 +1040,79 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     return;
   }
 
-  // 5. 计算器与 Unicode `u+` 编码续写
+  // 4.5 竖排候选模式下，左右方向键与 Home/End 直接移动预编辑光标以便修改中间拼写
+  const bool horiz = (cfg_.candidate_nav_mode != "vertical");
+  if (!horiz) {
+    const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
+    const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
+    if (sym == FcitxKey_Left || sym == FcitxKey_KP_Left) {
+      if (cur > seg_start) {
+        st->cursor_ = cur - 1;
+        renderPanel(ic, st);
+      }
+      event.filterAndAccept();
+      return;
+    }
+    if (sym == FcitxKey_Right || sym == FcitxKey_KP_Right) {
+      if (cur < st->raw_.size()) {
+        st->cursor_ = cur + 1;
+        renderPanel(ic, st);
+      }
+      event.filterAndAccept();
+      return;
+    }
+    if (sym == FcitxKey_Home || sym == FcitxKey_KP_Home) {
+      if (cur != seg_start) {
+        st->cursor_ = seg_start;
+        renderPanel(ic, st);
+      }
+      event.filterAndAccept();
+      return;
+    }
+    if (sym == FcitxKey_End || sym == FcitxKey_KP_End) {
+      if (cur != st->raw_.size()) {
+        st->cursor_ = st->raw_.size();
+        renderPanel(ic, st);
+      }
+      event.filterAndAccept();
+      return;
+    }
+  }
+
+  // 5. 计算器与 Unicode `u+` 编码续写（均按当前光标位置插入）
+  const auto insertAtCursor = [&](char ch) {
+    const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
+    const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
+    st->raw_.insert(cur, 1, ch);
+    st->cursor_ = cur + 1;
+  };
   if (st->raw_[0] == '=' && cfg_.tools_calculator && sym >= 0x20 && sym < 0x7f &&
       otoha::is_calc_char(static_cast<int>(sym))) {
-    st->raw_.push_back(static_cast<char>(sym));
+    insertAtCursor(static_cast<char>(sym));
     composeAndRender(ic, st, false);
     event.filterAndAccept();
     return;
   }
   if (cfg_.tools_unicode) {
     if ((st->raw_ == "u" || st->raw_ == "U") && sym == FcitxKey_plus) {
-      st->raw_.push_back('+');
+      insertAtCursor('+');
       composeAndRender(ic, st, false);
       event.filterAndAccept();
       return;
     }
     if (st->raw_.size() >= 2 && (st->raw_[0] == 'u' || st->raw_[0] == 'U') && st->raw_[1] == '+' &&
         sym >= 0x20 && sym < 0x7f && otoha::is_hex_char(static_cast<int>(sym))) {
-      st->raw_.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sym))));
+      insertAtCursor(static_cast<char>(std::tolower(static_cast<unsigned char>(sym))));
       composeAndRender(ic, st, false);
       event.filterAndAccept();
       return;
     }
   }
 
-  // 6. 双拼分号韵母键与常规编码字母
+  // 6. 双拼分号韵母键与常规编码字母（按当前光标位置插入）
   if (sym == FcitxKey_semicolon && !key.states().test(fcitx::KeyState::Shift) &&
       cfg_.scheme_uses_semicolon) {
-    st->raw_.push_back(';');
+    insertAtCursor(';');
     ++st->keystrokes_;
     composeAndRender(ic, st, false);
     event.filterAndAccept();
@@ -935,16 +1120,16 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   }
   if ((sym >= FcitxKey_a && sym <= FcitxKey_z && !key.states().test(fcitx::KeyState::Shift)) ||
       (sym == FcitxKey_apostrophe && !key.states().test(fcitx::KeyState::Shift))) {
-    st->raw_.push_back(static_cast<char>(sym));
+    insertAtCursor(static_cast<char>(sym));
     ++st->keystrokes_;
     composeAndRender(ic, st, false);
     event.filterAndAccept();
     return;
   }
 
-  // 7. 离线或无模型只读提示态下拦截空格与数字键，防止提示文案误上屏
+  // 7. 离线或无模型只读提示态下拦截空格与数字键（含小键盘），防止提示文案误上屏
   if (st->readonly_notice_) {
-    if (sym == FcitxKey_space || (sym >= FcitxKey_1 && sym <= FcitxKey_9)) {
+    if (sym == FcitxKey_space || matchCandidateDigitIndex(sym) >= 0) {
       event.filterAndAccept();
       return;
     }
@@ -953,7 +1138,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   auto clist_base = ic->inputPanel().candidateList();
   auto* clist = dynamic_cast<fcitx::CommonCandidateList*>(clist_base.get());
 
-  // 8. 空格首选、数字选词、翻页、方向键导航与以词定字
+  // 8. 空格首选、主/小键盘数字选词、翻页、方向键导航与以词定字
   if (clist && !clist->empty() && !st->readonly_notice_) {
     const int page_size = std::max(1, clist->pageSize());
     const int cur_page = std::max(0, clist->currentPage());
@@ -965,12 +1150,20 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
 
-    if (!key.states().test(fcitx::KeyState::Shift) && sym >= FcitxKey_1 && sym <= FcitxKey_9) {
-      const int idx_in_page = static_cast<int>(sym - FcitxKey_1);
-      if (idx_in_page < clist->size()) {
-        const size_t global_idx = static_cast<size_t>(cur_page * page_size + idx_in_page);
+    const int digit_idx =
+        !key.states().test(fcitx::KeyState::Shift) ? matchCandidateDigitIndex(sym) : -1;
+    if (digit_idx >= 0) {
+      if (digit_idx < clist->size()) {
+        const size_t global_idx = static_cast<size_t>(cur_page * page_size + digit_idx);
         selectCandidateByIndex(ic, global_idx);
       }
+      event.filterAndAccept();
+      return;
+    }
+
+    if (sym == FcitxKey_KP_0) {
+      selectCandidateByIndex(ic, static_cast<size_t>(cur_global), "0", false);
+      st->last_key_was_digit_ = true;
       event.filterAndAccept();
       return;
     }
@@ -996,16 +1189,17 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
 
-    const bool horiz = (cfg_.candidate_nav_mode != "vertical");
-    if ((horiz && (sym == FcitxKey_Left || sym == FcitxKey_Up)) ||
-        (!horiz && sym == FcitxKey_Up)) {
+    if ((horiz && (sym == FcitxKey_Left || sym == FcitxKey_KP_Left || sym == FcitxKey_Up ||
+                   sym == FcitxKey_KP_Up)) ||
+        (!horiz && (sym == FcitxKey_Up || sym == FcitxKey_KP_Up))) {
       clist->prevCandidate();
       ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
       event.filterAndAccept();
       return;
     }
-    if ((horiz && (sym == FcitxKey_Right || sym == FcitxKey_Down)) ||
-        (!horiz && sym == FcitxKey_Down)) {
+    if ((horiz && (sym == FcitxKey_Right || sym == FcitxKey_KP_Right || sym == FcitxKey_Down ||
+                   sym == FcitxKey_KP_Down)) ||
+        (!horiz && (sym == FcitxKey_Down || sym == FcitxKey_KP_Down))) {
       clist->nextCandidate();
       ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
       event.filterAndAccept();
@@ -1044,26 +1238,28 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
 
-    // 标点一键顶屏与未映射半角符号/大写字母自动顶屏（避免组句中途误吞按键）
+    // 标点一键顶屏与未映射半角符号/大写字母自动顶屏（半角标点态下直接原样输出 ASCII 标点）
     if (sym >= 0x20 && sym < 0x7f) {
       const char ch = static_cast<char>(sym);
-      const std::string punct = mapPunctuation(st, ch);
-      if (!punct.empty()) {
-        static const std::unordered_set<std::string> kAutoKeys = {",", ".", ";", ":",
-                                                                  "!", "?", "\\", "^"};
-        const std::string kstr(1, ch);
-        if (kAutoKeys.count(kstr) > 0) {
-          if (!cfg_.punct_auto_commit || cfg_.punct_auto_commit_keys.count(kstr) == 0) {
+      if (!st->ascii_punct_) {
+        const std::string punct = mapPunctuation(st, ch);
+        if (!punct.empty()) {
+          static const std::unordered_set<std::string> kAutoKeys = {",", ".", ";", ":",
+                                                                    "!", "?", "\\", "^"};
+          const std::string kstr(1, ch);
+          if (kAutoKeys.count(kstr) > 0) {
+            if (!cfg_.punct_auto_commit || cfg_.punct_auto_commit_keys.count(kstr) == 0) {
+              event.filterAndAccept();
+              return;
+            }
+            selectCandidateByIndex(ic, static_cast<size_t>(cur_global), punct, true);
             event.filterAndAccept();
             return;
           }
-          selectCandidateByIndex(ic, static_cast<size_t>(cur_global), punct, true);
+          selectCandidateByIndex(ic, static_cast<size_t>(cur_global), punct, false);
           event.filterAndAccept();
           return;
         }
-        selectCandidateByIndex(ic, static_cast<size_t>(cur_global), punct, false);
-        event.filterAndAccept();
-        return;
       }
       selectCandidateByIndex(ic, static_cast<size_t>(cur_global), std::string(1, ch), false);
       st->last_key_was_digit_ = (ch >= '0' && ch <= '9');
@@ -1078,4 +1274,8 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
 
 }  // namespace otoha::fcitx5_addon
 
+#ifdef FCITX_ADDON_FACTORY_V2_BACKWARDS
 FCITX_ADDON_FACTORY_V2_BACKWARDS(otoha, otoha::fcitx5_addon::OtohaEngineFactory)
+#else
+FCITX_ADDON_FACTORY(otoha::fcitx5_addon::OtohaEngineFactory)
+#endif

@@ -8,6 +8,7 @@ import Foundation
 struct CandidatePanelSnapshot {
     let preeditConfirmed: String
     let preeditTail: String
+    let preeditCursorUtf8: Int
     let showPreeditBar: Bool
     let candidates: [ComposedCandidate]
     let pageStart: Int
@@ -123,6 +124,7 @@ private final class CandidateContentView: NSView {
     private var snapshot: CandidatePanelSnapshot?
     private var preeditAttr: NSAttributedString?
     private var preeditRect: NSRect = .zero
+    private var preeditCaretX: CGFloat?
     private var pageBadgeText: String = ""
     private var pageBadgeRect: NSRect = .zero
     private var dividerY: CGFloat?
@@ -199,6 +201,7 @@ private final class CandidateContentView: NSView {
         self.items.removeAll(keepingCapacity: true)
         self.preeditAttr = nil
         self.preeditRect = .zero
+        self.preeditCaretX = nil
         self.pageBadgeText = ""
         self.pageBadgeRect = .zero
         self.dividerY = nil
@@ -226,6 +229,20 @@ private final class CandidateContentView: NSView {
                     string: snapshot.preeditTail,
                     attributes: [.font: preeditFont, .foregroundColor: accentColor]
                 ))
+            }
+            if snapshot.preeditCursorUtf8 < snapshot.preeditTail.utf8.count {
+                let confirmedW = snapshot.preeditConfirmed.isEmpty
+                    ? 0
+                    : (snapshot.preeditConfirmed as NSString).size(withAttributes: [.font: preeditFont]).width
+                let utf16Len = OtohaText.utf16LengthForUtf8Prefix(
+                    snapshot.preeditTail,
+                    byteLimit: snapshot.preeditCursorUtf8
+                )
+                let tailPrefix = (snapshot.preeditTail as NSString).substring(to: utf16Len)
+                let prefixW = tailPrefix.isEmpty
+                    ? 0
+                    : (tailPrefix as NSString).size(withAttributes: [.font: preeditFont]).width
+                preeditCaretX = padX + confirmedW + prefixW
             }
             let pSize = fullPreedit.size()
             let badgeSize = pageBadgeText.isEmpty
@@ -374,6 +391,15 @@ private final class CandidateContentView: NSView {
 
         if let p = preeditAttr {
             p.draw(in: preeditRect)
+        }
+        if let caretX = preeditCaretX {
+            accentColor.setFill()
+            NSRect(
+                x: caretX,
+                y: preeditRect.minY + 1,
+                width: 1.5,
+                height: max(12, preeditRect.height - 2)
+            ).fill()
         }
 
         if let divY = dividerY {

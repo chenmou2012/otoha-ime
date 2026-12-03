@@ -22,6 +22,8 @@ final class OtohaSharedEngine {
     var lastConfigPollTime: TimeInterval = 0
     /// 全局共享的中英文模式标志（跨窗口保持一致；macOS 遵循系统输入法习惯，不使用裸 Shift 触发切换）。
     var asciiMode = false
+    /// 全局共享的中/英半角标点标志（Control+. 或菜单栏切换，对齐 Linux/Windows 端）。
+    var asciiPunct = false
     /// 记录最近一次系统级输入法切换时间戳，用于在切入 Otoha 时于光标旁展示「中 / 英」轻提示气泡。
     var pendingInputSourceSwitchTime: TimeInterval = 0
     weak var activeController: OtohaInputController?
@@ -30,6 +32,8 @@ final class OtohaSharedEngine {
     private var nextRequestId: UInt64 = 1
 
     private init() {
+        // 前端加载时异步探测并自动拉起 otoha-runtime（连续失败超过 3 次触发系统通知）。
+        OtohaIPCClient.startRuntimeBootstrapAsync(endpoint: ipc.endpoint)
         let notifName = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
         DistributedNotificationCenter.default().addObserver(
             forName: notifName,
@@ -142,6 +146,7 @@ final class OtohaInputController: IMKInputController {
     private var confirmed: String = ""
     private var confirmedPieces: [ConfirmedPiece] = []
     private var segStart: Int = 0
+    private var cursor: Int = 0
     private var displayPreedit: String = ""
     private var prevSyllableCut: Int?
     private var candidates: [ComposedCandidate] = []
@@ -258,6 +263,12 @@ final class OtohaInputController: IMKInputController {
         let modeItem = NSMenuItem(title: modeTitle, action: #selector(toggleAsciiModeMenu(_:)), keyEquivalent: "")
         menu.addItem(modeItem)
 
+        let punctTitle = shared.asciiPunct
+            ? "切换为中文标点（当前：半角标点）"
+            : "切换为半角标点（当前：中文标点）"
+        let punctItem = NSMenuItem(title: punctTitle, action: #selector(toggleAsciiPunctMenu(_:)), keyEquivalent: "")
+        menu.addItem(punctItem)
+
         menu.addItem(.separator())
 
         let studioItem = NSMenuItem(title: "打开 Otoha 控制面板", action: #selector(openStudioMenu(_:)), keyEquivalent: "")
@@ -281,6 +292,19 @@ final class OtohaInputController: IMKInputController {
         shared.modeToast.show(
             label: shared.asciiMode ? "英" : "中",
             isChinese: !shared.asciiMode,
+            anchorRect: anchor
+        )
+    }
+
+    @objc func toggleAsciiPunctMenu(_ sender: Any?) {
+        let cmdClient = (sender as? [AnyHashable: Any])?[kIMKCommandClientName] as? (any IMKTextInput)
+        let client = cmdClient ?? activeClient ?? self.client()
+        shared.asciiPunct.toggle()
+        lastKeyWasDigit = false
+        let anchor = queryAnchorRect(client: client)
+        shared.modeToast.show(
+            label: shared.asciiPunct ? "." : "。",
+            isChinese: !shared.asciiPunct,
             anchorRect: anchor
         )
     }
@@ -321,6 +345,23 @@ final class OtohaInputController: IMKInputController {
 
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let keyCode = event.keyCode
+        let chars = event.characters ?? ""
+        let charsIgnoring = event.charactersIgnoringModifiers ?? ""
+        let hasShift = mods.contains(.shift)
+
+        // 2.5 Control+. 快速切换中文/半角英文标点（对齐 Linux/Windows 端）
+        if mods == [.control] && (keyCode == 47 || charsIgnoring == ".") {
+            shared.asciiPunct.toggle()
+            lastKeyWasDigit = false
+            let anchor = queryAnchorRect(client: client)
+            shared.modeToast.show(
+                label: shared.asciiPunct ? "." : "。",
+                isChinese: !shared.asciiPunct,
+                anchorRect: anchor
+            )
+            return true
+        }
+
         let isBackspace = (keyCode == 51)
         let isWordBackspace = !raw.isEmpty && isBackspace && (mods == [.control] || mods == [.option])
 
@@ -329,10 +370,6 @@ final class OtohaInputController: IMKInputController {
             lastKeyWasDigit = false
             return false
         }
-
-        let chars = event.characters ?? ""
-        let charsIgnoring = event.charactersIgnoringModifiers ?? ""
-        let hasShift = mods.contains(.shift)
 
         // 3. 空输入态
         if raw.isEmpty {
@@ -348,7 +385,7 @@ final class OtohaInputController: IMKInputController {
                 return false
             }
 
-            if shared.config.smartNumberPunct && lastKeyWasDigit && (chars == "." || chars == ":") {
+            if !shared.asciiPunct && shared.config.smartNumberPunct && lastKeyWasDigit && (chars == "." || chars == ":") {
                 lastKeyWasDigit = false
                 insertCommitted(chars, client: client)
                 return true
@@ -357,18 +394,20 @@ final class OtohaInputController: IMKInputController {
 
             if chars == "=" && !hasShift && shared.config.toolsCalculator {
                 raw.append("=")
+                cursor = raw.utf8.count
                 composeAndRender(client: client, isCycleOrHint: false)
                 return true
             }
 
             if !hasShift, chars.count == 1, let ch = chars.first, ch >= "a", ch <= "z" {
                 raw.append(ch)
+                cursor = raw.utf8.count
                 keystrokes += 1
                 composeAndRender(client: client, isCycleOrHint: false)
                 return true
             }
 
-            if chars.count == 1, let ch = chars.first, ch.isASCII {
+            if !shared.asciiPunct, chars.count == 1, let ch = chars.first, ch.isASCII {
                 if let mapped = OtohaText.mapPunctuation(
                     ch,
                     doubleQuoteOpen: &doubleQuoteOpen,
@@ -381,7 +420,7 @@ final class OtohaInputController: IMKInputController {
             return false
         }
 
-        // 4. 组句中：Esc / Backspace / Return
+        // 4. 组句中：Esc / Backspace / Forward Delete / Return
         if keyCode == 53 { // Escape
             reportAbortTelemetry(appId: appId)
             clearSession(client: client, sendClear: true)
@@ -393,6 +432,11 @@ final class OtohaInputController: IMKInputController {
             return true
         }
 
+        if keyCode == 117 { // Forward Delete
+            handleForwardDelete(client: client)
+            return true
+        }
+
         if keyCode == 36 || keyCode == 76 { // Return / Numpad Enter
             let tail = rawSuffix(from: segStart)
             let commitText = confirmed.isEmpty ? raw : (confirmed + tail)
@@ -401,38 +445,75 @@ final class OtohaInputController: IMKInputController {
             return true
         }
 
-        // 5. 计算器与 Unicode `u+` 编码续写
+        // 4.5 竖排候选模式下，Left/Right/Home/End 直接移动预编辑光标以便修改中间拼写
+        let horiz = shared.config.candidateNavMode != "vertical"
+        if !horiz {
+            let clampedSegStart = min(segStart, raw.utf8.count)
+            let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+            if keyCode == 123 { // Left
+                if cur > clampedSegStart {
+                    cursor = cur - 1
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 124 { // Right
+                if cur < raw.utf8.count {
+                    cursor = cur + 1
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 115 { // Home
+                if cur != clampedSegStart {
+                    cursor = clampedSegStart
+                    renderPanel(client: client)
+                }
+                return true
+            }
+            if keyCode == 119 { // End
+                if cur != raw.utf8.count {
+                    cursor = raw.utf8.count
+                    renderPanel(client: client)
+                }
+                return true
+            }
+        }
+
+        // 5. 计算器与 Unicode `u+` 编码续写（按当前光标位置插入）
         if raw.first == "=", shared.config.toolsCalculator, chars.count == 1, let ch = chars.first,
            OtohaText.isCalcChar(ch)
         {
-            raw.append(ch)
+            insertAsciiAtCursor(ch)
             composeAndRender(client: client, isCycleOrHint: false)
             return true
         }
         if shared.config.toolsUnicode {
             if (raw == "u" || raw == "U") && chars == "+" {
-                raw.append("+")
+                insertAsciiAtCursor("+")
                 composeAndRender(client: client, isCycleOrHint: false)
                 return true
             }
             if raw.count >= 2 && (raw.hasPrefix("u+") || raw.hasPrefix("U+")),
                chars.count == 1, let ch = chars.first, OtohaText.isHexChar(ch)
             {
-                raw.append(contentsOf: String(ch).lowercased())
+                if let lower = String(ch).lowercased().first {
+                    insertAsciiAtCursor(lower)
+                }
                 composeAndRender(client: client, isCycleOrHint: false)
                 return true
             }
         }
 
-        // 6. 双拼分号键与常规编码字母
+        // 6. 双拼分号键与常规编码字母（按当前光标位置插入）
         if chars == ";" && !hasShift && shared.config.schemeUsesSemicolon {
-            raw.append(";")
+            insertAsciiAtCursor(";")
             keystrokes += 1
             composeAndRender(client: client, isCycleOrHint: false)
             return true
         }
         if !hasShift, chars.count == 1, let ch = chars.first, (ch >= "a" && ch <= "z") || ch == "'" {
-            raw.append(ch)
+            insertAsciiAtCursor(ch)
             keystrokes += 1
             composeAndRender(client: client, isCycleOrHint: false)
             return true
@@ -456,7 +537,7 @@ final class OtohaInputController: IMKInputController {
                 return true
             }
 
-            // 数字键 1..=9 选当前页候选
+            // 数字键 1..=9（含小键盘）选当前页候选
             if !hasShift, charsIgnoring.count == 1, let ch = charsIgnoring.first, ch >= "1", ch <= "9" {
                 let idxInPage = Int(ch.asciiValue! - Character("1").asciiValue!)
                 if idxInPage < pageSize {
@@ -491,7 +572,6 @@ final class OtohaInputController: IMKInputController {
             }
 
             // 方向键导航（Left=123, Right=124, Down=125, Up=126）
-            let horiz = shared.config.candidateNavMode != "vertical"
             let movePrev = (horiz && (keyCode == 123 || keyCode == 126)) || (!horiz && keyCode == 126)
             let moveNext = (horiz && (keyCode == 124 || keyCode == 125)) || (!horiz && keyCode == 125)
             if movePrev {
@@ -538,9 +618,9 @@ final class OtohaInputController: IMKInputController {
                 return true
             }
 
-            // 标点一键顶屏与半角符号/大写字母自动顶屏
+            // 标点一键顶屏与半角符号/大写字母自动顶屏（半角标点态下直接原样输出 ASCII 标点）
             if chars.count == 1, let ch = chars.first, ch.isASCII, let ascii = ch.asciiValue, ascii >= 0x20 && ascii < 0x7F {
-                if let punct = OtohaText.mapPunctuation(
+                if !shared.asciiPunct, let punct = OtohaText.mapPunctuation(
                     ch,
                     doubleQuoteOpen: &doubleQuoteOpen,
                     singleQuoteOpen: &singleQuoteOpen
@@ -586,26 +666,63 @@ final class OtohaInputController: IMKInputController {
         }
     }
 
+    private func insertAsciiAtCursor(_ ch: Character) {
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        let utf8 = raw.utf8
+        let idx = utf8.index(utf8.startIndex, offsetBy: cur)
+        raw.insert(ch, at: idx)
+        cursor = cur + String(ch).utf8.count
+    }
+
     private func handleBackspace(wordDelete: Bool, client: (any IMKTextInput)?) {
         backspaces += 1
         let clampedSegStart = min(segStart, raw.utf8.count)
-        if clampedSegStart < raw.utf8.count {
-            if wordDelete, let cut = prevSyllableCut {
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        if cur > clampedSegStart {
+            if wordDelete && cur == raw.utf8.count, let cut = prevSyllableCut {
                 let tailLen = raw.utf8.count - clampedSegStart
                 let nextTail = (cut < tailLen) ? cut : max(0, tailLen - 1)
                 raw = truncateUtf8(raw, toByteCount: clampedSegStart + nextTail)
+                cursor = raw.utf8.count
             } else {
-                raw.removeLast()
+                let utf8 = raw.utf8
+                let removeIdx = utf8.index(utf8.startIndex, offsetBy: cur - 1)
+                raw.remove(at: removeIdx)
+                cursor = cur - 1
             }
             if segStart == raw.utf8.count, let last = confirmedPieces.popLast() {
                 dropConfirmedSuffix(last.text)
                 segStart = last.codeStart
+                cursor = raw.utf8.count
             }
         } else if let last = confirmedPieces.popLast() {
             dropConfirmedSuffix(last.text)
             segStart = last.codeStart
+            cursor = min(last.codeEnd, raw.utf8.count)
         }
 
+        if raw.isEmpty {
+            clearSession(client: client, sendClear: true)
+        } else {
+            composeAndRender(client: client, isCycleOrHint: false)
+        }
+    }
+
+    private func handleForwardDelete(client: (any IMKTextInput)?) {
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+        guard cur < raw.utf8.count else { return }
+        backspaces += 1
+        let utf8 = raw.utf8
+        let removeIdx = utf8.index(utf8.startIndex, offsetBy: cur)
+        raw.remove(at: removeIdx)
+        cursor = min(cur, raw.utf8.count)
+        if segStart == raw.utf8.count, let last = confirmedPieces.popLast() {
+            dropConfirmedSuffix(last.text)
+            segStart = last.codeStart
+            cursor = raw.utf8.count
+        }
         if raw.isEmpty {
             clearSession(client: client, sendClear: true)
         } else {
@@ -762,6 +879,7 @@ final class OtohaInputController: IMKInputController {
             ))
             confirmed += picked.text
             segStart = picked.end
+            cursor = raw.utf8.count
             cycleIndex = 0
             sentenceCount = 0
             composeAndRender(client: client, isCycleOrHint: false)
@@ -816,7 +934,7 @@ final class OtohaInputController: IMKInputController {
     ) {
         let finalCommit = text + trailingPunct
         let appId = clientBundleId(client)
-        let blocked = isSensitiveInput() || isExcludedApp(appId)
+        let blocked = isSensitiveInput() || isExcludedApp(appId) || isStatsExcludedApp(appId)
         let charsCount = text.count
         let shouldRecord = !text.isEmpty
             && (OtohaText.hasAnyHanzi(text) || primarySource == "otoha_user" || primarySource == "otoha_tool")
@@ -852,7 +970,7 @@ final class OtohaInputController: IMKInputController {
     }
 
     private func reportAbortTelemetry(appId: String) {
-        let blocked = isSensitiveInput() || isExcludedApp(appId)
+        let blocked = isSensitiveInput() || isExcludedApp(appId) || isStatsExcludedApp(appId)
         guard !blocked && shared.config.statsEnabled && shared.ipc.isConnected else { return }
         var ev: [String: Any] = [
             "session": wireId,
@@ -902,17 +1020,29 @@ final class OtohaInputController: IMKInputController {
             return
         }
 
-        let tail = displayPreedit.isEmpty ? rawSuffix(from: segStart) : displayPreedit
+        let clampedSegStart = min(segStart, raw.utf8.count)
+        let rawTail = rawSuffix(from: clampedSegStart)
+        let clampedCursor = min(max(cursor, clampedSegStart), raw.utf8.count)
+        let preeditMapped = OtohaText.computePreeditDisplayAndCursor(
+            tail: rawTail,
+            displayTail: displayPreedit,
+            relCursorUtf8: clampedCursor - clampedSegStart
+        )
+        let tail = preeditMapped.text
         let inline = shared.config.inlinePreedit
 
         // 行内预编辑模式在宿主内展示带下划线的编码；非行内模式仅保留零宽占位或已确认前缀以固定候选窗位置
         if let client = client {
             let markedStr: String
+            let caretLoc: Int
             if inline {
                 markedStr = confirmed + tail
+                caretLoc = (confirmed as NSString).length
+                    + OtohaText.utf16LengthForUtf8Prefix(tail, byteLimit: preeditMapped.cursorUtf8)
             } else {
                 // 在非行内模式下向宿主同步最小标记文本以保持 IMKit 活跃组合态，完整音节切分在悬浮窗顶栏固定展示。
                 markedStr = confirmed.isEmpty ? " " : confirmed
+                caretLoc = (markedStr as NSString).length
             }
             let attr = NSAttributedString(
                 string: markedStr,
@@ -921,10 +1051,9 @@ final class OtohaInputController: IMKInputController {
                     .markedClauseSegment: 0,
                 ]
             )
-            let nsLen = (markedStr as NSString).length
             client.setMarkedText(
                 attr,
-                selectionRange: NSRange(location: nsLen, length: 0),
+                selectionRange: NSRange(location: caretLoc, length: 0),
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
         }
@@ -932,6 +1061,7 @@ final class OtohaInputController: IMKInputController {
         let snapshot = CandidatePanelSnapshot(
             preeditConfirmed: confirmed,
             preeditTail: tail,
+            preeditCursorUtf8: preeditMapped.cursorUtf8,
             showPreeditBar: !inline,
             candidates: candidates,
             pageStart: pageStart,
@@ -992,6 +1122,7 @@ final class OtohaInputController: IMKInputController {
         displayPreedit.removeAll(keepingCapacity: false)
         candidates.removeAll(keepingCapacity: false)
         segStart = 0
+        cursor = 0
         prevSyllableCut = nil
         readonlyNotice = false
         sentenceCount = 0
@@ -1072,6 +1203,17 @@ final class OtohaInputController: IMKInputController {
         // 同时支持用户在排除列表填写末尾应用名片段（例如 keepassxc）
         if let tail = bundleId.split(separator: ".").last {
             return shared.config.excludedApps.contains(String(tail).lowercased())
+        }
+        return false
+    }
+
+    private func isStatsExcludedApp(_ bundleId: String) -> Bool {
+        guard !bundleId.isEmpty else { return false }
+        if shared.config.statsExcludedApps.contains(bundleId) {
+            return true
+        }
+        if let tail = bundleId.split(separator: ".").last {
+            return shared.config.statsExcludedApps.contains(String(tail).lowercased())
         }
         return false
     }

@@ -1,0 +1,146 @@
+diff --git a/fcitx5/otoha_engine.cpp b/fcitx5/otoha_engine.cpp
+index cbeae5e..e3629cf 100644
+--- a/fcitx5/otoha_engine.cpp
++++ b/fcitx5/otoha_engine.cpp
+@@ -12,7 +12,11 @@
+ #endif
+ 
+ #include <fcitx-utils/capabilityflags.h>
++#if __has_include(<fcitx-utils/eventloopinterface.h>)
+ #include <fcitx-utils/eventloopinterface.h>
++#else
++#include <fcitx-utils/event.h>
++#endif
+ #include <fcitx-utils/key.h>
+ #include <fcitx-utils/keysym.h>
+ #include <fcitx-utils/textformatflags.h>
+@@ -30,6 +34,7 @@
+ #include <cstdlib>
+ #include <ctime>
+ #include <filesystem>
++#include <type_traits>
+ #include <unordered_set>
+ 
+ namespace otoha::fcitx5_addon {
+@@ -81,9 +86,7 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
+       : fcitx::CandidateWord(buildCandidateText(item.text, show_underline ? item.underline_bytes : 0)),
+         engine_(engine),
+         index_(index) {
+-    if (!item.comment.empty()) {
+-      setComment(fcitx::Text(item.comment));
+-    }
++    attachComment(item.comment);
+   }
+ 
+   void select(fcitx::InputContext* ic) const override {
+@@ -93,6 +96,20 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
+   }
+ 
+  private:
++  template <typename Base = fcitx::CandidateWord>
++  void attachComment(const std::string& comment) {
++    if (comment.empty()) return;
++    // Fcitx5 5.1.8+ 提供独立 comment 字段；5.1.7 回退拼接到候选尾部显示
++    if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
++                                          fcitx::Text>) {
++      this->Base::setComment(fcitx::Text(comment));
++    } else {
++      fcitx::Text merged = this->text();
++      merged.append(" " + comment, fcitx::TextFormatFlag::NoFlag);
++      this->setText(std::move(merged));
++    }
++  }
++
+   OtohaEngine* engine_;
+   size_t index_;
+ };
+@@ -470,8 +487,17 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
+ 
+   for (size_t i = 0; i < st->candidates_.size(); ++i) {
+     if (st->readonly_notice_) {
+-      clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
+-                                                     fcitx::Text(st->candidates_[i].comment));
++      if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
++                                            fcitx::Text>) {
++        clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
++                                                       fcitx::Text(st->candidates_[i].comment));
++      } else {
++        fcitx::Text merged(st->candidates_[i].text);
++        if (!st->candidates_[i].comment.empty()) {
++          merged.append(" " + st->candidates_[i].comment, fcitx::TextFormatFlag::NoFlag);
++        }
++        clist->append<fcitx::DisplayOnlyCandidateWord>(std::move(merged));
++      }
+     } else {
+       clist->append<OtohaCandidateWord>(this, i, st->candidates_[i], cfg_.candidate_underline);
+     }
+@@ -1078,4 +1104,8 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
+ 
+ }  // namespace otoha::fcitx5_addon
+ 
++#ifdef FCITX_ADDON_FACTORY_V2_BACKWARDS
+ FCITX_ADDON_FACTORY_V2_BACKWARDS(otoha, otoha::fcitx5_addon::OtohaEngineFactory)
++#else
++FCITX_ADDON_FACTORY(otoha::fcitx5_addon::OtohaEngineFactory)
++#endif
+diff --git a/fcitx5/test_fcitx5_otoha.cpp b/fcitx5/test_fcitx5_otoha.cpp
+index 955a0d7..477289a 100644
+--- a/fcitx5/test_fcitx5_otoha.cpp
++++ b/fcitx5/test_fcitx5_otoha.cpp
+@@ -38,6 +38,7 @@
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <type_traits>
+ #include <vector>
+ 
+ using J = nlohmann::json;
+@@ -281,8 +282,11 @@ int main() {
+             "[Groups/0/Items/0]\nName=otoha\nLayout=\n\n"
+             "[GroupOrder]\n0=Default\n");
+ 
+-  // 合并系统自带 testfrontend / testui 所在目录与本次编译目录
+-  const std::string addon_dirs = addon_dir.string() + ":/usr/lib/fcitx5";
++  // 合并系统自带 testfrontend / testui 所在目录（兼容 Arch / Fedora / Debian 多架构路径）与本次编译目录
++  const std::string addon_dirs = addon_dir.string() +
++                                 ":/usr/lib/fcitx5:/usr/lib64/fcitx5"
++                                 ":/usr/lib/x86_64-linux-gnu/fcitx5"
++                                 ":/usr/lib/aarch64-linux-gnu/fcitx5";
+   const std::string data_dirs = data_dir.string() + ":/usr/share";
+   ::setenv("FCITX_ADDON_DIRS", addon_dirs.c_str(), 1);
+   ::setenv("XDG_DATA_DIRS", data_dirs.c_str(), 1);
+@@ -329,10 +333,14 @@ int main() {
+     OTOHA_CHECK(clist->candidate(0).text().toString() == "我是中国人");
+     OTOHA_CHECK(clist->candidate(0).text().formatAt(0).test(fcitx::TextFormatFlag::Underline));
+ 
+-    // Tab 轮换至第二整句「我市中规人」
++    // Tab 轮换至第二整句「我市中规人」（Fcitx5 5.1.7 无独立 comment 字段，注释回退拼接至候选文本尾部）
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Tab), false);
+     clist = ic->inputPanel().candidateList();
+-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我市中规人");
++    const std::string expected_cycled =
++        std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text, fcitx::Text>
++            ? "我市中规人"
++            : "我市中规人 2/2";
++    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == expected_cycled);
+ 
+     // 空格上屏
+     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我市中规人");
+@@ -426,7 +434,7 @@ int main() {
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_n), false);
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_i), false);
+     clist = ic->inputPanel().candidateList();
+-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "Otoha 未安装模型包");
++    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("Otoha 未安装模型包"));
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+     OTOHA_CHECK(!ic->inputPanel().empty());
+     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("ni");
+@@ -436,7 +444,7 @@ int main() {
+     server.stop();
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_h), false);
+     clist = ic->inputPanel().candidateList();
+-    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "OtohaRuntime 离线");
++    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("OtohaRuntime 离线"));
+     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+     OTOHA_CHECK(ic->inputPanel().empty());
+ 

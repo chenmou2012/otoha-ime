@@ -74,6 +74,15 @@ export interface AnnouncementEntry {
   dismissible: boolean;
 }
 
+export interface ShortLexiconOnlyFlag {
+  enabled: boolean;
+  max_chars?: number;
+}
+
+export interface CatalogFeatureFlags {
+  short_lexicon_only?: ShortLexiconOnlyFlag | null;
+}
+
 export interface CatalogPayload {
   schema_version: number;
   catalog_seq: number;
@@ -89,6 +98,7 @@ export interface CatalogPayload {
     releases: ModelReleaseEntry[];
   };
   announcements: AnnouncementEntry[];
+  feature_flags?: CatalogFeatureFlags;
 }
 
 export interface HeartbeatPayload {

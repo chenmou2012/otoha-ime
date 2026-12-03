@@ -199,7 +199,7 @@
         },
         "target_os": {
           "type": ["array", "null"],
-          "items": { "type": "string", "enum": ["windows", "linux"] }
+          "items": { "type": "string", "enum": ["windows", "linux", "macos"] }
         },
         "min_app_version": {
           "type": ["string", "null"],
@@ -212,6 +212,31 @@
         "starts_at": { "type": "string", "format": "date-time" },
         "expires_at": { "type": ["string", "null"], "format": "date-time" },
         "dismissible": { "type": "boolean" }
+      }
+    },
+    "shortLexiconOnlyFlag": {
+      "type": "object",
+      "required": ["enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "临时开关：开启后对不超过 max_chars 字的短输入跳过神经推理，直接使用传统词库。"
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 2,
+          "description": "短词直出传统词库的默认最大字数上限（1~4 字，默认 2 字）。"
+        }
+      }
+    },
+    "featureFlags": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "short_lexicon_only": { "$ref": "#/$defs/shortLexiconOnlyFlag" }
       }
     },
     "catalogPayload": {
@@ -271,6 +296,10 @@
         "announcements": {
           "type": "array",
           "items": { "$ref": "#/$defs/announcement" }
+        },
+        "feature_flags": {
+          "$ref": "#/$defs/featureFlags",
+          "description": "可选远程特性开关（缺省时全部临时开关关闭）。"
         }
       }
     }

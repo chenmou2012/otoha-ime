@@ -363,6 +363,41 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     }
   }
 
+  // 4. 校验可选远程特性开关（feature_flags）
+  if (raw.feature_flags !== undefined) {
+    if (!isRecord(raw.feature_flags)) {
+      return { ok: false, error: "feature_flags 必须为对象" };
+    }
+    const allowedFlags = new Set(["short_lexicon_only"]);
+    for (const fk of Object.keys(raw.feature_flags)) {
+      if (!allowedFlags.has(fk)) {
+        return { ok: false, error: `feature_flags 包含未知开关：${fk}` };
+      }
+    }
+    const slo = raw.feature_flags.short_lexicon_only;
+    if (slo !== undefined && slo !== null) {
+      if (!isRecord(slo)) {
+        return { ok: false, error: "feature_flags.short_lexicon_only 必须为对象" };
+      }
+      if (typeof slo.enabled !== "boolean") {
+        return { ok: false, error: "feature_flags.short_lexicon_only.enabled 必须为布尔值" };
+      }
+      if (slo.max_chars !== undefined) {
+        if (
+          typeof slo.max_chars !== "number" ||
+          !Number.isInteger(slo.max_chars) ||
+          slo.max_chars < 1 ||
+          slo.max_chars > 4
+        ) {
+          return {
+            ok: false,
+            error: "feature_flags.short_lexicon_only.max_chars 必须为 1 到 4 之间的整数",
+          };
+        }
+      }
+    }
+  }
+
   return { ok: true, catalog: raw as unknown as CatalogPayload };
 }
 
@@ -390,7 +425,7 @@ export function validateHeartbeatPayload(raw: unknown): { ok: true; data: Heartb
     return { ok: false, error: "client_id 必须为标准 UUIDv4" };
   }
   if (os !== "windows" && os !== "linux" && os !== "macos") {
-    return { ok: false, error: "os 仅支持 windows 或 linux" };
+    return { ok: false, error: "os 仅支持 windows、linux 或 macos" };
   }
   if (arch !== "x86_64" && arch !== "aarch64") {
     return { ok: false, error: "arch 仅支持 x86_64 或 aarch64" };

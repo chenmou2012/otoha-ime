@@ -1,7 +1,8 @@
 <script setup lang="ts">
-/** 系统诊断与健康检查页：展示运行时探针结果与后台服务重启控制。 */
+/** 系统诊断页：正常时仅展示简洁健康总览并折叠全部通过项，出现异常或提醒时直接置顶显示排查建议。 */
 import { computed, ref } from "vue";
-import { Check, Copy, RefreshCw, RotateCw } from "lucide-vue-next";
+import { AlertTriangle, Check, CheckCircle2, Copy, RefreshCw, RotateCw, XCircle } from "lucide-vue-next";
+import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import type { DiagnosticsReport } from "../types/runtime";
 
 const props = defineProps<{
@@ -19,6 +20,14 @@ const emit = defineEmits<{
 
 const copiedId = ref<string | null>(null);
 
+const issueChecks = computed(() =>
+  (props.report?.checks ?? []).filter((c) => c.status !== "ok"),
+);
+
+const okChecks = computed(() =>
+  (props.report?.checks ?? []).filter((c) => c.status === "ok"),
+);
+
 const summary = computed(() => {
   const checks = props.report?.checks ?? [];
   const ok = checks.filter((c) => c.status === "ok").length;
@@ -31,7 +40,7 @@ async function copyHint(id: string, text: string) {
   try {
     await navigator.clipboard.writeText(text);
     copiedId.value = id;
-    emit("notify", "已复制命令");
+    emit("notify", "已复制排查命令");
     setTimeout(() => {
       if (copiedId.value === id) copiedId.value = null;
     }, 1600);
@@ -39,82 +48,79 @@ async function copyHint(id: string, text: string) {
     emit("notify", "剪贴板写入失败");
   }
 }
-
-function glyphOf(status: "ok" | "warn" | "error"): string {
-  if (status === "ok") return "✓";
-  if (status === "warn") return "!";
-  return "✗";
-}
 </script>
 
 <template>
-  <div class="space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-      <div class="flex items-baseline gap-2.5">
-        <h1 class="text-[17px] font-bold text-text">系统诊断</h1>
-        <span class="hidden text-xs text-text-muted sm:inline">
-          // otoha-runtime 本地推理与前端状态探针
-        </span>
+  <div class="space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div>
+        <h1 class="text-[18px] font-bold tracking-tight text-text">系统诊断</h1>
+        <p class="mt-0.5 text-xs text-text-muted">
+          检查本地推理服务、模型加载与输入法前端连接状态
+        </p>
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-2">
         <button
           type="button"
           :disabled="loading"
-          class="inline-flex items-center gap-1.5 rounded-[3px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
+          class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
           @click="emit('refresh')"
         >
-          <RefreshCw class="h-3 w-3" :class="loading ? 'animate-spin' : ''" />
+          <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
           重新检测
         </button>
         <button
           type="button"
           :disabled="restarting"
-          class="inline-flex items-center gap-1.5 rounded-[3px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
           @click="emit('restart-worker')"
         >
-          <RotateCw class="h-3 w-3" :class="restarting ? 'animate-spin' : ''" />
-          {{ restarting ? "重启中..." : "重启服务" }}
+          <RotateCw class="h-3.5 w-3.5" :class="restarting ? 'animate-spin' : ''" />
+          {{ restarting ? "重启中…" : "重启本地服务" }}
         </button>
       </div>
     </div>
 
-    <!-- 单行汇总状态条 -->
-    <div class="panel-surface flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-      <div class="flex items-center gap-2">
-        <span
-          class="font-bold"
-          :class="
-            !online || summary.err > 0
-              ? 'text-error'
-              : summary.warn > 0
-                ? 'text-warning'
-                : 'text-signal'
-          "
-        >
-          {{ !online ? "[✗ OFFLINE]" : summary.err > 0 ? "[✗ FAIL]" : summary.warn > 0 ? "[! WARN]" : "[✓ PASS]" }}
-        </span>
-        <span class="text-text">
-          {{
-            !online
-              ? "OtohaRuntime 后台离线（输入法处于只读离线保护态）"
-              : summary.err > 0
-                ? `检测到 ${summary.err} 项异常`
-                : summary.warn > 0
-                  ? `运行正常，含 ${summary.warn} 项提醒`
-                  : "全部核心组件运行健康"
-          }}
-        </span>
+    <!-- 健康总览卡片 -->
+    <div class="panel-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+      <div class="flex items-center gap-3">
+        <XCircle
+          v-if="!online || summary.err > 0"
+          class="h-5 w-5 shrink-0 text-error"
+        />
+        <AlertTriangle
+          v-else-if="summary.warn > 0"
+          class="h-5 w-5 shrink-0 text-warning"
+        />
+        <CheckCircle2 v-else class="h-5 w-5 shrink-0 text-signal" />
+        <div>
+          <div class="text-sm font-semibold text-text">
+            {{
+              !online
+                ? "本地推理服务未运行"
+                : summary.err > 0
+                  ? `检测到 ${summary.err} 项需要修复的问题`
+                  : summary.warn > 0
+                    ? `运行正常，有 ${summary.warn} 项提醒`
+                    : "全部核心组件运行健康"
+            }}
+          </div>
+          <div class="mt-0.5 text-xs text-text-muted">
+            {{
+              !online
+                ? "点击右上角「重启本地服务」尝试恢复，或按下方命令排查"
+                : `共检测 ${summary.total} 项，正常 ${summary.ok} 项`
+            }}
+          </div>
+        </div>
       </div>
-      <span class="text-[11px] text-text-muted">
-        ok={{ summary.ok }} warn={{ summary.warn }} err={{ summary.err }}
-      </span>
     </div>
 
     <!-- 离线排查提示 -->
-    <div v-if="!online" class="panel-surface space-y-2 p-3 text-xs text-text-secondary">
-      <div>后台离线期间打字仅显示「OtohaRuntime 离线」。可点击右上角「重启服务」，或在终端执行诊断命令核查：</div>
-      <div class="flex items-center justify-between gap-2 rounded-[3px] border border-border bg-bg-sunken px-2.5 py-2 text-primary">
-        <span class="break-all">$ otoha-runtime diagnostics</span>
+    <div v-if="!online" class="panel-surface space-y-2.5 p-4 text-xs text-text-secondary">
+      <div>可以在终端运行以下命令查看详细启动日志：</div>
+      <div class="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-2 font-mono text-primary">
+        <span class="break-all">otoha-runtime diagnostics</span>
         <button
           type="button"
           class="shrink-0 text-text-muted hover:text-primary"
@@ -126,57 +132,60 @@ function glyphOf(status: "ok" | "warn" | "error"): string {
       </div>
     </div>
 
-    <!-- 8 项实时探针表 -->
-    <section v-else-if="report" class="panel-surface overflow-hidden">
-      <div class="overflow-x-auto">
-        <table class="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr class="border-b border-border bg-bg-sunken/70 text-[11px] text-text-muted">
-              <th class="w-20 whitespace-nowrap px-3 py-2 font-medium">STATE</th>
-              <th class="w-60 whitespace-nowrap px-2.5 py-2 font-medium">PROBE</th>
-              <th class="px-3 py-2 font-medium">DETAIL</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border-subtle">
-            <tr v-for="chk in report.checks" :key="chk.id" class="align-top hover:bg-bg-sunken/40">
-              <td class="px-3 py-2 font-bold">
-                <span
-                  :class="
-                    chk.status === 'ok'
-                      ? 'text-signal'
-                      : chk.status === 'warn'
-                        ? 'text-warning'
-                        : 'text-error'
-                  "
-                >
-                  {{ glyphOf(chk.status) }} {{ chk.status.toUpperCase() }}
-                </span>
-              </td>
-              <td class="px-2.5 py-2">
-                <div class="font-semibold text-text">{{ chk.title }}</div>
-                <div class="text-[10px] text-text-muted">{{ chk.id }}</div>
-              </td>
-              <td class="px-3 py-2 text-text-secondary">
-                <div class="break-all">{{ chk.detail }}</div>
-                <div
-                  v-if="chk.hint"
-                  class="mt-1.5 flex items-center justify-between gap-2 rounded-[2px] border border-border bg-bg-sunken px-2 py-1 text-[11px] text-primary"
-                >
-                  <span class="break-all">{{ chk.hint }}</span>
-                  <button
-                    type="button"
-                    class="shrink-0 text-text-muted hover:text-primary"
-                    @click="copyHint(chk.id, chk.hint)"
-                  >
-                    <Check v-if="copiedId === chk.id" class="h-3 w-3 text-signal" />
-                    <Copy v-else class="h-3 w-3" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+    <!-- 异常与提醒项（出现时直接置顶高亮展示） -->
+    <section v-if="online && issueChecks.length > 0" class="panel-surface overflow-hidden">
+      <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
+        <h2 class="text-[13px] font-semibold text-text">需要注意的项目（{{ issueChecks.length }}）</h2>
+      </header>
+      <div class="divide-y divide-border-subtle">
+        <div v-for="chk in issueChecks" :key="chk.id" class="space-y-1.5 px-4 py-3 text-xs">
+          <div class="flex items-center gap-2">
+            <span
+              class="rounded-[4px] px-1.5 py-0.5 text-[11px] font-semibold"
+              :class="chk.status === 'error' ? 'bg-error-bg text-error' : 'bg-warning-bg text-warning'"
+            >
+              {{ chk.status === "error" ? "异常" : "提醒" }}
+            </span>
+            <span class="font-semibold text-text">{{ chk.title }}</span>
+          </div>
+          <div class="break-all text-text-secondary">{{ chk.detail }}</div>
+          <div
+            v-if="chk.hint"
+            class="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-1.5 font-mono text-[11px] text-primary"
+          >
+            <span class="break-all">{{ chk.hint }}</span>
+            <button
+              type="button"
+              class="shrink-0 text-text-muted hover:text-primary"
+              @click="copyHint(chk.id, chk.hint)"
+            >
+              <Check v-if="copiedId === chk.id" class="h-3.5 w-3.5 text-signal" />
+              <Copy v-else class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
     </section>
+
+    <!-- 通过项默认折叠，保持页面清爽 -->
+    <DisclosureSection
+      v-if="online && okChecks.length > 0"
+      title="查看全部健康检查明细"
+      :summary="`${okChecks.length} 项全部正常`"
+    >
+      <div class="divide-y divide-border-subtle">
+        <div
+          v-for="chk in okChecks"
+          :key="chk.id"
+          class="flex flex-wrap items-start justify-between gap-2 px-4 py-2.5 text-xs"
+        >
+          <div class="flex items-center gap-2 font-medium text-text">
+            <span class="h-1.5 w-1.5 rounded-full bg-signal" />
+            <span>{{ chk.title }}</span>
+          </div>
+          <div class="max-w-xl break-all text-right text-text-muted">{{ chk.detail }}</div>
+        </div>
+      </div>
+    </DisclosureSection>
   </div>
 </template>

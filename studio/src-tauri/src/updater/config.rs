@@ -88,6 +88,12 @@ pub struct UpdaterPersistedConfig {
     /// Windows 已下载并校验完成的安装包信息。
     #[serde(default)]
     pub staged_app_update: Option<StagedAppUpdate>,
+    /// 最近一次已同步到 otoha-runtime 的远程短词直出开关状态（用于避免 10 分钟轮询覆盖用户本地 1~4 字微调）。
+    #[serde(default)]
+    pub last_synced_short_lexicon_enabled: Option<bool>,
+    /// 最近一次已同步到 otoha-runtime 的远程短词直出默认字数上限。
+    #[serde(default)]
+    pub last_synced_short_lexicon_max_chars: Option<u8>,
 }
 
 impl Default for UpdaterPersistedConfig {
@@ -114,6 +120,8 @@ impl Default for UpdaterPersistedConfig {
             custom_endpoint: None,
             cached_envelope: None,
             staged_app_update: None,
+            last_synced_short_lexicon_enabled: None,
+            last_synced_short_lexicon_max_chars: None,
         }
     }
 }

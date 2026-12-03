@@ -64,7 +64,13 @@ export interface RuntimeConfig {
   tools_enabled: ToolsConfig;
   stats_enabled: boolean;
   excluded_apps: string[];
+  /** 仅排除本地打字统计的应用列表（照常使用中文输入）。 */
+  stats_excluded_apps: string[];
   scheme_uses_semicolon: boolean;
+  /** 临时特性开关（由更新服务签名目录控制）：开启后 <= x 字输入直出传统词库。 */
+  classic_short_lexicon_enabled: boolean;
+  /** 短词直出传统词库的最大字数阈值（1–4 字，默认 2 字）。 */
+  classic_short_lexicon_max_chars: number;
 }
 
 export interface StatusPayload {

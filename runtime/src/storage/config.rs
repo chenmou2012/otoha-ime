@@ -147,6 +147,15 @@ impl ConfigStore {
         if let Some(v) = patch.excluded_apps {
             next.excluded_apps = v;
         }
+        if let Some(v) = patch.stats_excluded_apps {
+            next.stats_excluded_apps = v;
+        }
+        if let Some(v) = patch.classic_short_lexicon_enabled {
+            next.classic_short_lexicon_enabled = v;
+        }
+        if let Some(v) = patch.classic_short_lexicon_max_chars {
+            next.classic_short_lexicon_max_chars = v;
+        }
         next.sanitize();
         crate::storage::write_atomic_json_private(&self.path, &next)?;
         g.config = next.clone();
@@ -198,10 +207,12 @@ mod tests {
                 traditional_chinese: Some(true),
                 sentence_cycle_key: Some(" GRAVE ".into()),
                 sentence_cycle_hint_delay_ms: Some(5000),
+                stats_excluded_apps: Some(vec![" wechat ".into(), "wechat".into()]),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(v2, 2);
+        assert_eq!(c2.stats_excluded_apps, vec!["wechat"]);
         assert_eq!(c2.input_scheme, "flypy");
         assert_eq!(c2.beam_width, 16);
         assert!((c2.beam_prune_gap - 6.0).abs() < 1e-6);

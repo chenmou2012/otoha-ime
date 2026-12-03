@@ -181,8 +181,12 @@ pub fn run_compose(
     let session = sessions.entry(req.session).or_default();
     let target_end = req.seg_start + req.raw.len();
 
-    // 4. 单音节完整输入：按模型策略默认走常驻词库单字表 + 提权规则 + 短语/工具，不触发神经解码
-    if !parsed.partial && parsed.paths[0].len() < 2 && policy.single_syllable_classic_first {
+    // 4. 单音节完整输入：按模型策略或短词传统词库直出开关走常驻词库单字表 + 提权规则 + 短语/工具，不触发神经解码
+    if !parsed.partial
+        && parsed.paths[0].len() < 2
+        && (policy.single_syllable_classic_first
+            || cfg.should_use_classic_short_lexicon(parsed.paths[0].len()))
+    {
         let (dp, prev_cut) = format_preedit_display(
             &req.raw,
             req.seg_start,
@@ -273,10 +277,11 @@ pub fn run_compose(
     }
     let fuzzy_mask = fuzzy_config_mask(cfg);
     let max_model_len = model.manifest.config.max_length;
+    let bypass_neural_for_short = cfg.should_use_classic_short_lexicon(active_paths[0].len());
 
-    // 仅在启用神经引擎且非隐私上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新），避免关闭引擎后仍吐出旧缓存。
+    // 仅在启用神经引擎、未命中短词直出开关且非隐私上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新），避免残留旧神经结果。
     let cached_exact_hyps: Option<Vec<Hypothesis>> =
-        if !private && cfg.enabled && (req.cycle_index > 0 || req.allow_hint) {
+        if !private && cfg.enabled && !bypass_neural_for_short && (req.cycle_index > 0 || req.allow_hint) {
             session
                 .find_complete_exact(req.seg_start, &req.raw, &active_scheme)
                 .map(|e| e.hypotheses.clone())
@@ -333,8 +338,8 @@ pub fn run_compose(
 
     if let Some(hit) = cached_exact_hyps {
         apply_hyps = hit;
-    } else if !cfg.enabled || private {
-        // 神经暂停或隐私态：跳过神经推理，仅保留词库候选
+    } else if !cfg.enabled || private || bypass_neural_for_short {
+        // 神经暂停、隐私态或命中短词传统词库直出开关：跳过神经推理，仅使用传统词库候选
     } else if continuing {
         let rem_lens: Vec<usize> = active_paths.iter().map(Vec::len).collect();
         let mut rem = slice_suffix_hypotheses(&session.full_hypotheses, &req.confirmed, &rem_lens);
@@ -477,7 +482,7 @@ pub fn run_compose(
     let mut final_paths = active_paths.clone();
     let mut final_end = target_end;
     let mut fallback_partial = false;
-    if apply_hyps.is_empty() && cfg.enabled && !private && !continuing {
+    if apply_hyps.is_empty() && cfg.enabled && !private && !continuing && !bypass_neural_for_short {
         if let Some(fb) = session.find_complete_longest_prefix(req.seg_start, &req.raw, &active_scheme) {
             apply_hyps = fb.hypotheses.clone();
             final_paths = fb.paths.clone();
@@ -644,6 +649,38 @@ pub fn run_compose(
                 });
             }
         }
+    } else if bypass_neural_for_short && !parsed_restored && active_paths.len() > 1 && !fallback_partial {
+        // 多路径切分（如 fangan -> fang'an / fan'gan 或模糊音规范化路径）直出传统词库时，合并各路径精确词条并按词频排序
+        let mut multi_hits: Vec<(u32, String, String, usize)> = Vec::new();
+        for path in &final_paths {
+            if !(2..=4).contains(&path.len()) {
+                continue;
+            }
+            let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
+            let syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
+            let preedit = syls.join(" ");
+            let end_pos = path.last().map(|s| s.end).unwrap_or(target_end);
+            for e in lex.query_phrases(&ids, 20) {
+                if rules.is_blocked(&syls, e.text) {
+                    continue;
+                }
+                multi_hits.push((e.weight, e.text.to_owned(), preedit.clone(), end_pos));
+            }
+        }
+        multi_hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+        for (_, text, preedit, end_pos) in multi_hits {
+            if seen.insert(text.clone()) {
+                out.candidates.push(ComposedCandidate {
+                    text,
+                    comment: String::new(),
+                    preedit,
+                    start: req.seg_start,
+                    end: end_pos,
+                    source: "otoha_lex".into(),
+                    underline_bytes: 0,
+                });
+            }
+        }
     }
 
     // 补充工具触发候选（如 date/time/rq/sj/uuid）
@@ -672,6 +709,35 @@ pub fn run_compose(
         rules,
         policy,
     );
+
+    // 短词直出传统词库时保留轻量 Emoji 候选体验（插在首选词之后）
+    if bypass_neural_for_short
+        && cfg.tools_enabled.emoji
+        && !parsed_restored
+        && !fallback_partial
+        && let Some(first) = out.candidates.first().cloned()
+        && first.source == "otoha_lex"
+        && first.text.chars().count() <= 4
+    {
+        let mut insert_at = 1usize;
+        for em in lex.lookup_emoji(&first.text).into_iter().take(2) {
+            if seen.insert(em.to_owned()) {
+                out.candidates.insert(
+                    insert_at,
+                    ComposedCandidate {
+                        text: em.to_owned(),
+                        comment: first.text.clone(),
+                        preedit: first.preedit.clone(),
+                        start: first.start,
+                        end: first.end,
+                        source: "otoha_emoji".into(),
+                        underline_bytes: 0,
+                    },
+                );
+                insert_at += 1;
+            }
+        }
+    }
     if out.candidates.is_empty() {
         out.candidates.push(ComposedCandidate {
             text: req.raw.clone(),

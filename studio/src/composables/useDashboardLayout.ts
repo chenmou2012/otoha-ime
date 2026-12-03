@@ -144,11 +144,12 @@ function buildPreset(preset: DashboardPresetId): WidgetLayoutItem[] {
   }));
 }
 
-const STORAGE_LAYOUT_KEY = "otoha.studio.dashboard.layout.v1";
+const STORAGE_LAYOUT_KEY = "otoha.studio.dashboard.layout.v2";
+const LEGACY_MIGRATION_FLAG = "otoha.studio.dashboard.migrated.minimal.v2";
 
 function normalizeLayout(raw: WidgetLayoutItem[] | null | undefined): WidgetLayoutItem[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return buildPreset("neural_full");
+    return buildPreset("minimal");
   }
   const seen = new Set<WidgetId>();
   const out: WidgetLayoutItem[] = [];
@@ -161,7 +162,7 @@ function normalizeLayout(raw: WidgetLayoutItem[] | null | undefined): WidgetLayo
   }
   for (const meta of WIDGET_CATALOG) {
     if (!seen.has(meta.id)) {
-      out.push({ id: meta.id, enabled: true, span: meta.defaultSpan });
+      out.push({ id: meta.id, enabled: false, span: meta.defaultSpan });
     }
   }
   return out;
@@ -177,7 +178,30 @@ function loadLocalFallback(): WidgetLayoutItem[] {
   } catch {
     // 忽略损坏的本地缓存
   }
-  return buildPreset("neural_full");
+  return buildPreset("minimal");
+}
+
+function detectPreset(items: WidgetLayoutItem[]): DashboardPresetId | "custom" {
+  const enabled = items.filter((i) => i.enabled).map((i) => i.id);
+  const minimalIds = buildPreset("minimal")
+    .filter((i) => i.enabled)
+    .map((i) => i.id);
+  if (
+    enabled.length === minimalIds.length &&
+    minimalIds.every((id) => enabled.includes(id))
+  ) {
+    return "minimal";
+  }
+  if (enabled.length === WIDGET_CATALOG.length) {
+    return "neural_full";
+  }
+  const effIds = buildPreset("efficiency")
+    .filter((i) => i.enabled)
+    .map((i) => i.id);
+  if (enabled.length === effIds.length && effIds.every((id) => enabled.includes(id))) {
+    return "efficiency";
+  }
+  return "custom";
 }
 
 export function useDashboardLayout() {
@@ -186,6 +210,7 @@ export function useDashboardLayout() {
   const persist = async () => {
     try {
       localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(layout.value));
+      localStorage.setItem(LEGACY_MIGRATION_FLAG, "1");
     } catch {
       // 忽略
     }
@@ -212,7 +237,12 @@ export function useDashboardLayout() {
         if (prefs.theme === "dark" || prefs.theme === "light") {
           setTheme(prefs.theme);
         }
-        if (Array.isArray(prefs.dashboard_layout)) {
+        const alreadyMigrated = localStorage.getItem(LEGACY_MIGRATION_FLAG) === "1";
+        if (!alreadyMigrated) {
+          // 激进迁移旧版 12 模块默认布局至精简 5 模块，仅执行一次并立即落盘
+          layout.value = buildPreset("minimal");
+          await persist();
+        } else if (Array.isArray(prefs.dashboard_layout)) {
           layout.value = normalizeLayout(prefs.dashboard_layout);
           localStorage.setItem(STORAGE_LAYOUT_KEY, JSON.stringify(layout.value));
         }
@@ -223,6 +253,7 @@ export function useDashboardLayout() {
   };
 
   const visibleWidgets = computed(() => layout.value.filter((item) => item.enabled));
+  const activePreset = computed(() => detectPreset(layout.value));
 
   const toggleWidget = (id: WidgetId) => {
     const target = layout.value.find((x) => x.id === id);
@@ -276,6 +307,7 @@ export function useDashboardLayout() {
   return {
     layout,
     visibleWidgets,
+    activePreset,
     hydrateFromDisk,
     persist,
     toggleWidget,

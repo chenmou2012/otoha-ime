@@ -3,6 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 pub mod ipc;
+pub mod runtime_guard;
 pub mod updater;
 
 use crate::updater::{
@@ -127,6 +128,24 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)>
         format!("神经已暂停 · {}", scheme_display_name(active_scheme))
     };
 
+    let runtime_version = status
+        .as_ref()
+        .and_then(|s| s["runtime_version"].as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let app_version = env!("CARGO_PKG_VERSION");
+    let runtime_mismatch_item = (online && !runtime_version.is_empty() && runtime_version != app_version)
+        .then(|| {
+            MenuItem::with_id(
+                app,
+                "restart_worker_mismatch",
+                format!("后台引擎为 v{runtime_version}，点击重启对齐 v{app_version}"),
+                true,
+                None::<&str>,
+            )
+        })
+        .transpose()?;
+
     let status_item = MenuItem::with_id(app, "status_line", &status_label, false, None::<&str>)?;
     let open_item = MenuItem::with_id(app, "open", "打开 Otoha Studio", true, None::<&str>)?;
     let update_banner_item = app
@@ -230,6 +249,9 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)>
     let quit_item = MenuItem::with_id(app, "quit", "退出托盘", true, None::<&str>)?;
 
     let mut menu_items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&status_item, &open_item];
+    if let Some(ref mismatch_item) = runtime_mismatch_item {
+        menu_items.push(mismatch_item);
+    }
     if let Some(ref upd_item) = update_banner_item {
         menu_items.push(upd_item);
     }
@@ -569,149 +591,75 @@ fn sync_windows_weasel_style(inline_preedit: bool, horizontal: bool) {
     }
 }
 
-#[cfg(windows)]
-fn locate_windows_runtime_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+/// 跨平台平滑重启本地 `otoha-runtime` 守护进程（供命令与托盘菜单复用）。
+fn restart_worker_blocking() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
     {
-        let adjacent = dir.join("otoha-runtime.exe");
-        if adjacent.is_file() {
-            return adjacent;
+        let ep = endpoint();
+        let status = Command::new("systemctl")
+            .args(["--user", "restart", "otoha-worker.service"])
+            .status();
+        if let Ok(st) = status
+            && st.success()
+        {
+            return Ok("已通过 systemd 重启 otoha-worker.service".to_owned());
         }
-    }
-    PathBuf::from("otoha-runtime.exe")
-}
-
-#[cfg(windows)]
-fn spawn_windows_worker(ep: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::time::{Duration, Instant};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-
-    let bin = locate_windows_runtime_exe();
-    Command::new(&bin)
-        .args(["serve", "--auto", ep])
-        .creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map_err(|e| format!("无法拉起 {}：{e}", bin.display()))?;
-
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < deadline {
-        if ipc::get_status(ep).is_ok() {
-            return Ok(());
+        if ipc::get_status(&ep).is_ok() {
+            let _ = ipc::shutdown_worker(&ep);
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if ipc::get_status(&ep).is_err() {
+                    break;
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(80));
+        runtime_guard::spawn_linux_worker(&ep)?;
+        Ok("已重新拉起本地 otoha-runtime 后台服务".to_owned())
     }
-    Err("已启动 otoha-runtime.exe，但等待本地命名管道就绪超时".to_owned())
-}
-
-#[cfg(target_os = "macos")]
-fn locate_macos_runtime_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+    #[cfg(windows)]
     {
-        let adjacent = dir.join("otoha-runtime");
-        if adjacent.is_file() {
-            return adjacent;
+        let ep = endpoint();
+        if ipc::get_status(&ep).is_ok() {
+            let _ = ipc::shutdown_worker(&ep);
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if ipc::get_status(&ep).is_err() {
+                    break;
+                }
+            }
         }
+        runtime_guard::spawn_windows_worker(&ep)?;
+        Ok("已重新拉起本地 otoha-runtime.exe 后台服务".to_owned())
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let candidates = [
-        PathBuf::from(&home).join("Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime"),
-        PathBuf::from("/Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime"),
-        PathBuf::from(&home).join(".local/bin/otoha-runtime"),
-        PathBuf::from("/opt/homebrew/bin/otoha-runtime"),
-        PathBuf::from("/usr/local/bin/otoha-runtime"),
-    ];
-    for c in candidates {
-        if c.is_file() {
-            return c;
+    #[cfg(target_os = "macos")]
+    {
+        let ep = endpoint();
+        if ipc::get_status(&ep).is_ok() {
+            let _ = ipc::shutdown_worker(&ep);
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if ipc::get_status(&ep).is_err() {
+                    break;
+                }
+            }
         }
+        runtime_guard::spawn_macos_worker(&ep)?;
+        Ok("已重新拉起本地 otoha-runtime 后台服务".to_owned())
     }
-    PathBuf::from("otoha-runtime")
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_macos_worker(ep: &str) -> Result<(), String> {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let bin = locate_macos_runtime_exe();
-    Command::new(&bin)
-        .args(["serve", "--auto", ep])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("无法拉起 {}：{e}", bin.display()))?;
-
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < deadline {
-        if ipc::get_status(ep).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(80));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Err("当前平台暂不支持一键重启守护进程".to_owned())
     }
-    Err("已启动 otoha-runtime，但等待本地 Unix 套接字就绪超时".to_owned())
 }
 
 #[tauri::command]
 async fn restart_worker(app: AppHandle) -> Result<Value, String> {
-    let res = tauri::async_runtime::spawn_blocking(|| -> Result<Value, String> {
-        #[cfg(target_os = "linux")]
-        {
-            let status = Command::new("systemctl")
-                .args(["--user", "restart", "otoha-worker.service"])
-                .status()
-                .map_err(|e| format!("无法调用 systemctl：{e}"))?;
-            if status.success() {
-                Ok(json!({"ok": true, "message": "已通过 systemd 重启 otoha-worker.service"}))
-            } else {
-                Err(format!("systemd 重启失败，退出码：{status}"))
-            }
-        }
-        #[cfg(windows)]
-        {
-            let ep = endpoint();
-            if ipc::get_status(&ep).is_ok() {
-                let _ = ipc::shutdown_worker(&ep);
-                for _ in 0..25 {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    if ipc::get_status(&ep).is_err() {
-                        break;
-                    }
-                }
-            }
-            spawn_windows_worker(&ep)?;
-            Ok(json!({"ok": true, "message": "已重新拉起本地 otoha-runtime.exe 后台服务"}))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let ep = endpoint();
-            if ipc::get_status(&ep).is_ok() {
-                let _ = ipc::shutdown_worker(&ep);
-                for _ in 0..25 {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    if ipc::get_status(&ep).is_err() {
-                        break;
-                    }
-                }
-            }
-            spawn_macos_worker(&ep)?;
-            Ok(json!({"ok": true, "message": "已重新拉起本地 otoha-runtime 后台服务"}))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        {
-            Err("当前平台暂不支持一键重启守护进程".to_owned())
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let message = tauri::async_runtime::spawn_blocking(restart_worker_blocking)
+        .await
+        .map_err(|e| e.to_string())??;
     let app_h = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&app_h)).await;
-    Ok(res)
+    Ok(json!({"ok": true, "message": message}))
 }
 
 #[tauri::command]
@@ -773,7 +721,29 @@ fn query_runtime_identity() -> (bool, String, String) {
     }
 }
 
-/// 执行一轮完整的更新检测、可选匿名心跳及自动模型热更新 / Windows 安装包预下载。
+/// 将已验签更新目录中的远程特性开关（如 `short_lexicon_only`）通过本地 IPC 同步至 `otoha-runtime`。
+fn sync_remote_feature_flags_blocking(ep: &str, updater: &UpdaterService) -> bool {
+    let Ok(cfg_resp) = ipc::get_config(ep) else {
+        return false;
+    };
+    let current_enabled = cfg_resp["config"]["classic_short_lexicon_enabled"]
+        .as_bool()
+        .unwrap_or(false);
+    let Some((patch, target_enabled, target_max_chars)) =
+        updater.compute_runtime_feature_flag_patch(current_enabled)
+    else {
+        return false;
+    };
+    if let Ok(resp) = ipc::update_config(ep, patch)
+        && resp["ok"].as_bool().unwrap_or(false)
+    {
+        updater.mark_runtime_feature_flags_synced(target_enabled, target_max_chars);
+        return true;
+    }
+    false
+}
+
+/// 执行一轮完整的更新检测、远程特性开关同步、可选匿名心跳及自动模型热更新 / Windows 安装包预下载。
 async fn perform_update_cycle(
     app: AppHandle,
     updater: Arc<UpdaterService>,
@@ -788,6 +758,20 @@ async fn perform_update_cycle(
         .check_now(&active_model_id, &runtime_ver, force_manual)
         .await
         .map_err(|e| e.to_string())?;
+
+    // 0. 若守护进程在线，立即同步已验签目录中的临时特性开关（如 <=x 字传统词库直出）
+    if runtime_online {
+        let upd_ff = Arc::clone(&updater);
+        let synced = tauri::async_runtime::spawn_blocking(move || {
+            let ep = endpoint();
+            sync_remote_feature_flags_blocking(&ep, &upd_ff)
+        })
+        .await
+        .unwrap_or(false);
+        if synced {
+            let _ = app.emit("otoha-state-changed", ());
+        }
+    }
 
     let _ = app.emit("otoha-updater-changed", ());
     let app_for_tray = app.clone();
@@ -1242,7 +1226,7 @@ pub fn run() {
                 let _ = win.hide();
             }
 
-            // 后台周期性更新检测循环：启动 30 秒后首检，其后每 12 小时检测一次；未获用户同意前零网络请求。
+            // 后台周期性更新与特性开关检测循环：启动 30 秒后首检，其后每 10 分钟轮询一次（带 ETag 304 协商）；未获用户同意前零网络请求。
             {
                 let app_bg = app.handle().clone();
                 let upd_bg = updater.clone();
@@ -1252,7 +1236,7 @@ pub fn run() {
                         if upd_bg.is_update_check_allowed() {
                             let _ = perform_update_cycle(app_bg.clone(), upd_bg.clone(), false).await;
                         }
-                        tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
                     }
                 });
             }
@@ -1260,28 +1244,25 @@ pub fn run() {
             let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
             let (menu, tooltip) = build_tray_menu(app.handle())?;
 
-            #[cfg(target_os = "macos")]
+            // 启动阶段跨平台巡检 otoha-runtime（覆盖 Linux / Windows / macOS）：
+            // 离线时自动尝试拉起，连续失败超过 3 次触发系统通知；就绪后立即同步已验签缓存的特性开关。
             {
-                // macOS 下若本地套接字离线，自动静默拉起 otoha-runtime 后台进程。
                 let handle = app.handle().clone();
+                let upd_boot = updater.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     let ep = endpoint();
-                    if ipc::get_status(&ep).is_err() && spawn_macos_worker(&ep).is_ok() {
-                        sync_tray(&handle);
-                        let _ = handle.emit("otoha-state-changed", ());
-                    }
-                });
-            }
-
-            #[cfg(windows)]
-            {
-                // Windows 下由 Otoha Studio 自动托管同级 otoha-runtime.exe，若命名管道离线则无窗口静默拉起。
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    let ep = endpoint();
-                    if ipc::get_status(&ep).is_err() && spawn_windows_worker(&ep).is_ok() {
-                        sync_tray(&handle);
-                        let _ = handle.emit("otoha-state-changed", ());
+                    let outcome = runtime_guard::ensure_runtime_on_startup_blocking(&ep);
+                    let flag_synced = matches!(
+                        outcome,
+                        runtime_guard::BootstrapOutcome::AlreadyOnline
+                            | runtime_guard::BootstrapOutcome::Started { .. }
+                    ) && sync_remote_feature_flags_blocking(&ep, &upd_boot);
+                    match outcome {
+                        runtime_guard::BootstrapOutcome::AlreadyOnline if !flag_synced => {}
+                        _ => {
+                            sync_tray(&handle);
+                            let _ = handle.emit("otoha-state-changed", ());
+                        }
                     }
                 });
             }
@@ -1305,6 +1286,14 @@ pub fn run() {
                     let id = event.id().as_ref().to_owned();
                     match id.as_str() {
                         "open" => show_main_window(app),
+                        "restart_worker_mismatch" => {
+                            let handle = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = restart_worker_blocking();
+                                sync_tray(&handle);
+                                let _ = handle.emit("otoha-state-changed", ());
+                            });
+                        }
                         "open_updates" => {
                             show_main_window(app);
                             let _ = app.emit("otoha-open-tab", "updates");

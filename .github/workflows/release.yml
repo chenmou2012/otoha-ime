@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '构建版本号（如 v0.4.0）'
+        description: '构建版本号（如 v0.4.1）'
         required: true
-        default: 'v0.4.0'
+        default: 'v0.4.1'
       publish_release:
         description: '是否同时创建 GitHub Draft Release（仅测试云编译请保持 false）'
         type: boolean
