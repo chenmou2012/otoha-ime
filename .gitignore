@@ -6,20 +6,20 @@ __pycache__/
 # Rust & C++ build artifacts
 .deps/
 target/
-common/build/
-fcitx5/build/
-macos/build/
-rime/build/
-runtime/target/
-studio/node_modules/
-studio/dist/
+frontends/common/build/
+frontends/fcitx5/build/
+frontends/macos/build/
+frontends/windows-weasel/build/
+crates/otoha-runtime/target/
+apps/studio/node_modules/
+apps/studio/dist/
+apps/studio/src-tauri/target/
+apps/studio/src-tauri/gen/
 services/update-server/node_modules/
 services/update-server/.wrangler/
 website/node_modules/
 website/.vitepress/cache/
 website/.vitepress/dist/
-studio/src-tauri/target/
-studio/src-tauri/gen/
 packaging/dist/
 packaging/windows/work/
 

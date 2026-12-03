@@ -144,7 +144,7 @@ function cmdKeygen(args) {
   console.log("");
   console.log("请将该公钥同步填入：");
   console.log(`  1. wrangler.toml [vars] TRUSTED_PUBLIC_KEYS_JSON = '{"${keyId}":"${rawPubB64}"}'`);
-  console.log(`  2. 构建环境变量 OTOHA_UPDATE_PUBKEYS_JSON 或 studio/src-tauri/src/updater/verify.rs`);
+  console.log(`  2. 构建环境变量 OTOHA_UPDATE_PUBKEYS_JSON 或 apps/studio/src-tauri/src/updater/verify.rs`);
 }
 
 function cmdSign(args) {

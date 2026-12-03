@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: studio/pnpm-lock.yaml
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -106,7 +106,7 @@ jobs:
             $env:OTOHA_UPDATE_PGP_KEYS_JSON = ($pgpMap | ConvertTo-Json -Compress)
             Write-Host "==> 已注入 $($pgpMap.Count) 把受信任 OpenPGP 公钥指纹：$($pgpMap.Keys -join ', ')"
           }
-          Push-Location studio
+          Push-Location apps/studio
           try {
             pnpm install --frozen-lockfile
             pnpm build
@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: packaging/windows/work/weasel-stage
-          key: win-weasel-stage-0.17.4-v143-${{ hashFiles('packaging/windows/weasel-otoha.patch', 'packaging/windows/build-weasel-otoha.ps1', 'packaging/windows/data/**', 'rime/**', 'common/**') }}
+          key: win-weasel-stage-0.17.4-v143-${{ hashFiles('packaging/windows/weasel-otoha.patch', 'packaging/windows/build-weasel-otoha.ps1', 'packaging/windows/data/**', 'frontends/windows-weasel/**', 'frontends/common/**') }}
       - name: Restore Boost 1.84.0 cache (on Weasel cache miss)
         if: steps.cache-weasel.outputs.cache-hit != 'true'
         id: cache-boost

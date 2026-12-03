@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Windows 10/11 一键构建 Otoha 音羽输入法 (over Rime + Weasel) 安装包（不含模型权重）。
 
@@ -56,7 +56,7 @@ if ($HasPrebuiltRust) {
   }
 } else {
   Write-Host "==> [1/5] 构建 Otoha Studio Vue 前端并合并编译 Rust 运行时与控制面板..."
-  Push-Location (Join-Path $RepoRoot "studio")
+  Push-Location (Join-Path $RepoRoot "apps\studio")
   try {
     & pnpm install --frozen-lockfile
     if ($LASTEXITCODE -ne 0) { throw "pnpm install 失败" }

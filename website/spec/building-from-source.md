@@ -31,18 +31,18 @@ cargo build --locked --release -p otoha-runtime
 ### 原生 Fcitx5 插件
 
 ```bash
-cmake -S fcitx5 -B fcitx5/build -G Ninja \
+cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr \
   -DBUILD_TESTING=ON
-cmake --build fcitx5/build
-ctest --test-dir fcitx5/build --output-on-failure
+cmake --build frontends/fcitx5/build
+ctest --test-dir frontends/fcitx5/build --output-on-failure
 ```
 
 ### Otoha Studio
 
 ```bash
-(cd studio && pnpm install --frozen-lockfile && pnpm build)
+(cd apps/studio && pnpm install --frozen-lockfile && pnpm build)
 
 # 如需内置官方更新服务与受信任 OpenPGP 公钥，构建前导出对应环境变量
 export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"

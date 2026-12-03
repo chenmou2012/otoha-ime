@@ -12,8 +12,7 @@ Otoha 将输入法程序代码与神经网络模型权重分开授权：程序�
 | 资产范围 | 许可证 | 说明 |
 | :--- | :---: | :--- |
 | 神经网络模型权重（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及训练检查点） | `Apache-2.0` | 允许开源或闭源商业项目独立集成、微调与再分发，不受 GPL 约束 |
-| 输入法产品源代码（`runtime/`、`studio/`、`fcitx5/`、`common/`、打包脚本与更新服务） | `GPL-3.0-or-later` | 可自由使用、修改与分发；分发修改后的二进制须按 GPL-3.0 开源对应源码 |
-| 历史 Rime 桥接补丁（`rime/bridge.{h,cpp}`、`rime/upstream.patch`） | `LGPL-2.1-or-later` | 延续上游 `fcitx5-rime` 许可证要求 |
+| 输入法产品源代码（`crates/`、`frontends/`、`apps/studio/`、`services/`、`tools/`、`packaging/`） | `GPL-3.0-or-later` | 可自由使用、修改与分发；分发修改后的二进制须按 GPL-3.0 开源对应源码 |
 | 官方一体化 `.omp` 模型包（如 `otoha-20261202y.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包包含 `Apache-2.0` 神经权重和衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
 
 ## 仅按 `Apache-2.0` 集成神经权重

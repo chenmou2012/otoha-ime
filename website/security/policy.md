@@ -46,7 +46,7 @@ description: "Otoha 音羽输入法的受支持版本周期、物理零网络边
 
 报告里建议附带：
 
-- 漏洞类型与涉及模块（如 `runtime/ipc`、`runtime/package`、`fcitx5`、`rime`、`studio`）
+- 漏洞类型与涉及模块（如 `crates/otoha-runtime/src/ipc`、`crates/otoha-runtime/src/package`、`frontends/fcitx5`、`frontends/windows-weasel`、`frontends/macos`、`apps/studio`）
 - 受影响的版本号与操作系统环境
 - 最小复现步骤、PoC 或触发样例
 - 影响范围评估与修复建议（如有）

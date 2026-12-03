@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="studio/src-tauri/icons/icon.png" alt="Otoha 音羽输入法图标" width="84" height="84" />
+<img src="apps/studio/src-tauri/icons/icon.png" alt="Otoha 音羽输入法图标" width="84" height="84" />
 
 # Otoha 音羽输入法
 
@@ -50,7 +50,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 ## 快速开始
 
 - Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-studio` 和 `fcitx5-otoha`），启用 `systemctl --user enable --now otoha-worker.service`，然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
-- Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [rime/README-windows.md](rime/README-windows.md)。
+- Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
 - 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过命令行导入：
 
 ```bash
@@ -66,7 +66,6 @@ otoha-runtime switch-model otoha-20261202y
 | :--- | :---: | :--- |
 | 神经网络模型权重（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及训练检查点） | `Apache-2.0` | 允许开源或闭源商业项目独立集成与再分发，不受 GPL 约束（[全文](packaging/licenses/LICENSE-APACHE-2.0.txt)） |
 | 输入法产品源代码（前后端、运行时、控制面板、工具链与打包脚本） | `GPL-3.0-or-later` | 本仓库主体代码（[全文](LICENSE)） |
-| 历史 Rime 桥接补丁（`rime/bridge.{h,cpp}`、`rime/upstream.patch`） | `LGPL-2.1-or-later` | 延续上游 `fcitx5-rime` 许可证 |
 | 官方一体化 `.omp` 模型包（如 `otoha-20261202y.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包包含 `Apache-2.0` 神经权重和衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
 
 如果下游项目只想按 `Apache-2.0` 集成神经权重，可直接提取 `encoder.onnx`、`decoder.onnx`、`lm_head.bin` 并搭配自有非 GPL 词库，或等待后续同步发布的不含词库纯 `Apache-2.0` 权重归档。完整第三方归属见 [NOTICE](NOTICE)。
@@ -82,11 +81,11 @@ cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets
 
 # Linux 原生 Fcitx5 插件编译与集成测试
-cmake -S fcitx5 -B fcitx5/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=ON
-cmake --build fcitx5/build && ctest --test-dir fcitx5/build --output-on-failure
+cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=ON
+cmake --build frontends/fcitx5/build && ctest --test-dir frontends/fcitx5/build --output-on-failure
 
 # Otoha Studio 前端构建
-(cd studio && pnpm install --frozen-lockfile && pnpm build)
+(cd apps/studio && pnpm install --frozen-lockfile && pnpm build)
 ```
 
 </details>

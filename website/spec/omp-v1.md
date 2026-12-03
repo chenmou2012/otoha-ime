@@ -165,7 +165,7 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 - `20..32`：保留补零（12 字节）
 - `32..64`：`body_sha256: [u8; 32]`（对偏移 `64..EOF` 正文计算的 SHA-256 摘要）
 
-紧接文件头的是段目录，每项 24 字节（小端 `<IQQI`），依次为 `kind: u32`、`offset: u64`（8 字节对齐，相对文件头偏移）、`byte_len: u64`、`item_count: u32`（实现见 `runtime/src/engine/lexicon/mod.rs`）。标准段编号如下：
+紧接文件头的是段目录，每项 24 字节（小端 `<IQQI`），依次为 `kind: u32`、`offset: u64`（8 字节对齐，相对文件头偏移）、`byte_len: u64`、`item_count: u32`（实现见 `crates/otoha-runtime/src/engine/lexicon/mod.rs`）。标准段编号如下：
 
 - `1`：音节字符串表（`SEC_SYLLABLE_STRINGS`，必需）
 - `2`：单字索引表（`SEC_SINGLE_CHAR_INDEX`，必需）

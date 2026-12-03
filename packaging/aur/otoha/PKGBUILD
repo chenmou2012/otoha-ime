@@ -44,7 +44,7 @@ prepare() {
 
   # 在 prepare 阶段完成前端依赖拉取，保持 build 阶段可离线构建
   (
-    cd studio
+    cd apps/studio
     pnpm install --frozen-lockfile --store-dir "${srcdir}/.pnpm-store"
   )
 }
@@ -59,7 +59,7 @@ build() {
 
   # 2. 构建 Otoha Studio（Vue 3 前端 + Tauri 2 桌面托盘程序，编译期注入官方更新源与双 OpenPGP 公钥）
   (
-    cd studio
+    cd apps/studio
     pnpm build
   )
   export OTOHA_UPDATE_BASE_URL='https://otoha-api.xyber-nova.space'
@@ -67,11 +67,11 @@ build() {
   cargo build --frozen --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
   # 3. 构建原生直连插件 fcitx5-otoha（不依赖 librime）
-  cmake -S fcitx5 -B fcitx5/build -G Ninja \
+  cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DBUILD_TESTING=ON
-  cmake --build fcitx5/build
+  cmake --build frontends/fcitx5/build
 }
 
 check() {
@@ -80,7 +80,7 @@ check() {
   export CARGO_TARGET_DIR=target
 
   cargo test --frozen -p otoha-protocol -p otoha-runtime --manifest-path Cargo.toml
-  ctest --test-dir fcitx5/build --output-on-failure
+  ctest --test-dir frontends/fcitx5/build --output-on-failure
 }
 
 package_otoha-runtime() {
@@ -118,13 +118,13 @@ package_otoha-studio() {
 
   cd "${srcdir}/${_repo}-${pkgver}"
   install -Dm755 target/release/otoha-studio "${pkgdir}/usr/bin/otoha-studio"
-  install -Dm644 studio/otoha-studio.desktop "${pkgdir}/usr/share/applications/otoha-studio.desktop"
-  install -Dm644 studio/otoha-studio-autostart.desktop "${pkgdir}/etc/xdg/autostart/otoha-studio.desktop"
-  install -Dm644 studio/src-tauri/icons/32x32.png \
+  install -Dm644 apps/studio/otoha-studio.desktop "${pkgdir}/usr/share/applications/otoha-studio.desktop"
+  install -Dm644 apps/studio/otoha-studio-autostart.desktop "${pkgdir}/etc/xdg/autostart/otoha-studio.desktop"
+  install -Dm644 apps/studio/src-tauri/icons/32x32.png \
     "${pkgdir}/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
-  install -Dm644 studio/src-tauri/icons/128x128.png \
+  install -Dm644 apps/studio/src-tauri/icons/128x128.png \
     "${pkgdir}/usr/share/icons/hicolor/128x128/apps/otoha-studio.png"
-  install -Dm644 studio/src-tauri/icons/128x128@2x.png \
+  install -Dm644 apps/studio/src-tauri/icons/128x128@2x.png \
     "${pkgdir}/usr/share/icons/hicolor/256x256/apps/otoha-studio.png"
   install -Dm644 docs/assets/otoha-logo.svg \
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/otoha-studio.svg"
@@ -137,7 +137,7 @@ package_fcitx5-otoha() {
   install=otoha.install
 
   cd "${srcdir}/${_repo}-${pkgver}"
-  DESTDIR="${pkgdir}" cmake --install fcitx5/build
+  DESTDIR="${pkgdir}" cmake --install frontends/fcitx5/build
   for theme in otoha-light otoha-dark; do
     install -dm755 "${pkgdir}/usr/share/fcitx5/themes/${theme}"
     install -Dm644 "packaging/fcitx5-themes/${theme}"/* \

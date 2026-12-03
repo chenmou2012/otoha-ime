@@ -2,8 +2,8 @@
 resolver = "2"
 members = [
     "crates/otoha-protocol",
-    "runtime",
-    "studio/src-tauri",
+    "crates/otoha-runtime",
+    "apps/studio/src-tauri",
 ]
 
 [profile.release]

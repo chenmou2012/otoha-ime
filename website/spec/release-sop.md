@@ -39,11 +39,11 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 
 ### 3.1 版本号对齐范围
 
-版本号修改必须先获得发版授权。将程序版本号升级为 `X.Y.Z` 时，需同步更新以下全部文件（完整清单由 [`scripts/check-release-consistency.sh`](https://github.com/sakura-madoromi/otoha-ime/blob/main/scripts/check-release-consistency.sh) 自动核验）：
+版本号修改必须先获得发版授权。将程序版本号升级为 `X.Y.Z` 时，需同步更新以下全部文件（完整清单由 [`tools/check-release-consistency.sh`](https://github.com/sakura-madoromi/otoha-ime/blob/main/tools/check-release-consistency.sh) 自动核验）：
 
-- **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`runtime/Cargo.toml`、`studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
-- **原生输入法前端**：`fcitx5/CMakeLists.txt`、`fcitx5/otoha-addon.conf`、`rime/otoha.schema.yaml`、`macos/Info.plist`（`CFBundleShortVersionString` 与 `CFBundleVersion`）、`macos/Tests/ipc_smoke_test.swift`。
-- **Otoha Studio 与更新服务**：`studio/package.json`、`studio/src-tauri/tauri.conf.json`、`services/update-server/package.json`，以及 Studio 离线默认回退文案（`studio/src/App.vue`、`studio/src/views/ModelsView.vue`、`studio/src/components/ui/ConsentDialog.vue`）。
+- **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`crates/otoha-runtime/Cargo.toml`、`apps/studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
+- **原生输入法前端**：`frontends/fcitx5/CMakeLists.txt`、`frontends/fcitx5/otoha-addon.conf`、`frontends/windows-weasel/otoha.schema.yaml`、`frontends/macos/Info.plist`（`CFBundleShortVersionString` 与 `CFBundleVersion`）、`frontends/macos/Tests/ipc_smoke_test.swift`。
+- **Otoha Studio 与更新服务**：`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`services/update-server/package.json`，以及 Studio 离线默认回退文案（`apps/studio/src/App.vue`、`apps/studio/src/views/ModelsView.vue`、`apps/studio/src/components/ui/ConsentDialog.vue`）。
 - **安装包与工作流默认值**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
 - **AUR 包声明**：`packaging/aur/otoha/PKGBUILD` 与 `.SRCINFO` 先将 `pkgver` 设为 `X.Y.Z`、`vX.Y.Z.tar.gz` 的哈希暂置 `'SKIP'`（待推送 Tag 后立即回填真实 SHA-256，切勿填写虚构哈希）。
 
@@ -58,7 +58,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 cargo update --workspace --offline
 
 # 2. 构建 Studio 前端与验证更新服务单测
-(cd studio && pnpm build)
+(cd apps/studio && pnpm build)
 (cd services/update-server && pnpm typecheck && pnpm test)
 
 # 3. 全量 Rust 单元测试、集成测试、严格 Clippy 与 Windows 目标交叉检查
@@ -67,14 +67,14 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo check --locked --target x86_64-pc-windows-gnu -p otoha-studio --lib
 
 # 4. Linux Fcitx5 原生插件编译与无头测试
-cmake -S fcitx5 -B /tmp/otoha-fcitx5-release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake -S frontends/fcitx5 -B /tmp/otoha-fcitx5-release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build /tmp/otoha-fcitx5-release-check
 ctest --test-dir /tmp/otoha-fcitx5-release-check --output-on-failure
 rm -rf /tmp/otoha-fcitx5-release-check
 
-# 5. 发版一致性与 otoha-runtime 零网络依赖门禁
+# 5. 发版一致性与 otoha-runtime 零网络依赖检查
 #    （注：发 Tag 前若 website/data/releases.json 尚未同步，可先核对除该项外其余全部 OK）
-./scripts/check-release-consistency.sh --expected-version X.Y.Z --check-zero-net
+./tools/check-release-consistency.sh --expected-version X.Y.Z --check-zero-net
 ```
 
 ## 4. 第二步：硬件签名提交、打标签并推送 GitHub
@@ -253,7 +253,7 @@ node website/scripts/sync-catalog.mjs \
 
 # 2. 更新官网导航与文档中的版本引用（website/.vitepress/config.mts、website/package.json 等）
 # 3. 运行发版一致性终检与 VitePress 零死链构建
-./scripts/check-release-consistency.sh --expected-version X.Y.Z --check-zero-net
+./tools/check-release-consistency.sh --expected-version X.Y.Z --check-zero-net
 (cd website && pnpm typecheck && pnpm build)
 
 # 4. 使用 jj 提交并推送 main（不影响 vX.Y.Z 标签指向）

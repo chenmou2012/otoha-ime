@@ -137,7 +137,6 @@ EOF
   cp "$ort_dir/libonnxruntime.so" "$work_dir/in/libonnxruntime.so"
   cp "$ort_dir/LICENSE" "$work_dir/in/LICENSE-ONNXRUNTIME-MIT"
   cp "$repo_root/packaging/aur/otoha/otoha-release-keys.json" "$work_dir/in/otoha-release-keys.json"
-  cp "$repo_root/packaging/repos/patches/0002-fcitx5-event-header-compat.patch" "$work_dir/in/0002-fcitx5-event-header-compat.patch"
 
   cat > "$work_dir/in/otoha.spec" <<'SPEC'
 %global debug_package %{nil}
@@ -154,7 +153,6 @@ Source0:        otoha-ime-%{version}.tar.gz
 Source1:        otoha-release-keys.json
 Source2:        libonnxruntime.so
 Source3:        LICENSE-ONNXRUNTIME-MIT
-Patch0:         0002-fcitx5-event-header-compat.patch
 
 Requires:       otoha-runtime = %{version}-%{release}
 Requires:       otoha-studio = %{version}-%{release}
@@ -190,9 +188,6 @@ Requires:       fcitx5 >= 5.1
 
 %prep
 %setup -q -n otoha-ime-%{version}
-if ! grep -q "attachComment" fcitx5/otoha_engine.cpp; then
-  patch -p1 < %{PATCH0}
-fi
 cp -f %{SOURCE3} LICENSE-ONNXRUNTIME-MIT
 
 %build
@@ -204,7 +199,7 @@ cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
 
 # 2. 构建 otoha-studio（注入官方更新地址与双 OpenPGP 公钥）
 (
-  cd studio
+  cd apps/studio
   pnpm install --frozen-lockfile --store-dir /root/.pnpm-store
   pnpm build
 )
@@ -213,12 +208,12 @@ export OTOHA_UPDATE_PGP_KEYS_JSON="$(< %{SOURCE1})"
 cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
 # 3. 构建 fcitx5-otoha 原生插件并运行测试
-cmake -S fcitx5 -B fcitx5/build -G Ninja \
+cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DBUILD_TESTING=ON
-cmake --build fcitx5/build
-ctest --test-dir fcitx5/build --output-on-failure
+cmake --build frontends/fcitx5/build
+ctest --test-dir frontends/fcitx5/build --output-on-failure
 
 %install
 # ── otoha-runtime ──
@@ -231,15 +226,15 @@ install -Dm644 packaging/systemd/otoha-worker.service %{buildroot}%{_prefix}/lib
 
 # ── otoha-studio ──
 install -Dm755 target/release/otoha-studio %{buildroot}%{_bindir}/otoha-studio
-install -Dm644 studio/otoha-studio.desktop %{buildroot}%{_datadir}/applications/otoha-studio.desktop
-install -Dm644 studio/otoha-studio-autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/otoha-studio.desktop
-install -Dm644 studio/src-tauri/icons/32x32.png %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/otoha-studio.png
-install -Dm644 studio/src-tauri/icons/128x128.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/otoha-studio.png
-install -Dm644 studio/src-tauri/icons/128x128@2x.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/otoha-studio.png
+install -Dm644 apps/studio/otoha-studio.desktop %{buildroot}%{_datadir}/applications/otoha-studio.desktop
+install -Dm644 apps/studio/otoha-studio-autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/otoha-studio.desktop
+install -Dm644 apps/studio/src-tauri/icons/32x32.png %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/otoha-studio.png
+install -Dm644 apps/studio/src-tauri/icons/128x128.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/otoha-studio.png
+install -Dm644 apps/studio/src-tauri/icons/128x128@2x.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/otoha-studio.png
 install -Dm644 docs/assets/otoha-logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/otoha-studio.svg
 
 # ── fcitx5-otoha ──
-DESTDIR=%{buildroot} cmake --install fcitx5/build
+DESTDIR=%{buildroot} cmake --install frontends/fcitx5/build
 for theme in otoha-light otoha-dark; do
   install -dm755 %{buildroot}%{_datadir}/fcitx5/themes/${theme}
   install -Dm644 packaging/fcitx5-themes/${theme}/* %{buildroot}%{_datadir}/fcitx5/themes/${theme}/
@@ -311,7 +306,6 @@ SPEC
       cp /work/in/otoha-release-keys.json /root/rpmbuild/SOURCES/
       cp /work/in/libonnxruntime.so /root/rpmbuild/SOURCES/
       cp /work/in/LICENSE-ONNXRUNTIME-MIT /root/rpmbuild/SOURCES/
-      cp /work/in/0002-fcitx5-event-header-compat.patch /root/rpmbuild/SOURCES/
       cp /work/in/otoha.spec /root/rpmbuild/SPECS/otoha.spec
 
       rpmbuild -bb /root/rpmbuild/SPECS/otoha.spec

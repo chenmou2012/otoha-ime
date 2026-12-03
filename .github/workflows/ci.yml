@@ -49,13 +49,13 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: studio/pnpm-lock.yaml
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build Vue 3 frontend
-        working-directory: studio
+        working-directory: apps/studio
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -96,12 +96,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure, build and test fcitx5-otoha
         run: |
-          cmake -S fcitx5 -B fcitx5/build -G Ninja \
+          cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DBUILD_TESTING=ON
-          cmake --build fcitx5/build
-          ctest --test-dir fcitx5/build --output-on-failure
+          cmake --build frontends/fcitx5/build
+          ctest --test-dir frontends/fcitx5/build --output-on-failure
 
   windows-compile-check:
     name: Windows Runtime & Studio Compile Check
@@ -118,7 +118,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: studio/pnpm-lock.yaml
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -126,7 +126,7 @@ jobs:
         with:
           shared-key: win-2022-ci-debug
       - name: Build Vue 3 frontend (for Tauri embed check)
-        working-directory: studio
+        working-directory: apps/studio
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

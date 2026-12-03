@@ -161,8 +161,6 @@ EOF
   cp "$ort_dir/libonnxruntime.so" "$work_dir/in/libonnxruntime.so"
   cp "$ort_dir/LICENSE" "$work_dir/in/LICENSE-ONNXRUNTIME-MIT"
   cp "$repo_root/packaging/aur/otoha/otoha-release-keys.json" "$work_dir/in/otoha-release-keys.json"
-  cp "$repo_root/packaging/repos/patches/0001-diagnostics-debian-multiarch.patch" "$work_dir/in/0001-diagnostics-debian-multiarch.patch"
-  cp "$repo_root/packaging/repos/patches/0002-fcitx5-event-header-compat.patch" "$work_dir/in/0002-fcitx5-event-header-compat.patch"
 
   echo "==> 在 ${builder_img} 中编译并打包 ${suite} (${debver})..."
   docker run --rm \
@@ -185,20 +183,12 @@ EOF
       tar -xzf "/work/in/otoha-ime-${PKGVER}.tar.gz" -C /build
       cd "/build/otoha-ime-${PKGVER}"
 
-      # 仅当目标源码包尚未合入 Debian 多架构路径 / Fcitx5 5.1.7 兼容补丁时按需应用（0.4.1+ 已原生内置）
-      if ! grep -q "/usr/lib/x86_64-linux-gnu/fcitx5/libotoha.so" runtime/src/daemon/diagnostics.rs; then
-        patch -p1 < /work/in/0001-diagnostics-debian-multiarch.patch
-      fi
-      if ! grep -q "attachComment" fcitx5/otoha_engine.cpp; then
-        patch -p1 < /work/in/0002-fcitx5-event-header-compat.patch
-      fi
-
       # 1. 构建 otoha-runtime
       cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
 
       # 2. 构建 otoha-studio（注入官方更新地址与双 OpenPGP 公钥）
       (
-        cd studio
+        cd apps/studio
         pnpm install --frozen-lockfile --store-dir /root/.pnpm-store
         pnpm build
       )
@@ -207,12 +197,12 @@ EOF
       cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
       # 3. 构建 fcitx5-otoha 原生插件并执行测试
-      cmake -S fcitx5 -B fcitx5/build -G Ninja \
+      cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DBUILD_TESTING=ON
-      cmake --build fcitx5/build
-      ctest --test-dir fcitx5/build --output-on-failure
+      cmake --build frontends/fcitx5/build
+      ctest --test-dir frontends/fcitx5/build --output-on-failure
 
       # 4. 利用 dpkg-shlibdeps 计算各二进制在当前发行版下的精确运行期共享库依赖
       mkdir -p /tmp/shlib/debian
@@ -243,7 +233,7 @@ CTRL
 
       runtime_shlibs="$(calc_shlibs target/release/otoha-runtime)"
       studio_shlibs="$(calc_shlibs target/release/otoha-studio)"
-      fcitx5_shlibs="$(calc_shlibs fcitx5/build/libotoha.so)"
+      fcitx5_shlibs="$(calc_shlibs frontends/fcitx5/build/libotoha.so)"
 
       # ── 打包 1: otoha-runtime ──
       stage=/tmp/pkg/otoha-runtime
@@ -278,11 +268,11 @@ CTRL
       stage=/tmp/pkg/otoha-studio
       rm -rf "$stage"
       install -Dm755 target/release/otoha-studio "$stage/usr/bin/otoha-studio"
-      install -Dm644 studio/otoha-studio.desktop "$stage/usr/share/applications/otoha-studio.desktop"
-      install -Dm644 studio/otoha-studio-autostart.desktop "$stage/etc/xdg/autostart/otoha-studio.desktop"
-      install -Dm644 studio/src-tauri/icons/32x32.png "$stage/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
-      install -Dm644 studio/src-tauri/icons/128x128.png "$stage/usr/share/icons/hicolor/128x128/apps/otoha-studio.png"
-      install -Dm644 studio/src-tauri/icons/128x128@2x.png "$stage/usr/share/icons/hicolor/256x256/apps/otoha-studio.png"
+      install -Dm644 apps/studio/otoha-studio.desktop "$stage/usr/share/applications/otoha-studio.desktop"
+      install -Dm644 apps/studio/otoha-studio-autostart.desktop "$stage/etc/xdg/autostart/otoha-studio.desktop"
+      install -Dm644 apps/studio/src-tauri/icons/32x32.png "$stage/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
+      install -Dm644 apps/studio/src-tauri/icons/128x128.png "$stage/usr/share/icons/hicolor/128x128/apps/otoha-studio.png"
+      install -Dm644 apps/studio/src-tauri/icons/128x128@2x.png "$stage/usr/share/icons/hicolor/256x256/apps/otoha-studio.png"
       install -Dm644 docs/assets/otoha-logo.svg "$stage/usr/share/icons/hicolor/scalable/apps/otoha-studio.svg"
       install -Dm644 NOTICE "$stage/usr/share/doc/otoha-studio/NOTICE"
       mkdir -p "$stage/DEBIAN"
@@ -306,7 +296,7 @@ CTRL
       # ── 打包 3: fcitx5-otoha ──
       stage=/tmp/pkg/fcitx5-otoha
       rm -rf "$stage"
-      DESTDIR="$stage" cmake --install fcitx5/build
+      DESTDIR="$stage" cmake --install frontends/fcitx5/build
       for theme in otoha-light otoha-dark; do
         install -dm755 "$stage/usr/share/fcitx5/themes/${theme}"
         install -Dm644 "packaging/fcitx5-themes/${theme}"/* "$stage/usr/share/fcitx5/themes/${theme}/"

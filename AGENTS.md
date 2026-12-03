@@ -5,16 +5,16 @@
 ## 架构红线
 
 1. **严格分层与平台边界收口**
-   - `runtime/src/engine/` 与 `runtime/src/package/` 内核层**禁止出现任何** `#[cfg(unix)]`、`#[cfg(windows)]` 或 `#[cfg(target_os = ...)]` 条件编译。
+   - `crates/otoha-runtime/src/engine/` 与 `crates/otoha-runtime/src/package/` 内核层**禁止出现任何** `#[cfg(unix)]`、`#[cfg(windows)]` 或 `#[cfg(target_os = ...)]` 条件编译。
    - 跨平台系统调用仅允许收敛于 5 个显式边界文件：
      - `crates/otoha-protocol/src/client.rs`
-     - `runtime/src/ipc/{mod,unix,windows}.rs`
-     - `runtime/src/storage/mod.rs`
-     - `runtime/src/daemon/diagnostics.rs`
-     - `runtime/src/main.rs`
+     - `crates/otoha-runtime/src/ipc/{mod,unix,windows}.rs`
+     - `crates/otoha-runtime/src/storage/mod.rs`
+     - `crates/otoha-runtime/src/daemon/diagnostics.rs`
+     - `crates/otoha-runtime/src/main.rs`
 2. **协议与前端公共代码单一事实来源**
-   - Rust 侧 IPC 消息、配置/方案/短语数据结构与超时客户端统一维护于 `crates/otoha-protocol/`，禁止在 `runtime/` 与 `studio/` 间复制定义。
-   - C++ 前端公共 IPC 客户端、`LiveConfig` 与 UTF-8 辅助函数统一维护于 `common/`（`otoha_common`），供 `fcitx5/` 与 `rime/` 共用。
+   - Rust 侧 IPC 消息、配置/方案/短语数据结构与超时客户端统一维护于 `crates/otoha-protocol/`，禁止在 `crates/otoha-runtime/` 与 `apps/studio/` 间复制定义。
+   - C++ 前端公共 IPC 客户端、进程自拉起、`LiveConfig`、标点映射与预编辑光标工具统一维护于 `frontends/common/`（`otoha_common`），供 `frontends/fcitx5/` 与 `frontends/windows-weasel/` 共用。
 3. **禁止依赖研究仓目录**
    - 本仓库脚本、测试与打包流程不得硬编码 `outputs/`、`.venv/` 或其他研究仓私有路径；模型与动态库路径一律通过命令行参数或环境变量（如 `OTOHA_TEST_OMP_MODEL`、`ORT_DYLIB_PATH`）注入。
 4. **Windows 打包脚本编码约束**

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   构建独立零冲突定制版 Rime + Weasel 0.17.4（Otoha 音羽输入法 over Rime + Weasel）。
 
@@ -6,7 +6,7 @@
   本脚本在 Windows MSVC 环境下：
   1. 拉取固定标签的 rime/weasel 0.17.4 与 librime 子模块源码；
   2. 应用声明式零冲突隔离补丁 weasel-otoha.patch（独立 CLSID/GUID、管道名、注册表根、用户目录与二进制名）；
-  3. 将 rime/module.cpp 与 common/{ipc_client,client_core}.{h,cpp} 注入 librime/plugins/otoha/ 并静态编入 rime.dll；
+  3. 将 frontends/windows-weasel/ 与 frontends/common/ 源码注入 librime/plugins/otoha/ 并静态编入 rime.dll；
   4. 编译产出 x86/x64 独立版 otoha_weasel.dll、otoha_weaselx64.dll、OtohaWeaselServer.exe、
      OtohaWeaselDeployer.exe、OtohaWeaselSetup.exe、rime.dll 与独立方案数据目录，
      确保与用户系统已安装的官方小狼毫（Weasel）100% 和平共存。
@@ -94,11 +94,11 @@ if (-not (Test-Path (Join-Path $WeaselDir "librime\CMakeLists.txt"))) {
 # 2. 将 Otoha 极薄 Rime 插件与跨前端共享核心源码注入 librime/plugins/otoha/
 $PluginDir = Join-Path $WeaselDir "librime\plugins\otoha"
 New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
-Copy-Item -Force (Join-Path $RepoRoot "rime\module.cpp") (Join-Path $PluginDir "module.cpp")
-Copy-Item -Force (Join-Path $RepoRoot "common\ipc_client.h") (Join-Path $PluginDir "ipc_client.h")
-Copy-Item -Force (Join-Path $RepoRoot "common\ipc_client.cpp") (Join-Path $PluginDir "ipc_client.cpp")
-Copy-Item -Force (Join-Path $RepoRoot "common\client_core.h") (Join-Path $PluginDir "client_core.h")
-Copy-Item -Force (Join-Path $RepoRoot "common\client_core.cpp") (Join-Path $PluginDir "client_core.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\module.cpp") (Join-Path $PluginDir "module.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\ipc_client.h") (Join-Path $PluginDir "ipc_client.h")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\ipc_client.cpp") (Join-Path $PluginDir "ipc_client.cpp")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\client_core.h") (Join-Path $PluginDir "client_core.h")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\common\client_core.cpp") (Join-Path $PluginDir "client_core.cpp")
 
 # 准备单头文件 nlohmann/json.hpp（v3.11.3，带 SHA-256 校验）
 $JsonDst = Join-Path $PluginDir "json.hpp"
@@ -266,7 +266,7 @@ foreach ($optDll in @("WinSparkle.dll", "winsparkle.dll")) {
 }
 
 # 复制独立 Otoha Rime 方案与默认面板配置
-Copy-Item -Force (Join-Path $RepoRoot "rime\otoha.schema.yaml") (Join-Path $StageData "otoha.schema.yaml")
+Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\otoha.schema.yaml") (Join-Path $StageData "otoha.schema.yaml")
 Copy-Item -Force (Join-Path $ScriptDir "data\default.yaml") (Join-Path $StageData "default.yaml")
 Copy-Item -Force (Join-Path $ScriptDir "data\weasel.yaml") (Join-Path $StageData "weasel.yaml")
 

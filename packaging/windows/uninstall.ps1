@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Otoha 音羽输入法 (over Rime + Weasel) Windows 独立卸载脚本（不影响系统已安装的官方小狼毫）。
 
