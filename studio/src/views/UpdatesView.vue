@@ -66,6 +66,12 @@ const CHANNEL_OPTIONS = [
 const appReleases = computed(() => props.state?.catalog?.apps.releases ?? []);
 const preferredApp = computed(() => props.state?.preferred_app_release ?? null);
 const stagedApp = computed(() => props.state?.staged_app_update ?? null);
+const isMacOS = computed(() => props.state?.os === "macos");
+const platformLabel = computed(() => {
+  if (props.state?.os === "macos") return "macOS";
+  if (props.state?.os === "windows") return "Windows";
+  return "Linux";
+});
 const assetKey = computed(() =>
   props.state ? `${props.state.os}-${props.state.arch}` : "windows-x86_64",
 );
@@ -210,7 +216,7 @@ function saveCustomEndpoint() {
           </div>
         </div>
 
-        <!-- 已下载待安装的 Windows 安装包 -->
+        <!-- 已下载待安装的桌面安装包（Windows / macOS） -->
         <div
           v-if="state.can_auto_update_app && stagedApp"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-signal/40 bg-signal-bg px-3.5 py-2.5 text-xs"
@@ -224,7 +230,7 @@ function saveCustomEndpoint() {
             class="rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
             @click="emit('apply-windows-update', stagedApp.version)"
           >
-            立即安装（UAC）
+            {{ isMacOS ? "打开安装器升级" : "立即安装（UAC）" }}
           </button>
         </div>
 
@@ -348,13 +354,13 @@ function saveCustomEndpoint() {
 
           <div v-if="state.can_auto_update_app" class="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div class="text-[13px] font-semibold text-text">后台预下载 Windows 安装包</div>
+              <div class="text-[13px] font-semibold text-text">后台预下载 {{ platformLabel }} 安装包</div>
               <div class="mt-0.5 text-xs text-text-muted">静默下载校验完成，仍需您点击确认后才执行安装</div>
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_download_app_update"
               :disabled="saving || !state.settings.update_check_enabled"
-              label="后台预下载 Windows 安装包"
+              :label="`后台预下载 ${platformLabel} 安装包`"
               @update:model-value="(v) => emit('patch-settings', { auto_download_app_update: v })"
             />
           </div>
@@ -486,16 +492,20 @@ function saveCustomEndpoint() {
         </div>
       </DisclosureSection>
 
-      <!-- Windows 卸载入口（独立折叠危险区） -->
+      <!-- 控制面板直接卸载入口（Windows / macOS，独立折叠危险区） -->
       <DisclosureSection
         v-if="state.can_uninstall_from_studio"
         title="卸载 Otoha 音羽输入法"
-        summary="不会影响系统已安装的官方小狼毫"
+        :summary="isMacOS ? '不会影响系统输入法或鼠须管' : '不会影响系统已安装的官方小狼毫'"
         tone="danger"
       >
         <div class="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
           <div class="max-w-xl text-text-secondary">
-            将按序停止 Otoha 后台服务并注销独立输入法，卸载向导中可自行选择是否保留已下载的模型与个人词库；也可在 Windows「设置 → 应用」中卸载。
+            {{
+              isMacOS
+                ? "将按序停止 Otoha 后台服务、移除 InputMethodKit 输入法与登录启动项，弹窗中可自行选择是否保留已下载的模型与个人词库；也可通过终端运行 macos/uninstall.sh 卸载。"
+                : "将按序停止 Otoha 后台服务并注销独立输入法，卸载向导中可自行选择是否保留已下载的模型与个人词库；也可在 Windows「设置 → 应用」中卸载。"
+            }}
           </div>
           <div v-if="!showUninstallConfirm">
             <button

@@ -164,7 +164,7 @@ export interface UpdaterSettingsPatch {
 
 export interface UpdaterStateSnapshot {
   app_version: string;
-  os: "windows" | "linux" | string;
+  os: "windows" | "macos" | "linux" | string;
   arch: string;
   can_auto_update_app: boolean;
   can_uninstall_from_studio: boolean;

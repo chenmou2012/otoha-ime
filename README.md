@@ -11,11 +11,11 @@
 [![Code License: GPL-3.0-or-later](https://img.shields.io/badge/Code-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Model License: Apache-2.0](https://img.shields.io/badge/Models-Apache--2.0-green.svg)](packaging/licenses/LICENSE-APACHE-2.0.txt)
 [![OMP Spec: v1.0](https://img.shields.io/badge/OMP%20Spec-v1.0-informational.svg)](docs/MODEL_STANDARD.md)
-[![Platforms: Linux | Windows](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-lightgrey.svg)](#快速开始)
+[![Platforms: Linux | Windows | macOS](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey.svg)](#快速开始)
 
 </div>
 
-Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，Windows 端提供独立命名空间的 Rime + Weasel 前端，配合跨平台托盘控制面板 Otoha Studio 管理模型与输入设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
+Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，Windows 端提供独立命名空间的 Rime + Weasel 前端，macOS 端提供原生 InputMethodKit 输入法，配合跨平台托盘控制面板 Otoha Studio 管理模型与输入设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
 
 <p align="center">
   <img src="docs/assets/screenshots/fcitx5-tab-light.png" alt="Fcitx5 下使用 Otoha 输入并按 Tab 原地切换同音整句的实拍截图" width="820" />
@@ -51,6 +51,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 
 - Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-studio` 和 `fcitx5-otoha`），启用 `systemctl --user enable --now otoha-worker.service`，然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
 - Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [rime/README-windows.md](rime/README-windows.md)。
+- macOS 13+（Apple Silicon / Intel）：支持终端一键安装（`curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/packaging/macos/install-release.sh | bash`）、Homebrew Cask 或从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 下载 `.pkg` / `.tar.gz`（与系统输入法及鼠须管零冲突共存）。安装、Gatekeeper 说明与源码构建详见 [macos/README.md](macos/README.md)。
 - 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过命令行导入：
 
 ```bash

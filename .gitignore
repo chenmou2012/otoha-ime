@@ -21,6 +21,8 @@ website/.vitepress/dist/
 studio/src-tauri/target/
 studio/src-tauri/gen/
 packaging/dist/
+packaging/macos/dist/
+packaging/macos/work/
 packaging/windows/work/
 
 # Local models, binaries & runtime state

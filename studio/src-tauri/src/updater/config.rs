@@ -129,7 +129,7 @@ impl Default for UpdaterPersistedConfig {
 impl UpdaterPersistedConfig {
     /// 归一化配置字段并强制执行平台安全约束。
     pub fn sanitize(&mut self) {
-        if !cfg!(windows) {
+        if !crate::updater::platform::can_auto_update_app() {
             self.auto_download_app_update = false;
             self.staged_app_update = None;
         }

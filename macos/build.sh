@@ -58,8 +58,27 @@ if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then
   fi
 fi
 
-# 若宿主机存在 libonnxruntime.dylib，一并打包至 Frameworks 便于离线即用
+# 优先内嵌微软官方独立 libonnxruntime.dylib（零 Homebrew 外部依赖，支持跨机分发）；
+# 仅本地开发调试且显式允许时才回退至 Homebrew 动态库并提示不可直接分发。
+ARCH_RAW="$(uname -m)"
+case "$ARCH_RAW" in
+  arm64|aarch64) ORT_ARCH="arm64" ;;
+  *) ORT_ARCH="x86_64" ;;
+esac
+ORT_VER="${ORT_VERSION:-1.24.4}"
+CACHED_OFFICIAL_ORT="$ROOT/packaging/macos/work/deps/onnxruntime-osx-${ORT_ARCH}-${ORT_VER}/libonnxruntime.dylib"
+CACHED_OFFICIAL_LIC="$ROOT/packaging/macos/work/deps/onnxruntime-osx-${ORT_ARCH}-${ORT_VER}/LICENSE-ONNXRUNTIME-MIT.txt"
+
+if [[ "${1:-}" == "--fetch-ort" && ! -f "$CACHED_OFFICIAL_ORT" ]]; then
+  bash "$ROOT/packaging/macos/fetch-ort-macos.sh" "$ORT_ARCH"
+fi
+
 ORT_SRC="${ORT_DYLIB_PATH:-}"
+ORT_LIC="${ORT_LICENSE_PATH:-}"
+if [[ -z "$ORT_SRC" && -f "$CACHED_OFFICIAL_ORT" ]]; then
+  ORT_SRC="$CACHED_OFFICIAL_ORT"
+  [[ -z "$ORT_LIC" && -f "$CACHED_OFFICIAL_LIC" ]] && ORT_LIC="$CACHED_OFFICIAL_LIC"
+fi
 if [[ -z "$ORT_SRC" ]]; then
   for cand in \
     /opt/homebrew/lib/libonnxruntime.dylib \
@@ -74,7 +93,19 @@ if [[ -n "$ORT_SRC" && -f "$ORT_SRC" ]]; then
   echo "    内嵌 ONNX Runtime 动态库：$ORT_SRC"
   cp -L "$ORT_SRC" "$FRAMEWORKS_DIR/libonnxruntime.dylib"
   chmod 755 "$FRAMEWORKS_DIR/libonnxruntime.dylib"
+  if command -v otool >/dev/null 2>&1; then
+    HB_DEPS="$(otool -L "$FRAMEWORKS_DIR/libonnxruntime.dylib" | tail -n +2 | grep -E '/opt/homebrew/|/usr/local/' || true)"
+    if [[ -n "$HB_DEPS" ]]; then
+      echo "    警告：当前内嵌的 libonnxruntime.dylib 依赖宿主机 Homebrew 动态库，仅限本机开发运行！" >&2
+      echo "    如需制作可跨机分发的安装包，请先执行：bash packaging/macos/fetch-ort-macos.sh" >&2
+    fi
+  fi
 fi
+
+mkdir -p "$RESOURCES_DIR/licenses"
+[[ -f "$ROOT/LICENSE" ]] && cp "$ROOT/LICENSE" "$RESOURCES_DIR/licenses/LICENSE-GPL-3.0.txt"
+[[ -f "$ROOT/NOTICE" ]] && cp "$ROOT/NOTICE" "$RESOURCES_DIR/licenses/NOTICE.md"
+[[ -n "$ORT_LIC" && -f "$ORT_LIC" ]] && cp "$ORT_LIC" "$RESOURCES_DIR/licenses/LICENSE-ONNXRUNTIME-MIT.txt"
 
 echo "[3/4] 编译 Swift InputMethodKit 前端（Otoha）..."
 SDK_PATH="$(xcrun --show-sdk-path)"

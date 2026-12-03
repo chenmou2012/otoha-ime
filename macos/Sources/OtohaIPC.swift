@@ -288,21 +288,28 @@ final class OtohaIPCClient {
         return nil
     }
 
-    /// 静默拉起 `otoha-runtime serve --auto <endpoint>`。
+    /// 静默拉起脱离父进程组的 `otoha-runtime serve --auto <endpoint>`，避免输入法进程重启时连带中断守护进程。
     @discardableResult
     func spawnRuntimeDaemon() -> Bool {
         guard let bin = Self.locateRuntimeExecutable() else {
             return false
         }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["serve", "--auto", endpoint]
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = [
+            "-c",
+            "nohup \"$1\" serve --auto \"$2\" </dev/null >/dev/null 2>&1 &",
+            "_",
+            bin,
+            endpoint,
+        ]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            return true
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
         } catch {
             return false
         }

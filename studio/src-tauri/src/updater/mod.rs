@@ -949,7 +949,7 @@ impl UpdaterService {
         Ok(staged)
     }
 
-    /// 严格依据已验签目录中的权威哈希二次核验本地暂存的 Windows 安装包，并校验路径位于缓存目录内后再以 UAC 提权启动升级。
+    /// 严格依据已验签目录中的权威哈希二次核验本地暂存的程序安装包，并校验路径位于缓存目录内后再启动升级。
     pub fn apply_staged_windows_update(&self, version: &str) -> Result<()> {
         if !can_auto_update_app() {
             bail!("Linux 端不支持程序本体自动更新，请使用系统包管理器升级");
@@ -960,11 +960,11 @@ impl UpdaterService {
                 .cfg
                 .staged_app_update
                 .clone()
-                .ok_or_else(|| anyhow!("当前没有已下载就绪的 Windows 安装包"))?;
+                .ok_or_else(|| anyhow!("当前没有已下载就绪的程序安装包"))?;
             let cat = g
                 .catalog
                 .as_ref()
-                .ok_or_else(|| anyhow!("尚未加载经数字签名核验的目录，拒绝执行提权安装"))?;
+                .ok_or_else(|| anyhow!("尚未加载经数字签名核验的目录，拒绝执行安装"))?;
             let asset_key = format!("{}-{}", current_os(), current_arch());
             let rel = cat
                 .apps
@@ -993,7 +993,7 @@ impl UpdaterService {
             .with_context(|| format!("待安装文件不存在：{}", staged.path))?;
         ensure!(
             path_canon.starts_with(&cache_canon),
-            "待安装文件路径越界，已拒绝 UAC 提权执行"
+            "待安装文件路径越界，已拒绝执行安装"
         );
         verify_file_sha256_and_size(&path_canon, &auth_asset.sha256, auth_asset.size_bytes)
             .context("执行安装前对照已验签目录二次校验 SHA-256 失败，已中止升级")?;
@@ -1280,11 +1280,16 @@ mod tests {
         );
         assert_eq!(snap.active_announcements.len(), 1);
 
-        // 3. Linux 下硬禁止程序本体自动更新下载
-        #[cfg(not(windows))]
+        // 3. Linux 下硬禁止程序本体自动更新下载；Windows 与 macOS 允许程序安装包更新与面板卸载
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             assert!(!snap.can_auto_update_app);
             assert!(svc.download_app_installer("0.4.1", |_| {}).await.is_err());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(snap.can_auto_update_app);
+            assert!(snap.can_uninstall_from_studio);
         }
 
         // 4. 多镜像自动回退（BadMirror 503 -> GoodMirror 200 + SHA-256 校验通过）

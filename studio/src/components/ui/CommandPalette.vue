@@ -22,6 +22,10 @@ const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
+const isMacPlatform =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const shortcutK = isMacPlatform ? "⌘K" : "Ctrl+K";
+
 const query = ref("");
 const activeIdx = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
@@ -143,7 +147,7 @@ function handleKeydown(e: KeyboardEvent) {
 
         <div class="flex items-center justify-between border-t border-border bg-bg-sunken px-3 py-1.5 text-[10px] text-text-muted">
           <span>↑/↓ 选择 · Enter 执行</span>
-          <span>Ctrl+K 打开/关闭</span>
+          <span>{{ shortcutK }} 打开/关闭</span>
         </div>
       </div>
     </div>

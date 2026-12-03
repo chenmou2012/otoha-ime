@@ -15,7 +15,9 @@ use crate::updater::{
     },
 };
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Command, sync::Arc, time::Duration};
+#[cfg(any(windows, target_os = "linux"))]
+use std::process::Command;
+use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use tauri::{
     AppHandle, Emitter, Manager, State,
     image::Image,
@@ -1178,7 +1180,11 @@ async fn apply_windows_app_update(
         tokio::time::sleep(Duration::from_millis(300)).await;
         app_exit.exit(0);
     });
-    Ok(json!({"ok": true, "message": "已启动 Windows 安装升级程序"}))
+    #[cfg(target_os = "macos")]
+    let msg = "已打开 macOS 安装升级程序";
+    #[cfg(not(target_os = "macos"))]
+    let msg = "已启动 Windows 安装升级程序";
+    Ok(json!({"ok": true, "message": msg}))
 }
 
 #[tauri::command]
@@ -1189,7 +1195,11 @@ async fn launch_windows_uninstaller(app: AppHandle) -> Result<Value, String> {
         tokio::time::sleep(Duration::from_millis(300)).await;
         app_exit.exit(0);
     });
-    Ok(json!({"ok": true, "message": "已拉起 Otoha Windows 卸载程序"}))
+    #[cfg(target_os = "macos")]
+    let msg = "已启动 Otoha macOS 卸载流程";
+    #[cfg(not(target_os = "macos"))]
+    let msg = "已拉起 Otoha Windows 卸载程序";
+    Ok(json!({"ok": true, "message": msg}))
 }
 
 #[tauri::command]
@@ -1419,8 +1429,20 @@ pub fn run() {
             dismiss_announcement,
             open_external_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Otoha Studio 桌面应用失败");
+        .build(tauri::generate_context!())
+        .expect("构建 Otoha Studio 桌面应用失败")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                show_main_window(app_handle);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }
 
 #[cfg(test)]

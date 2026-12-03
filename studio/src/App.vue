@@ -114,6 +114,11 @@ const { theme, toggleTheme } = useTheme();
 const { hydrateFromDisk, persist: persistUiPrefs } = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
+const isMacPlatform =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const shortcutK = isMacPlatform ? "⌘K" : "Ctrl+K";
+const shortcutB = isMacPlatform ? "⌘B" : "Ctrl+B";
+
 const sidebarCollapsed = ref(false);
 const paletteOpen = ref(false);
 const online = ref(false);
@@ -271,7 +276,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     id: "ui:sidebar",
     group: "系统",
     label: sidebarCollapsed.value ? "展开侧边导航栏" : "收起侧边导航栏",
-    hint: "Ctrl+B",
+    hint: shortcutB,
     keywords: "sidebar nav collapse expand 侧边栏",
     run: () => {
       sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -955,7 +960,7 @@ onBeforeUnmount(() => {
         <div class="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            :title="sidebarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'"
+            :title="sidebarCollapsed ? `展开侧栏 (${shortcutB})` : `收起侧栏 (${shortcutB})`"
             class="rounded-[6px] p-1.5 text-text-muted transition-colors hover:bg-bg-sunken hover:text-text"
             @click="sidebarCollapsed = !sidebarCollapsed"
           >
@@ -976,7 +981,7 @@ onBeforeUnmount(() => {
             <span class="truncate">快速搜索设置或命令…</span>
           </span>
           <kbd class="shrink-0 rounded-[4px] border border-border bg-bg-panel px-1.5 py-px text-[10px] text-text-muted">
-            Ctrl+K
+            {{ shortcutK }}
           </kbd>
         </button>
 

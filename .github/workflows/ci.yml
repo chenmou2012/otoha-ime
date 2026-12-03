@@ -142,3 +142,55 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --locked --all-targets --workspace -- -D warnings
+
+  macos-compile-and-test:
+    name: macOS Runtime, Studio & InputMethodKit Check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-ci
+      - name: Validate macOS shell scripts syntax
+        run: |
+          bash -n macos/build.sh macos/install.sh macos/uninstall.sh \
+            packaging/macos/fetch-ort-macos.sh \
+            packaging/macos/build-pkg.sh \
+            packaging/macos/install-release.sh
+      - name: Build Vue 3 frontend (for Tauri embed check)
+        working-directory: studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Run full workspace tests on macOS
+        run: cargo test --locked --workspace --lib --tests
+      - name: Run full workspace Clippy on macOS
+        run: cargo clippy --locked --all-targets --workspace -- -D warnings
+      - name: Build Swift InputMethodKit frontend & run IPC smoke test
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          swiftc -typecheck -swift-version 5 -sdk "$SDK_PATH" \
+            -framework Cocoa -framework InputMethodKit -framework Carbon \
+            macos/Sources/OtohaTypes.swift \
+            macos/Sources/OtohaIPC.swift \
+            macos/Sources/CandidatePanel.swift \
+            macos/Sources/OtohaInputController.swift \
+            macos/Sources/main.swift
+          cargo build --locked -p otoha-runtime
+          swiftc -swift-version 5 -sdk "$SDK_PATH" \
+            macos/Sources/OtohaTypes.swift \
+            macos/Sources/OtohaIPC.swift \
+            macos/Tests/ipc_smoke_test.swift \
+            -o /tmp/otoha-macos-ipc-smoke
+          /tmp/otoha-macos-ipc-smoke "$PWD/target/debug/otoha-runtime"

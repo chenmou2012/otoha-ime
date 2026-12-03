@@ -51,8 +51,11 @@ final class CandidatePanelController {
     }
 
     func update(snapshot: CandidatePanelSnapshot, anchorRect: NSRect) {
-        let size = contentView.update(snapshot: snapshot)
-        let origin = computeOrigin(panelSize: size, anchorRect: anchorRect)
+        let screen = targetScreen(for: anchorRect)
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxAllowedWidth = max(360, floor(visible.width * 0.85))
+        let size = contentView.update(snapshot: snapshot, maxAllowedWidth: maxAllowedWidth)
+        let origin = computeOrigin(panelSize: size, anchorRect: anchorRect, visible: visible)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         if !panel.isVisible {
             panel.orderFrontRegardless()
@@ -65,22 +68,26 @@ final class CandidatePanelController {
         }
     }
 
-    /// 根据宿主光标矩形与所在屏幕边界计算候选窗最佳位置，避免溢出屏幕边缘。
-    private func computeOrigin(panelSize: NSSize, anchorRect: NSRect) -> NSPoint {
+    private func targetScreen(for anchorRect: NSRect) -> NSScreen? {
         let screens = NSScreen.screens
-        let targetScreen = screens.first(where: { $0.frame.contains(anchorRect.origin) })
+        let refPoint = (anchorRect == .zero) ? NSEvent.mouseLocation : anchorRect.origin
+        return screens.first(where: { $0.frame.contains(refPoint) })
             ?? NSScreen.main
             ?? screens.first
-        let visible = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
 
+    /// 根据宿主光标矩形与所在屏幕边界计算候选窗最佳位置，避免溢出屏幕边缘。
+    private func computeOrigin(panelSize: NSSize, anchorRect: NSRect, visible: NSRect) -> NSPoint {
         let gap: CGFloat = 6
         let margin: CGFloat = 8
 
         var x: CGFloat
         var y: CGFloat
         if anchorRect == .zero {
-            x = visible.midX - panelSize.width / 2
-            y = visible.midY - panelSize.height / 2
+            // 部分非原生宿主未返回光标坐标时回退至鼠标指针附近，避免弹窗遮挡屏幕正中内容。
+            let mouse = NSEvent.mouseLocation
+            x = mouse.x + 12
+            y = mouse.y - panelSize.height - 16
         } else {
             x = anchorRect.minX
             // 默认置于光标下方；若下方空间不足则翻转至光标上方。
@@ -115,6 +122,7 @@ private final class CandidateContentView: NSView {
         let rect: NSRect
         let label: String
         let text: NSAttributedString
+        let textWidth: CGFloat
         let comment: String
         let highlighted: Bool
     }
@@ -195,7 +203,7 @@ private final class CandidateContentView: NSView {
     private let candHighlightFont = NSFont.systemFont(ofSize: 15.0, weight: .medium)
     private let commentFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
 
-    func update(snapshot: CandidatePanelSnapshot) -> NSSize {
+    func update(snapshot: CandidatePanelSnapshot, maxAllowedWidth: CGFloat = 960) -> NSSize {
         self.snapshot = snapshot
         self.hoveredGlobalIndex = nil
         self.items.removeAll(keepingCapacity: true)
@@ -205,6 +213,9 @@ private final class CandidateContentView: NSView {
         self.pageBadgeText = ""
         self.pageBadgeRect = .zero
         self.dividerY = nil
+
+        let clampedMaxPanelW = max(320, maxAllowedWidth)
+        let maxInnerW = clampedMaxPanelW - padX * 2
 
         let totalPages = max(1, (snapshot.totalCount + snapshot.pageSize - 1) / max(1, snapshot.pageSize))
         let currentPage = (snapshot.pageStart / max(1, snapshot.pageSize)) + 1
@@ -217,17 +228,27 @@ private final class CandidateContentView: NSView {
 
         // 1. 预编辑栏（固定悬浮窗模式）
         if snapshot.showPreeditBar {
+            let pStyle = NSMutableParagraphStyle()
+            pStyle.lineBreakMode = .byTruncatingHead
             let fullPreedit = NSMutableAttributedString()
             if !snapshot.preeditConfirmed.isEmpty {
                 fullPreedit.append(NSAttributedString(
                     string: snapshot.preeditConfirmed,
-                    attributes: [.font: preeditFont, .foregroundColor: primaryTextColor]
+                    attributes: [
+                        .font: preeditFont,
+                        .foregroundColor: primaryTextColor,
+                        .paragraphStyle: pStyle,
+                    ]
                 ))
             }
             if !snapshot.preeditTail.isEmpty {
                 fullPreedit.append(NSAttributedString(
                     string: snapshot.preeditTail,
-                    attributes: [.font: preeditFont, .foregroundColor: accentColor]
+                    attributes: [
+                        .font: preeditFont,
+                        .foregroundColor: accentColor,
+                        .paragraphStyle: pStyle,
+                    ]
                 ))
             }
             if snapshot.preeditCursorUtf8 < snapshot.preeditTail.utf8.count {
@@ -248,26 +269,32 @@ private final class CandidateContentView: NSView {
             let badgeSize = pageBadgeText.isEmpty
                 ? NSSize.zero
                 : (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
-            let headerWidth = pSize.width + (badgeSize.width > 0 ? badgeSize.width + 18 : 0)
+            let badgeReserve = badgeSize.width > 0 ? ceil(badgeSize.width) + 18 : 0
+            let clampedPreeditW = min(ceil(pSize.width), max(80, maxInnerW - badgeReserve))
+            let headerWidth = clampedPreeditW + badgeReserve
             preeditAttr = fullPreedit
-            preeditRect = NSRect(x: padX, y: cursorY, width: ceil(pSize.width), height: ceil(pSize.height))
+            preeditRect = NSRect(x: padX, y: cursorY, width: clampedPreeditW, height: ceil(pSize.height))
+            if let cx = preeditCaretX {
+                preeditCaretX = min(cx, preeditRect.maxX)
+            }
             maxWidth = max(maxWidth, headerWidth + padX * 2)
             cursorY += ceil(pSize.height) + 7
             dividerY = cursorY
             cursorY += 7
         }
 
-        // 2. 候选词排版（横向或纵向）
+        // 2. 候选词排版（横向支持自动折行与单条省略，防止超长句溢出屏幕宽度；纵向亦限宽防溢出）
         let end = min(snapshot.candidates.count, snapshot.pageStart + snapshot.pageSize)
         let slice = snapshot.pageStart < end ? snapshot.candidates[snapshot.pageStart..<end] : []
 
         let itemPadX: CGFloat = 8
         let itemPadY: CGFloat = 4
         let itemGap: CGFloat = 6
+        let rowGap: CGFloat = 4
 
         if snapshot.vertical {
             var rowWidths: [CGFloat] = []
-            var pending: [(Int, String, NSAttributedString, String, Bool, CGFloat, CGFloat)] = []
+            var pending: [(Int, String, NSAttributedString, CGFloat, String, Bool, CGFloat, CGFloat)] = []
             for (offset, cand) in slice.enumerated() {
                 let gIdx = snapshot.pageStart + offset
                 let hi = (gIdx == snapshot.highlightedIndex) && !snapshot.readonlyNotice
@@ -278,31 +305,43 @@ private final class CandidateContentView: NSView {
                 let commentW = cand.comment.isEmpty
                     ? 0
                     : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 6
-                let rowW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                let maxTextW = max(120, maxInnerW - itemPadX * 2 - labelW - commentW)
+                let clampedTextW = min(ceil(textSize.width), maxTextW)
+                let rowW = itemPadX * 2 + labelW + clampedTextW + commentW
                 let rowH = ceil(max(textSize.height, 19)) + itemPadY * 2
                 rowWidths.append(rowW)
-                pending.append((gIdx, label, attr, cand.comment, hi, rowW, rowH))
+                pending.append((gIdx, label, attr, clampedTextW, cand.comment, hi, rowW, rowH))
             }
-            let contentW = max(maxWidth - padX * 2, rowWidths.max() ?? 100)
+            let contentW = min(maxInnerW, max(maxWidth - padX * 2, rowWidths.max() ?? 100))
             maxWidth = max(maxWidth, contentW + padX * 2)
             for p in pending {
-                let rect = NSRect(x: padX - 2, y: cursorY, width: contentW + 4, height: p.6)
+                let rect = NSRect(x: padX - 2, y: cursorY, width: contentW + 4, height: p.7)
                 items.append(ItemLayout(
                     globalIndex: p.0,
                     rect: rect,
                     label: p.1,
                     text: p.2,
-                    comment: p.3,
-                    highlighted: p.4
+                    textWidth: p.3,
+                    comment: p.4,
+                    highlighted: p.5
                 ))
-                cursorY += p.6 + 2
+                cursorY += p.7 + 2
             }
             if !pending.isEmpty {
                 cursorY -= 2
             }
         } else {
+            let badgeExtra: CGFloat = (!snapshot.showPreeditBar && !pageBadgeText.isEmpty)
+                ? ceil((pageBadgeText as NSString).size(withAttributes: [.font: commentFont]).width) + 12
+                : 0
+            let firstRowRightLimit = clampedMaxPanelW - padX - badgeExtra
+            let normalRowRightLimit = clampedMaxPanelW - padX
+
             var x: CGFloat = padX
             var rowH: CGFloat = 28
+            var rowIndex = 0
+            var widestRowEnd: CGFloat = padX + 60
+
             for (offset, cand) in slice.enumerated() {
                 let gIdx = snapshot.pageStart + offset
                 let hi = (gIdx == snapshot.highlightedIndex) && !snapshot.readonlyNotice
@@ -313,8 +352,20 @@ private final class CandidateContentView: NSView {
                 let commentW = cand.comment.isEmpty
                     ? 0
                     : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 5
-                let itemW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                let rowLimit = (rowIndex == 0) ? firstRowRightLimit : normalRowRightLimit
+                let maxItemW = max(140, rowLimit - padX)
+                let maxTextW = max(80, maxItemW - itemPadX * 2 - labelW - commentW)
+                let clampedTextW = min(ceil(textSize.width), maxTextW)
+                let itemW = itemPadX * 2 + labelW + clampedTextW + commentW
                 let itemH = ceil(max(textSize.height, 19)) + itemPadY * 2
+
+                if x > padX && x + itemW > rowLimit {
+                    widestRowEnd = max(widestRowEnd, x - itemGap)
+                    cursorY += rowH + rowGap
+                    rowIndex += 1
+                    x = padX
+                    rowH = 28
+                }
                 rowH = max(rowH, itemH)
                 let rect = NSRect(x: x, y: cursorY, width: itemW, height: itemH)
                 items.append(ItemLayout(
@@ -322,17 +373,18 @@ private final class CandidateContentView: NSView {
                     rect: rect,
                     label: label,
                     text: attr,
+                    textWidth: clampedTextW,
                     comment: cand.comment,
                     highlighted: hi
                 ))
                 x += itemW + itemGap
             }
-            let rowTotalW = max(x - itemGap + padX, padX * 2 + 60)
-            if !snapshot.showPreeditBar && !pageBadgeText.isEmpty {
-                let badgeSize = (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
-                maxWidth = max(maxWidth, rowTotalW + badgeSize.width + 12)
+            widestRowEnd = max(widestRowEnd, x - itemGap)
+            let rowTotalW = max(widestRowEnd + padX, padX * 2 + 60)
+            if rowIndex == 0 && badgeExtra > 0 {
+                maxWidth = min(clampedMaxPanelW, max(maxWidth, rowTotalW + badgeExtra))
             } else {
-                maxWidth = max(maxWidth, rowTotalW)
+                maxWidth = min(clampedMaxPanelW, max(maxWidth, rowTotalW))
             }
             cursorY += rowH
         }
@@ -362,9 +414,15 @@ private final class CandidateContentView: NSView {
     ) -> NSAttributedString {
         let font = highlighted ? candHighlightFont : candFont
         let color = highlighted ? accentColor : primaryTextColor
+        let pStyle = NSMutableParagraphStyle()
+        pStyle.lineBreakMode = .byTruncatingTail
         let attr = NSMutableAttributedString(
             string: cand.text,
-            attributes: [.font: font, .foregroundColor: color]
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: pStyle,
+            ]
         )
         if showUnderline && cand.underlineBytes > 0 {
             let utf16Len = OtohaText.utf16LengthForUtf8Prefix(cand.text, byteLimit: cand.underlineBytes)
@@ -441,8 +499,8 @@ private final class CandidateContentView: NSView {
 
             let tSize = item.text.size()
             let tY = item.rect.midY - tSize.height / 2
-            item.text.draw(at: NSPoint(x: x, y: tY))
-            x += ceil(tSize.width)
+            item.text.draw(in: NSRect(x: x, y: tY, width: item.textWidth, height: ceil(tSize.height)))
+            x += item.textWidth
 
             if !item.comment.isEmpty {
                 x += 5

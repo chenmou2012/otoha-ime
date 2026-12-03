@@ -74,10 +74,16 @@ struct LiveConfig {
         }
         if let v = json["stats_enabled"] as? Bool { statsEnabled = v }
         if let arr = json["excluded_apps"] as? [String] {
-            excludedApps = Set(arr)
+            excludedApps = Set(
+                arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+            )
         }
         if let arr = json["stats_excluded_apps"] as? [String] {
-            statsExcludedApps = Set(arr)
+            statsExcludedApps = Set(
+                arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+            )
         }
         if let v = json["classic_short_lexicon_enabled"] as? Bool {
             classicShortLexiconEnabled = v

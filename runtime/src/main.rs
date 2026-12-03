@@ -15,6 +15,15 @@ fn main() -> Result<()> {
         libc::setrlimit(libc::RLIMIT_CORE, &lim);
     }
 
+    #[cfg(target_os = "macos")]
+    unsafe {
+        // 提升输入法后端线程服务质量，避免在电池或后台状态下被 macOS 调度至低能效核心。
+        let _ = libc::pthread_set_qos_class_self_np(
+            libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            0,
+        );
+    }
+
     #[cfg(windows)]
     unsafe {
         // 提升输入法后端进程调度优先级，避免被系统后台节能策略降频或调度至低能效核心。

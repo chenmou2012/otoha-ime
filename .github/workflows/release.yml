@@ -218,21 +218,99 @@ jobs:
             packaging/dist/Otoha-Setup-*-x64.exe
             packaging/dist/Otoha-Setup-*-x64.sha256
 
+  # 并行任务 3：编译并打包 macOS 原生版本（Otoha.app + Otoha Studio.app + 微软独立 ORT -> .pkg & .tar.gz）
+  build-macos-release:
+    name: Build macOS Release Package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          ARCH="$(uname -m)"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-release-${{ steps.ver.outputs.arch }}
+      - name: Cache ONNX Runtime 1.24.4 (macOS)
+        uses: actions/cache@v4
+        with:
+          path: packaging/macos/work/deps/onnxruntime-osx-${{ steps.ver.outputs.arch }}-1.24.4
+          key: macos-ort-1.24.4-${{ steps.ver.outputs.arch }}-v1
+      - name: Build macOS .pkg and .tar.gz with embedded update config
+        env:
+          OTOHA_VERSION: ${{ steps.ver.outputs.version }}
+          OTOHA_ARCH: ${{ steps.ver.outputs.arch }}
+          OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
+          OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+          OTOHA_GITHUB_VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          if [[ -n "${OTOHA_UPDATE_BASE_URL:-}" ]]; then
+            export OTOHA_UPDATE_BASE_URL="${OTOHA_UPDATE_BASE_URL%/}"
+            echo "==> 已注入默认更新服务基址：${OTOHA_UPDATE_BASE_URL}"
+          fi
+          # 聚合仓库变量中形如 `_<40位十六进制指纹>` 的 OpenPGP 公钥至 OTOHA_UPDATE_PGP_KEYS_JSON
+          MERGED_PGP="$(python3 - <<'PY'
+          import json, os, re
+          pgp_map = {}
+          raw_existing = os.environ.get("OTOHA_UPDATE_PGP_KEYS_JSON", "").strip()
+          if raw_existing:
+              for k, v in json.loads(raw_existing).items():
+                  fk = str(k).strip().upper()
+                  if re.fullmatch(r"[0-9A-F]{40}", fk):
+                      pgp_map[fk] = str(v).replace("\r\n", "\n").strip()
+          raw_vars = os.environ.get("OTOHA_GITHUB_VARS_JSON", "").strip()
+          if raw_vars:
+              for k, v in json.loads(raw_vars).items():
+                  m = re.fullmatch(r"_([0-9A-Fa-f]{40})", str(k))
+                  if m:
+                      armored = str(v).replace("\r\n", "\n").strip()
+                      if armored.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+                          pgp_map[m.group(1).upper()] = armored
+          if pgp_map:
+              print(json.dumps(pgp_map, separators=(",", ":")))
+          PY
+          )"
+          if [[ -n "$MERGED_PGP" ]]; then
+            export OTOHA_UPDATE_PGP_KEYS_JSON="$MERGED_PGP"
+          fi
+          bash packaging/macos/build-pkg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer-${{ steps.ver.outputs.arch }}
+          path: |
+            packaging/macos/dist/Otoha-*-macos-*.pkg
+            packaging/macos/dist/Otoha-*-macos-*.tar.gz
+            packaging/macos/dist/SHA256SUMS-macos-*.txt
+
   publish-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' || inputs.publish_release == true
-    needs: [package-windows-installer]
+    needs: [package-windows-installer, build-macos-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: windows-installer
+          pattern: '*-installer*'
+          merge-multiple: true
           path: release-artifacts
       - name: Generate SHA256SUMS.txt
         working-directory: release-artifacts
         run: |
           rm -f *.sha256
-          sha256sum * > SHA256SUMS.txt
+          sha256sum *.exe *.pkg *.tar.gz 2>/dev/null > SHA256SUMS.txt || sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -240,4 +318,15 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           generate_release_notes: true
           draft: true
+          body: |
+            ### macOS 安装说明（开源未公证构建）
+
+            - **推荐（终端一键安装，免 Gatekeeper 浏览器隔离拦截）**：
+              ```bash
+              curl -fsSL https://raw.githubusercontent.com/sakura-madoromi/otoha-ime/main/packaging/macos/install-release.sh | bash
+              ```
+            - **手动下载 `.pkg` / `.tar.gz`**：如遇到系统提示「已损坏 / 无法验证开发者」，请先在终端清除下载隔离属性后再打开：
+              ```bash
+              xattr -d com.apple.quarantine ~/Downloads/Otoha-*-macos-*.pkg
+              ```
           files: release-artifacts/*
