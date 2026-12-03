@@ -45,8 +45,8 @@ content_type_for() {
 cache_control_for() {
   local f="$1"
   case "$f" in
-    *.pkg.tar.zst|*.pkg.tar.zst.sig|*.deb|*.rpm)
-      # 带版本号的不可变软件包产物，允许 CDN 长效缓存
+    *.pkg.tar.zst|*.pkg.tar.zst.sig|*.deb|*.rpm|*/by-hash/*)
+      # 带版本号的不可变软件包与内容寻址 by-hash 索引，允许 CDN 长效缓存
       echo "public, max-age=31536000, immutable" ;;
     *.asc|*.gpg|*.repo)
       echo "public, max-age=3600" ;;
@@ -59,6 +59,9 @@ cache_control_for() {
 is_metadata_file() {
   local rel="$1"
   case "$rel" in
+    */by-hash/*)
+      # 内容寻址 by-hash 索引必须在 InRelease 之前上传
+      return 1 ;;
     */otoha.db*|*/otoha.files*|*/dists/*|*/repodata/*)
       return 0 ;;
     *)

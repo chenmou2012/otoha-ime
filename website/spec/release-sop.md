@@ -18,7 +18,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 | 源码标签归档 `vX.Y.Z.tar.gz` | 推送 `vX.Y.Z` 标签后由 GitHub 自动生成 | GitHub Tag / AUR / Linux 容器构建源 | SSH FIDO2 签名提交 + 归档 SHA-256 |
 | Windows 安装包 `Otoha-Setup-X.Y.Z-x64.exe` | GitHub Actions [`release.yml`](https://github.com/sakura-madoromi/otoha-ime/blob/main/.github/workflows/release.yml)（`windows-2022`） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `Otoha-Setup-X.Y.Z-x64.sha256`、`SHA256SUMS.txt`、更新目录离线签名 |
 | Arch Linux `pacman` 源 | `packaging/repos/build-arch.sh`（干净 Arch 容器） | Cloudflare R2 `repos/archlinux/x86_64/` | 包体 `.pkg.tar.zst.sig` + 实体化 `otoha.db.sig` / `otoha.files.sig` |
-| Ubuntu / Debian `APT` 源 | `packaging/repos/build-apt.sh`（`noble` / `resolute` / `trixie`） | Cloudflare R2 `repos/apt/` | `InRelease` + `Release.gpg`（SHA-256 OpenPGP） |
+| Ubuntu / Debian `APT` 源 | `packaging/repos/build-apt.sh`（`noble` / `resolute` / `trixie`，启用 `Acquire-By-Hash: yes`） | Cloudflare R2 `repos/apt/` | `InRelease` + `Release.gpg` + 不可变 `by-hash/` 索引 |
 | Fedora `DNF / RPM` 源 | `packaging/repos/build-rpm.sh`（Fedora `43` / `44` / `45`） | Cloudflare R2 `repos/rpm/` | `rpmsign` 包签名 + `repomd.xml.asc` |
 | AUR 包声明 | `packaging/aur/otoha/{PKGBUILD,.SRCINFO}` | `otoha-ime` 仓库（及 AUR 同步） | 回填 `vX.Y.Z.tar.gz` 真实 SHA-256 |
 | 更新与统计 Worker | `services/update-server/`（仅后端变更时部署） | Cloudflare Workers（`otoha-api.xyber-nova.space`） | 本地隔离配置部署，严禁将真实 `wrangler.toml` 入库 |

@@ -378,10 +378,12 @@ CTRL
     "$builder_img" \
     bash -euo pipefail -c '
       cd /repo
+      rm -rf "dists/${SUITE}/main/binary-amd64/by-hash"
       rm -f "dists/${SUITE}/main/binary-amd64/Packages" "dists/${SUITE}/main/binary-amd64/Packages.gz"
       dpkg-scanpackages --multiversion "pool/main/o/otoha/${SUITE}" > "dists/${SUITE}/main/binary-amd64/Packages"
       gzip -k -9 -f "dists/${SUITE}/main/binary-amd64/Packages"
       rm -f "dists/${SUITE}/Release" "dists/${SUITE}/Release.gpg" "dists/${SUITE}/InRelease"
+      # 开启 Acquire-By-Hash=yes：APT 客户端直接按 SHA-256 内容寻址拉取不可变索引，彻底免疫 CDN 边缘缓存失配
       apt-ftparchive \
         -o APT::FTPArchive::Release::Origin="Otoha" \
         -o APT::FTPArchive::Release::Label="Otoha" \
@@ -389,8 +391,15 @@ CTRL
         -o APT::FTPArchive::Release::Codename="${SUITE}" \
         -o APT::FTPArchive::Release::Architectures="amd64" \
         -o APT::FTPArchive::Release::Components="main" \
+        -o APT::FTPArchive::Release::Acquire-By-Hash="yes" \
         -o APT::FTPArchive::Release::Description="Otoha 音羽本地神经网络中文输入法官方 APT 软件源 (${SUITE})" \
         release "dists/${SUITE}" > "dists/${SUITE}/Release"
+      mkdir -p "dists/${SUITE}/main/binary-amd64/by-hash/SHA256" "dists/${SUITE}/main/binary-amd64/by-hash/SHA512"
+      for idx in Packages Packages.gz; do
+        src="dists/${SUITE}/main/binary-amd64/${idx}"
+        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA256/$(sha256sum "$src" | awk '{print $1}')"
+        cp -f "$src" "dists/${SUITE}/main/binary-amd64/by-hash/SHA512/$(sha512sum "$src" | awk '{print $1}')"
+      done
     '
 }
 
