@@ -11,13 +11,14 @@ Linux 端提供原生 Fcitx5 5.1+ 插件 `fcitx5-otoha`，通过当前用户私�
 
 ## 1. 拆分包构成
 
-所有发行版保持一致的 4 包结构：
+所有发行版保持一致的 5 包结构：
 
 | 包名 | 内容 |
 | :--- | :--- |
-| `otoha` | 元包，同时安装 `otoha-runtime`、`otoha-studio` 与 `fcitx5-otoha` |
-| `otoha-runtime` | 本地 ONNX 推理与编排守护进程、`systemd` 用户服务单元 |
-| `otoha-studio` | Tauri 2 系统托盘与控制面板（含桌面启动项） |
+| `otoha` | 元包，同时安装 `otoha-runtime`、`otoha-ctl`、`otoha-studio` 与 `fcitx5-otoha` |
+| `otoha-runtime` | 本地 ONNX 推理与编排守护进程、`systemd` 用户服务单元（`otoha-worker.service`） |
+| `otoha-ctl` | 必装控制面 `otohactl` 与 `systemd` 用户定时器（`otoha-update.service` / `otoha-update.timer`） |
+| `otoha-studio` | 按需启动的 Tauri 2 图形控制面板（不含网络库，也不写全局开机自启） |
 | `fcitx5-otoha` | 原生 Fcitx5 5.1+ 插件及 `otoha-light` / `otoha-dark` 候选框主题 |
 
 Arch Linux 版直接复用官方 `[extra]` 源中的 `onnxruntime`；Ubuntu、Debian 与 Fedora 的 `otoha-runtime` 包内附微软官方 ONNX Runtime 1.24.4 私有动态库至 `/usr/lib/otoha/`（Fedora 为 `/usr/lib64/otoha/`），不会改动系统公共库目录。
@@ -91,11 +92,11 @@ sudo dnf install -y otoha
 ## 3. 启动服务、配置 Fcitx5 与加载模型
 
 ```bash
-# 1. 启用并启动用户级推理守护进程
-systemctl --user enable --now otoha-worker.service
+# 1. 启用并启动用户级推理守护进程与定时更新检查器（或直接执行 otohactl service install）
+systemctl --user enable --now otoha-worker.service otoha-update.timer
 
-# 2. 检查守护进程运行状态
-otoha-runtime status
+# 2. 检查守护进程与服务运行状态
+otohactl status
 ```
 
 接着在 Fcitx5 中启用插件并加载模型：
@@ -116,10 +117,10 @@ otoha-runtime status
 主程序更新由系统包管理器负责，Otoha Studio 不会直接改写 `/usr` 下由包管理器托管的文件：
 
 - **Arch Linux**：`sudo pacman -Syu`（卸载：`sudo pacman -Rns otoha`）
-- **Ubuntu / Debian**：`sudo apt update && sudo apt upgrade`（卸载：`sudo apt remove otoha otoha-runtime otoha-studio fcitx5-otoha`）
-- **Fedora**：`sudo dnf upgrade`（卸载：`sudo dnf remove otoha otoha-runtime otoha-studio fcitx5-otoha`）
+- **Ubuntu / Debian**：`sudo apt update && sudo apt upgrade`（卸载：`sudo apt remove otoha otoha-runtime otoha-ctl otoha-studio fcitx5-otoha`）
+- **Fedora**：`sudo dnf upgrade`（卸载：`sudo dnf remove otoha otoha-runtime otoha-ctl otoha-studio fcitx5-otoha`）
 
-升级后建议执行 `systemctl --user daemon-reload && systemctl --user restart otoha-worker.service` 以加载新版运行时。
+升级后建议执行 `otohactl service restart`（或 `systemctl --user daemon-reload && systemctl --user restart otoha-worker.service`）以加载新版运行时。
 
 ## 5. 其他 Linux 发行版与源码构建
 

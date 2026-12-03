@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Windows 10/11 一键构建 Otoha 音羽输入法 (over Rime + Weasel) 安装包（不含模型权重）。
 
@@ -40,22 +40,26 @@ if (Test-Path $StageDir) {
 New-Item -ItemType Directory -Force -Path $WorkDir, $StageDir, $DistDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "bin"), (Join-Path $StageDir "weasel"), (Join-Path $StageDir "licenses") | Out-Null
 
-# 1 & 3. 编译或复用预构建 otoha-runtime.exe 与 otoha-studio.exe（从源码构建时合并为单次 workspace 编译，避免共享依赖编译两遍）
+# 1 & 3. 编译或复用预构建 otoha-runtime.exe、otohactl.exe、otoha-launch.exe 与 otoha-studio.exe
 $HasPrebuiltRust = (
   -not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and
   (Test-Path (Join-Path $PrebuiltBinDir "otoha-runtime.exe")) -and
+  (Test-Path (Join-Path $PrebuiltBinDir "otohactl.exe")) -and
+  (Test-Path (Join-Path $PrebuiltBinDir "otoha-launch.exe")) -and
   (Test-Path (Join-Path $PrebuiltBinDir "otoha-studio.exe"))
 )
 if ($HasPrebuiltRust) {
-  Write-Host "==> [1/5] 复用预构建 otoha-runtime.exe 与 otoha-studio.exe：$PrebuiltBinDir"
+  Write-Host "==> [1/5] 复用预构建 Rust 二进制（runtime / otohactl / launch / studio）：$PrebuiltBinDir"
   Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-runtime.exe") (Join-Path $StageDir "bin\otoha-runtime.exe")
+  Copy-Item -Force (Join-Path $PrebuiltBinDir "otohactl.exe") (Join-Path $StageDir "bin\otohactl.exe")
+  Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-launch.exe") (Join-Path $StageDir "bin\otoha-launch.exe")
   Copy-Item -Force (Join-Path $PrebuiltBinDir "otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
   $PrebuiltWv2 = Join-Path $PrebuiltBinDir "WebView2Loader.dll"
   if (Test-Path $PrebuiltWv2) {
     Copy-Item -Force $PrebuiltWv2 (Join-Path $StageDir "bin\WebView2Loader.dll")
   }
 } else {
-  Write-Host "==> [1/5] 构建 Otoha Studio Vue 前端并合并编译 Rust 运行时与控制面板..."
+  Write-Host "==> [1/5] 构建 Otoha Studio Vue 前端并编译 Rust 运行时、控制面与图形面板..."
   Push-Location (Join-Path $RepoRoot "apps\studio")
   try {
     & pnpm install --frozen-lockfile
@@ -65,9 +69,11 @@ if ($HasPrebuiltRust) {
   } finally {
     Pop-Location
   }
-  & cargo build --release --locked -p otoha-runtime -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
-  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime.exe / otoha-studio.exe 失败" }
+  & cargo build --release --locked -p otoha-runtime -p otoha-ctl -p otoha-studio --manifest-path (Join-Path $RepoRoot "Cargo.toml")
+  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-runtime / otohactl / otoha-studio 失败" }
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-runtime.exe") (Join-Path $StageDir "bin\otoha-runtime.exe")
+  Copy-Item -Force (Join-Path $RepoRoot "target\release\otohactl.exe") (Join-Path $StageDir "bin\otohactl.exe")
+  Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-launch.exe") (Join-Path $StageDir "bin\otoha-launch.exe")
   Copy-Item -Force (Join-Path $RepoRoot "target\release\otoha-studio.exe") (Join-Path $StageDir "bin\otoha-studio.exe")
   $BuiltWv2 = Join-Path $RepoRoot "target\release\WebView2Loader.dll"
   if (Test-Path $BuiltWv2) {

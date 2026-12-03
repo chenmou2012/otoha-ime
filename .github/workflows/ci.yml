@@ -23,15 +23,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Audit otoha-runtime zero network dependencies
         run: |
-          if cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|isahc|pgp)\b'; then
-            echo "错误：otoha-runtime 禁止引入任何 HTTP/网络依赖！"
+          if cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+            echo "错误：otoha-runtime 禁止引入任何 HTTP/网络/控制面依赖！"
             exit 1
           fi
           echo "OK: otoha-runtime 保持 100% 物理零网络依赖"
-      - name: Run unit & integration tests
-        run: cargo test --locked -p otoha-protocol -p otoha-runtime
-      - name: Run clippy
-        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -- -D warnings
+      - name: Run unit & integration tests (protocol, runtime, ctl)
+        run: cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
+      - name: Run clippy (protocol, runtime, ctl)
+        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
 
   studio-frontend-and-rust:
     name: Otoha Studio Frontend & Tauri Tests (Linux)
@@ -59,6 +59,13 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+      - name: Audit otoha-studio zero direct network dependencies
+        run: |
+          if cargo tree -p otoha-studio | grep -iE '\b(reqwest|hyper|rustls|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+            echo "错误：otoha-studio 禁止直接引入网络/验签依赖（请经 otohactl 子进程执行）！"
+            exit 1
+          fi
+          echo "OK: otoha-studio 保持零直接网络依赖"
       - name: Run Tauri Rust tests & clippy
         run: |
           cargo test --locked -p otoha-studio

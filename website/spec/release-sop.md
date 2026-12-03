@@ -41,7 +41,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 
 版本号修改必须先获得发版授权。将程序版本号升级为 `X.Y.Z` 时，需同步更新以下全部文件（完整清单由 [`tools/check-release-consistency.sh`](https://github.com/sakura-madoromi/otoha-ime/blob/main/tools/check-release-consistency.sh) 自动核验）：
 
-- **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`crates/otoha-runtime/Cargo.toml`、`apps/studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
+- **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`crates/otoha-runtime/Cargo.toml`、`crates/otoha-ctl/Cargo.toml`、`apps/studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
 - **原生输入法前端**：`frontends/fcitx5/CMakeLists.txt`、`frontends/fcitx5/otoha-addon.conf`、`frontends/windows-weasel/otoha.schema.yaml`、`frontends/macos/Info.plist`（`CFBundleShortVersionString` 与 `CFBundleVersion`）、`frontends/macos/Tests/ipc_smoke_test.swift`。
 - **Otoha Studio 与更新服务**：`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`services/update-server/package.json`，以及 Studio 离线默认回退文案（`apps/studio/src/App.vue`、`apps/studio/src/views/ModelsView.vue`、`apps/studio/src/components/ui/ConsentDialog.vue`）。
 - **安装包与工作流默认值**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
@@ -64,7 +64,7 @@ cargo update --workspace --offline
 # 3. 全量 Rust 单元测试、集成测试、严格 Clippy 与 Windows 目标交叉检查
 cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
-cargo check --locked --target x86_64-pc-windows-gnu -p otoha-studio --lib
+cargo check --locked --target x86_64-pc-windows-gnu -p otoha-ctl -p otoha-studio --lib
 
 # 4. Linux Fcitx5 原生插件编译与无头测试
 cmake -S frontends/fcitx5 -B /tmp/otoha-fcitx5-release-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -72,7 +72,7 @@ cmake --build /tmp/otoha-fcitx5-release-check
 ctest --test-dir /tmp/otoha-fcitx5-release-check --output-on-failure
 rm -rf /tmp/otoha-fcitx5-release-check
 
-# 5. 发版一致性与 otoha-runtime 零网络依赖检查
+# 5. 发版一致性与双重零网络依赖检查（otoha-runtime + otoha-studio）
 #    （注：发 Tag 前若 website/data/releases.json 尚未同步，可先核对除该项外其余全部 OK）
 ./tools/check-release-consistency.sh --expected-version X.Y.Z --check-zero-net
 ```

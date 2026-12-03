@@ -39,27 +39,34 @@ fi
 read -r -d '' verify_runtime_snippet <<'VERIFY' || true
 set -euo pipefail
 test -x /usr/bin/otoha-runtime
+test -x /usr/bin/otohactl
 test -x /usr/bin/otoha-studio
 test -f /usr/lib/systemd/user/otoha-worker.service
+test -f /usr/lib/systemd/user/otoha-update.service
+test -f /usr/lib/systemd/user/otoha-update.timer
 test -f /usr/share/fcitx5/addon/otoha.conf
 test -f /usr/share/fcitx5/inputmethod/otoha.conf
 test -f /usr/share/fcitx5/themes/otoha-light/theme.conf
 test -f /usr/share/fcitx5/themes/otoha-dark/theme.conf
 test -f /usr/share/applications/otoha-studio.desktop
-test -f /etc/xdg/autostart/otoha-studio.desktop
+! test -e /etc/xdg/autostart/otoha-studio.desktop
 
 libotoha="$(find /usr/lib /usr/lib64 -path '*/fcitx5/libotoha.so' 2>/dev/null | head -n1)"
 test -n "$libotoha"
 ldd "$libotoha" | grep -q libFcitx5Core
 ! ldd "$libotoha" | grep -q "not found"
+! ldd /usr/bin/otohactl | grep -q "not found"
 ! ldd /usr/bin/otoha-studio | grep -q "not found"
-grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
-grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otoha-studio
+grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otohactl
+grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otohactl
+! grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
+! grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otoha-studio
 
 export XDG_RUNTIME_DIR="/tmp/otoha-run"
 export XDG_CONFIG_HOME="/tmp/otoha-cfg"
 export XDG_DATA_HOME="/tmp/otoha-data"
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+export XDG_STATE_HOME="/tmp/otoha-state"
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
 
 /usr/bin/otoha-runtime serve --auto >/tmp/worker.log 2>&1 &
@@ -67,19 +74,23 @@ wpid=$!
 trap 'kill $wpid 2>/dev/null || true' EXIT
 
 for _ in $(seq 1 50); do
-  if otoha-runtime status >/tmp/status.json 2>/dev/null; then
+  if otohactl status --json >/tmp/status.json 2>/dev/null; then
     break
   fi
   sleep 0.1
 done
 cat /tmp/status.json
 
+# 未授权状态下 update tick 必须静默返回且不触网
+otohactl update tick --json >/tmp/tick.json
+otohactl snapshot --json >/tmp/snapshot.json
+
 if [[ -f /tmp/test-model.omp ]]; then
-  otoha-runtime import /tmp/test-model.omp
+  otohactl model import /tmp/test-model.omp --json >/tmp/import.json
   otoha-runtime compose wshizgr >/tmp/compose.json
   cat /tmp/compose.json
-  otoha-runtime diagnostics >/tmp/diag.json
-  python3 - /tmp/compose.json /tmp/diag.json <<'PY'
+  otohactl doctor --json >/tmp/diag.json
+  python3 - /tmp/compose.json /tmp/diag.json /tmp/tick.json /tmp/snapshot.json <<'PY'
 import json, sys
 comp = json.load(open(sys.argv[1]))
 assert comp["error"] is None, comp
@@ -89,11 +100,15 @@ assert diag["ok"] is True, diag
 by_id = {c["id"]: c for c in diag["checks"]}
 assert by_id["ort"]["status"] == "ok", by_id["ort"]
 assert by_id["rime_adapter"]["status"] == "ok", by_id["rime_adapter"]
+tick = json.load(open(sys.argv[3]))
+assert tick.get("skipped") is True and tick.get("reason") == "consent_required", tick
+snap = json.load(open(sys.argv[4]))
+assert snap["runtime_online"] is True, snap
 print("OK:", by_id["ort"]["detail"], "|", by_id["rime_adapter"]["detail"])
 PY
 fi
 
-otoha-runtime shutdown
+otohactl service stop --json >/dev/null || otoha-runtime shutdown
 wait "$wpid"
 VERIFY
 

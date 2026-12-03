@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在干净 Arch Linux Docker 容器中基于 packaging/aur/otoha/PKGBUILD 构建 4 个二进制包，
+# 在干净 Arch Linux Docker 容器中基于 packaging/aur/otoha/PKGBUILD 构建 5 个二进制包，
 # 并导出至静态软件源暂存目录（不含 debug 符号包，签名由宿主机 sign-repos.sh 统一执行）。
 #
 # 许可证：GPL-3.0-or-later
@@ -77,7 +77,7 @@ docker run --rm \
     fi
   '
 
-# 清理旧产物并拷贝本次构建出的 4 个软件包
+# 清理旧产物并拷贝本次构建出的 5 个软件包
 rm -f "$out_dir"/*.pkg.tar.zst "$out_dir"/*.pkg.tar.zst.sig \
       "$out_dir"/otoha.db* "$out_dir"/otoha.files*
 cp -f "$work_dir/out"/*.pkg.tar.zst "$out_dir/"

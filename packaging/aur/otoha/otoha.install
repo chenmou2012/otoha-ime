@@ -1,10 +1,12 @@
 post_install() {
   cat <<'EOF'
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
-  1. 启动后台推理服务：
-       systemctl --user enable --now otoha-worker.service
+  1. 启用后台推理服务：
+       otohactl service install
   2. 获取首个 .omp 模型包：
-       启动 Otoha Studio，在模型页面在线下载并启用官方推荐的 .omp 模型包（或手动导入离线 .omp 文件）。
+       - 命令行：otohactl update consent --allow-check && otohactl update check && otohactl model install
+       - 或离线导入：otohactl model import /path/to/otoha-*.omp --switch
+       - 或启动 Otoha Studio 在模型页面在线获取。
   3. 重载 Fcitx5 并在 fcitx5-configtool 中添加「Otoha（音羽）」输入法：
        - X11 下可执行 fcitx5 -r -d；
        - KDE/Wayland 下请在系统设置重新启用虚拟键盘或注销重登。
@@ -15,7 +17,7 @@ EOF
 post_upgrade() {
   cat <<'EOF'
 ==> Otoha 音羽输入法已升级，建议重启后台服务与 Fcitx5 以加载新版本：
-       systemctl --user daemon-reload && systemctl --user restart otoha-worker.service
+       systemctl --user daemon-reload && otohactl service restart
        # X11 下可执行 fcitx5 -r -d；KDE/Wayland 请在系统设置重新启用虚拟键盘或注销重登
 EOF
 }

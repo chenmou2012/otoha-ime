@@ -19,15 +19,24 @@ fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
-echo "[1/4] 编译 otoha-runtime（release）..."
+echo "[1/4] 编译 otoha-runtime 与控制面 otohactl（release）..."
 cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
+KEYS_JSON="$ROOT/packaging/aur/otoha/otoha-release-keys.json"
+if [[ -z "${OTOHA_UPDATE_BASE_URL:-}" ]]; then
+  export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"
+fi
+if [[ -z "${OTOHA_UPDATE_PGP_KEYS_JSON:-}" && -f "$KEYS_JSON" ]]; then
+  export OTOHA_UPDATE_PGP_KEYS_JSON="$(< "$KEYS_JSON")"
+fi
+cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
 echo "[2/4] 组装 Otoha.app 目录结构与图标资源..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_BIN_DIR" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/target/release/otoha-runtime" "$MACOS_BIN_DIR/otoha-runtime"
-chmod 755 "$MACOS_BIN_DIR/otoha-runtime"
+cp "$ROOT/target/release/otohactl" "$MACOS_BIN_DIR/otohactl"
+chmod 755 "$MACOS_BIN_DIR/otoha-runtime" "$MACOS_BIN_DIR/otohactl"
 
 ICON_SRC="$ROOT/apps/studio/src-tauri/icons/icon.png"
 if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then

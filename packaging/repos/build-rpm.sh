@@ -155,32 +155,43 @@ Source2:        libonnxruntime.so
 Source3:        LICENSE-ONNXRUNTIME-MIT
 
 Requires:       otoha-runtime = %{version}-%{release}
+Requires:       otoha-ctl = %{version}-%{release}
 Requires:       otoha-studio = %{version}-%{release}
 Requires:       fcitx5-otoha = %{version}-%{release}
 
 %description
-音羽本地神经网络中文输入法完整套件元包，自动安装 otoha-runtime、otoha-studio 与 fcitx5-otoha。
+音羽本地神经网络中文输入法完整套件元包，自动安装 otoha-runtime、otoha-ctl、otoha-studio 与 fcitx5-otoha。
 
 %package runtime
-Summary:        音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0）
+Summary:        音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0，纯离线）
 Requires:       libstdc++
 Requires:       libgcc
 
 %description runtime
 纯本地离线单核 CPU 神经整句推理守护进程，内置兼容的 ONNX Runtime @ORT_VER@ 私有动态库。
 
-%package studio
-Summary:        音羽输入法桌面系统托盘、在线模型管理与设置控制面板
+%package ctl
+Summary:        音羽输入法统一控制面命令行工具（otohactl）
 Requires:       otoha-runtime = %{version}-%{release}
+Requires:       ca-certificates
+
+%description ctl
+提供服务托管、离线/在线模型包管理、体检诊断与签名更新目录周期性检查。
+
+%package studio
+Summary:        音羽输入法可选桌面图形控制面板
+Requires:       otoha-runtime = %{version}-%{release}
+Requires:       otoha-ctl = %{version}-%{release}
 Requires:       hicolor-icon-theme
 Requires:       libayatana-appindicator-gtk3
 
 %description studio
-提供 .omp 神经模型在线下载校验、热切换、输入方案配置与本地统计看板。
+底层统一调用 otohactl，提供模型管理、输入方案配置与本地统计看板。
 
 %package -n fcitx5-otoha
 Summary:        音羽原生直连 Fcitx5 输入法插件（含极光深浅主题）
 Requires:       otoha-runtime = %{version}-%{release}
+Requires:       otoha-ctl = %{version}-%{release}
 Requires:       fcitx5 >= 5.1
 
 %description -n fcitx5-otoha
@@ -197,14 +208,17 @@ export CARGO_TARGET_DIR=target
 # 1. 构建 otoha-runtime
 cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
 
-# 2. 构建 otoha-studio（注入官方更新地址与双 OpenPGP 公钥）
+# 2. 构建唯一控制面 otohactl（注入官方更新地址与双 OpenPGP 公钥）
+OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space" \
+OTOHA_UPDATE_PGP_KEYS_JSON="$(< %{SOURCE1})" \
+  cargo build --locked --release -p otoha-ctl --bin otohactl --manifest-path Cargo.toml
+
+# 3. 构建 otoha-studio（零直接网络依赖）
 (
   cd apps/studio
   pnpm install --frozen-lockfile --store-dir /root/.pnpm-store
   pnpm build
 )
-export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"
-export OTOHA_UPDATE_PGP_KEYS_JSON="$(< %{SOURCE1})"
 cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
 # 3. 构建 fcitx5-otoha 原生插件并运行测试
@@ -224,10 +238,14 @@ install -Dm644 %{SOURCE2} %{buildroot}%{_libdir}/otoha/libonnxruntime.so.@ORT_VE
 ln -s libonnxruntime.so.@ORT_VER@ %{buildroot}%{_libdir}/otoha/libonnxruntime.so.1
 install -Dm644 packaging/systemd/otoha-worker.service %{buildroot}%{_prefix}/lib/systemd/user/otoha-worker.service
 
+# ── otoha-ctl ──
+install -Dm755 target/release/otohactl %{buildroot}%{_bindir}/otohactl
+install -Dm644 packaging/systemd/otoha-update.service %{buildroot}%{_prefix}/lib/systemd/user/otoha-update.service
+install -Dm644 packaging/systemd/otoha-update.timer %{buildroot}%{_prefix}/lib/systemd/user/otoha-update.timer
+
 # ── otoha-studio ──
 install -Dm755 target/release/otoha-studio %{buildroot}%{_bindir}/otoha-studio
 install -Dm644 apps/studio/otoha-studio.desktop %{buildroot}%{_datadir}/applications/otoha-studio.desktop
-install -Dm644 apps/studio/otoha-studio-autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/otoha-studio.desktop
 install -Dm644 apps/studio/src-tauri/icons/32x32.png %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/otoha-studio.png
 install -Dm644 apps/studio/src-tauri/icons/128x128.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/otoha-studio.png
 install -Dm644 apps/studio/src-tauri/icons/128x128@2x.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/otoha-studio.png
@@ -243,10 +261,11 @@ done
 %post -n fcitx5-otoha
 cat <<'MSG'
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
-  1. 启动后台推理服务：
-       systemctl --user enable --now otoha-worker.service
+  1. 启用后台推理服务：
+       otohactl service install
   2. 获取首个 .omp 模型包：
-       启动 Otoha Studio，在「模型管理」页面在线下载并启用官方模型包（或导入离线 .omp 文件）。
+       otohactl update consent --allow-check && otohactl update check && otohactl model install
+       （也可运行 otohactl model import /path/to/otoha-*.omp --switch 或打开 Otoha Studio 导入）
   3. 重载 Fcitx5 并在 fcitx5-configtool 中添加「Otoha（音羽）」输入法（主题可选 otoha-light / otoha-dark）。
 MSG
 
@@ -263,11 +282,16 @@ MSG
 %{_bindir}/otoha-runtime
 %{_prefix}/lib/systemd/user/otoha-worker.service
 
+%files ctl
+%license NOTICE
+%{_bindir}/otohactl
+%{_prefix}/lib/systemd/user/otoha-update.service
+%{_prefix}/lib/systemd/user/otoha-update.timer
+
 %files studio
 %license NOTICE
 %{_bindir}/otoha-studio
 %{_datadir}/applications/otoha-studio.desktop
-%config(noreplace) %{_sysconfdir}/xdg/autostart/otoha-studio.desktop
 %{_datadir}/icons/hicolor/32x32/apps/otoha-studio.png
 %{_datadir}/icons/hicolor/128x128/apps/otoha-studio.png
 %{_datadir}/icons/hicolor/256x256/apps/otoha-studio.png

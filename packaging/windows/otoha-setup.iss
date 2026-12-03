@@ -1,4 +1,4 @@
-﻿; =============================================================================
+; =============================================================================
 ; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 一键安装脚本（Inno Setup 6）
 ;
 ; 特性：
@@ -69,13 +69,16 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "downloadmodel"; Description: "立即在线下载默认自包含模型包（.omp，约 59 MiB，含神经权重与经典词库；离线可在 Otoha Studio 导入）"; GroupDescription: "OMP v1.0 自包含模型包："
-Name: "autostart"; Description: "开机登录时自动驻留 Otoha Studio 系统托盘与输入法服务"; GroupDescription: "启动选项："
+Name: "downloadmodel"; Description: "立即在线下载默认自包含模型包（.omp，约 59 MiB，含神经权重与经典词库；离线可在 Otoha Studio 或 otohactl 导入）"; GroupDescription: "OMP v1.0 自包含模型包："
+Name: "autostart"; Description: "开机登录时自动启动输入法服务与后台推理引擎（通过计划任务托管，不强制驻留图形面板）"; GroupDescription: "启动选项："
+Name: "studioautostart"; Description: "开机登录时同时最小化驻留 Otoha Studio 系统托盘"; GroupDescription: "启动选项："; Flags: unchecked
 Name: "desktopicon"; Description: "创建 Otoha Studio 桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
-; 1. Rust 推理运行时、ONNX Runtime 与 Tauri 2 控制面板（经典词库随 .omp 模型包一体化加载）
+; 1. Rust 推理运行时、必装控制面（otohactl + otoha-launch）、ONNX Runtime 与可选图形面板
 Source: "{#StageDir}\bin\otoha-runtime.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\bin\otohactl.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\bin\otoha-launch.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\otoha-studio.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\WebView2Loader.dll"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
@@ -103,9 +106,8 @@ Name: "{group}\卸载 Otoha 音羽输入法"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Otoha Studio"; Filename: "{app}\bin\otoha-studio.exe"; Tasks: desktopicon
 
 [Registry]
-; 开机登录自启（仅写入当前用户 Run 键，不影响官方小狼毫；
-; OtohaWeaselServer 启动时会静默无窗口拉起 otoha-runtime.exe，不依赖 Otoha Studio 驻留，避免开机弹出控制台黑框）
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OtohaStudio"; ValueData: """{app}\bin\otoha-studio.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+; 开机登录自启（仅写入当前用户 Run 键，不影响官方小狼毫；Studio 默认不强制开机驻留）
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OtohaStudio"; ValueData: """{app}\bin\otoha-studio.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: studioautostart
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OtohaWeaselServer"; ValueData: """{app}\weasel\OtohaWeaselServer.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 ; 卸载时同步清理 Otoha 专属隔离注册表根（绝不触碰官方小狼毫 Software\Rime）
 Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
@@ -115,15 +117,18 @@ Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/s"; StatusMsg: "正在注册 Otoha 音羽输入法 (Rime + Weasel) TSF 服务..."; Flags: runhidden waituntilterminated
 ; 2. 仅部署独立用户目录 %APPDATA%\OtohaRime
 Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusMsg: "正在初始化 Otoha 独立 Rime 方案..."; Flags: runhidden waituntilterminated
-; 3. 独立拉起 otoha-runtime 推理后台与 Weasel 前端服务（与 Otoha Studio 解耦，关闭托盘窗口不影响打字）
+; 3. 通过 otohactl 注册当前用户级计划任务（\Otoha\OtohaRuntime 与 \Otoha\OtohaUpdater）
+Filename: "{app}\bin\otohactl.exe"; Parameters: "service install"; StatusMsg: "正在注册 Otoha 后台推理服务与定时更新任务..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autostart
+; 4. 独立拉起 otoha-runtime 推理后台与 Weasel 前端服务（与 Otoha Studio 解耦，关闭托盘窗口不影响打字）
 Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "serve --auto"; StatusMsg: "正在启动 OtohaRuntime 推理后台..."; Flags: runhidden nowait runasoriginaluser
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; StatusMsg: "正在启动 Otoha Weasel 前端服务..."; Flags: nowait runasoriginaluser
 Filename: "{app}\bin\otoha-studio.exe"; Description: "立即打开 Otoha Studio 控制面板（导入/管理模型与输入方案）"; Flags: nowait postinstall skipifsilent runasoriginaluser
-; 4. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复驻留系统托盘（不加 postinstall 确保 /SILENT 稳定执行，skipifnotsilent 避免交互向导重复启动）
+; 5. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复 Studio 窗口
 Filename: "{app}\bin\otoha-studio.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunchStudio
 
 [UninstallRun]
-; 卸载前按依赖顺序停止全部 Otoha 专属进程（先停 Studio 与 Weasel 避免重新拉起 runtime，绝不触碰官方 WeaselServer.exe）
+; 卸载前先清理计划任务，再按依赖顺序停止全部 Otoha 专属进程（绝不触碰官方 WeaselServer.exe）
+Filename: "{app}\bin\otohactl.exe"; Parameters: "service uninstall"; Flags: runhidden waituntilterminated runasoriginaluser; RunOnceId: "UninstallOtohaTasks"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM otoha-studio.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaStudio"
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; Parameters: "/q"; Flags: runhidden waituntilterminated; RunOnceId: "StopOtohaWeasel"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM OtohaWeaselServer.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "KillOtohaWeasel"

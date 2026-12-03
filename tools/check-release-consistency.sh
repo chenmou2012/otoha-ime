@@ -80,6 +80,9 @@ versions: dict[str, str] = {
     "crates/otoha-runtime/Cargo.toml": extract_regex(
         "crates/otoha-runtime/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
     ),
+    "crates/otoha-ctl/Cargo.toml": extract_regex(
+        "crates/otoha-ctl/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
+    ),
     "apps/studio/src-tauri/Cargo.toml": extract_regex(
         "apps/studio/src-tauri/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
     ),
@@ -245,10 +248,15 @@ print("\n==> 全部发版一致性检查项通过！")
 PY
 
 if [[ "$check_zero_net" -eq 1 ]]; then
-  echo "==> 检查 otoha-runtime 零网络依赖约束..."
-  if (cd "$repo_root" && cargo tree -p otoha-runtime --locked | grep -iE 'reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf'); then
-    echo "错误：检测到 otoha-runtime 引入了网络依赖！" >&2
+  echo "==> 检查 otoha-runtime 与 otoha-studio 双重零直接网络依赖约束..."
+  if (cd "$repo_root" && cargo tree -p otoha-runtime --locked | grep -iE 'reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf|pgp|otoha-ctl'); then
+    echo "错误：检测到 otoha-runtime 引入了网络或控制面依赖！" >&2
     exit 1
   fi
   echo "  [OK      ] otoha-runtime 零网络依赖审计通过"
+  if (cd "$repo_root" && cargo tree -p otoha-studio --locked | grep -iE 'reqwest|hyper|rustls|tokio-rustls|curl|ureq|surf|pgp|otoha-ctl'); then
+    echo "错误：检测到 otoha-studio 引入了直接网络或验签依赖！" >&2
+    exit 1
+  fi
+  echo "  [OK      ] otoha-studio 零直接网络依赖审计通过（全仓仅 otoha-ctl 含网络与验签栈）"
 fi

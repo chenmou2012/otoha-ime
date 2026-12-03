@@ -113,13 +113,15 @@ jobs:
           } finally {
             Pop-Location
           }
-          cargo build --release --locked -p otoha-runtime -p otoha-studio
+          cargo build --release --locked -p otoha-runtime -p otoha-ctl -p otoha-studio
       - name: Stage Rust & ORT binaries
         shell: pwsh
         run: |
           $Out = "packaging\windows\work\prebuilt-rust"
           New-Item -ItemType Directory -Force -Path $Out, (Join-Path $Out "licenses") | Out-Null
           Copy-Item -Force "target\release\otoha-runtime.exe" (Join-Path $Out "otoha-runtime.exe")
+          Copy-Item -Force "target\release\otohactl.exe" (Join-Path $Out "otohactl.exe")
+          Copy-Item -Force "target\release\otoha-launch.exe" (Join-Path $Out "otoha-launch.exe")
           Copy-Item -Force "target\release\otoha-studio.exe" (Join-Path $Out "otoha-studio.exe")
           if (Test-Path "target\release\WebView2Loader.dll") {
             Copy-Item -Force "target\release\WebView2Loader.dll" (Join-Path $Out "WebView2Loader.dll")

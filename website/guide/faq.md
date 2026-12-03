@@ -28,7 +28,7 @@ description: 安装后无模型待机、与小狼毫共存、SmartScreen 提示�
 
 1. 确认已安装 `fcitx5-otoha`，且系统中的 Fcitx5 版本 >= `5.1`；
 2. 重启一次 Fcitx5（例如执行 `fcitx5 -r -d`）让它重新扫描刚安装的插件；
-3. 检查后台守护进程是否在运行：`systemctl --user status otoha-worker.service` 和 `otoha-runtime status`。
+3. 检查后台守护进程与托管服务是否在运行：`otohactl status` 和 `otohactl doctor`（或 `systemctl --user status otoha-worker.service`）。
 
 ## 如何回滚到旧模型，或避免自动升级把轻量模型覆盖掉
 
@@ -36,7 +36,7 @@ description: 安装后无模型待机、与小狼毫共存、SmartScreen 提示�
 
 ## 关闭 Otoha Studio 窗口后还能打字吗
 
-可以。输入法前端直接和后台的 `otoha-runtime` 守护进程通信，关闭 Studio 窗口或彻底退出 Studio 都不会中断打字。
+可以。输入法前端直接和后台的 `otoha-runtime` 守护进程通信，后台定时更新也已由操作系统定时器调用 `otohactl update tick` 独立接管。Otoha Studio 默认在关闭窗口时直接退出以释放 WebView 内存，既不会中断打字也不会中断定时更新检测；如习惯常驻托盘，可在「手感与隐私」中按需开启托盘驻留。
 
 ## 老旧电脑或低内存设备选哪个模型
 

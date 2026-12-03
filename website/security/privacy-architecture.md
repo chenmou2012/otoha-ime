@@ -7,18 +7,19 @@ description: 说明 Otoha 的进程隔离、CI 零网络依赖审计、本机 IP
 
 输入法会接触电脑上绝大多数文字输入，Otoha 通过独立进程拆分、编译期依赖审计和操作系统级本机通信权限来收紧隐私边界。
 
-## 1. 进程拆分与 CI 零网络检查
+## 1. 进程拆分与 CI 双重零网络检查
 
-打字推理链路和可选联网控制面板运行在完全分开的进程里：
+打字推理链路、图形控制面板和按需联网控制面运行在完全分开的进程里：
 
-- `otoha-runtime`（推理守护进程）和输入法前端（`fcitx5-otoha` / 独立版 Weasel）的源码与依赖树里没有 HTTP 客户端、TLS 库或遥测代码。每次提交都会在 GitHub Actions 里运行 `cargo tree -p otoha-runtime` 检查，一旦出现 `reqwest`、`hyper`、`rustls`、`tokio` 等网络库依赖，CI 直接报错：
+- `otoha-runtime`（推理守护进程）、`otoha-studio`（图形控制面板）以及输入法前端（`fcitx5-otoha` / 独立版 Weasel / macOS）的源码与依赖树里没有直接 HTTP 客户端、TLS 库或 OpenPGP 依赖。每次提交都会在 GitHub Actions 里同时对 `otoha-runtime` 与 `otoha-studio` 运行 `cargo tree` 检查，一旦出现 `reqwest`、`hyper`、`rustls`、`pgp` 等网络或验签依赖，CI 直接报错：
 
 ```bash
-# 可以在本地直接复现这条零网络审计命令
+# 可以在本地直接复现这两条零网络审计命令
 cargo tree -p otoha-runtime | grep -iE '\b(reqwest|hyper|rustls|tokio|ureq|surf|isahc|pgp)\b'
+cargo tree -p otoha-studio  | grep -iE '\b(reqwest|hyper|rustls|ureq|surf|isahc|pgp|otoha-ctl)\b'
 ```
 
-- `otoha-studio`（控制面板）是唯一包含 HTTPS 客户端的进程，仅负责拉取离线签名的更新目录、下载校验通过的 `.omp` 模型或安装包，以及在用户主动同意后发送 6 字段匿名活跃心跳。Studio 无法读取前端正在输入的拼音和候选内容。
+- `otohactl`（独立控制面，Linux 拆分包 `otoha-ctl`）是仓库内唯一包含 HTTPS 客户端与内置 OpenPGP 公钥的二进制，仅负责拉取离线签名的更新目录、下载校验通过的 `.omp` 模型或安装包，以及在用户主动同意后发送 6 字段匿名活跃心跳。`otohactl` 与 `otoha-studio` 均无法读取前端正在输入的拼音和候选内容。
 
 ## 2. 本机进程通信隔离
 

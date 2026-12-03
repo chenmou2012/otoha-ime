@@ -186,14 +186,17 @@ EOF
       # 1. 构建 otoha-runtime
       cargo build --locked --release -p otoha-runtime --manifest-path Cargo.toml
 
-      # 2. 构建 otoha-studio（注入官方更新地址与双 OpenPGP 公钥）
+      # 2. 构建唯一控制面 otohactl（注入官方更新地址与双 OpenPGP 公钥）
+      OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space" \
+      OTOHA_UPDATE_PGP_KEYS_JSON="$(< /work/in/otoha-release-keys.json)" \
+        cargo build --locked --release -p otoha-ctl --bin otohactl --manifest-path Cargo.toml
+
+      # 3. 构建 otoha-studio（零直接网络依赖）
       (
         cd apps/studio
         pnpm install --frozen-lockfile --store-dir /root/.pnpm-store
         pnpm build
       )
-      export OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space"
-      export OTOHA_UPDATE_PGP_KEYS_JSON="$(< /work/in/otoha-release-keys.json)"
       cargo build --locked --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
       # 3. 构建 fcitx5-otoha 原生插件并执行测试
@@ -215,6 +218,9 @@ Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
 Package: otoha-runtime
 Architecture: amd64
 
+Package: otoha-ctl
+Architecture: amd64
+
 Package: otoha-studio
 Architecture: amd64
 
@@ -232,6 +238,7 @@ CTRL
       }
 
       runtime_shlibs="$(calc_shlibs target/release/otoha-runtime)"
+      ctl_shlibs="$(calc_shlibs target/release/otohactl)"
       studio_shlibs="$(calc_shlibs target/release/otoha-studio)"
       fcitx5_shlibs="$(calc_shlibs frontends/fcitx5/build/libotoha.so)"
 
@@ -264,19 +271,41 @@ Description: 音羽本地神经网络中文输入法推理与编排守护进程�
 CTRL
       dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/otoha-runtime_${DEBVER}_amd64.deb"
 
-      # ── 打包 2: otoha-studio ──
+      # ── 打包 2: otoha-ctl ──
+      stage=/tmp/pkg/otoha-ctl
+      rm -rf "$stage"
+      install -Dm755 target/release/otohactl "$stage/usr/bin/otohactl"
+      install -Dm644 packaging/systemd/otoha-update.service "$stage/usr/lib/systemd/user/otoha-update.service"
+      install -Dm644 packaging/systemd/otoha-update.timer "$stage/usr/lib/systemd/user/otoha-update.timer"
+      install -Dm644 NOTICE "$stage/usr/share/doc/otoha-ctl/NOTICE"
+      mkdir -p "$stage/DEBIAN"
+      size_kb="$(du -sk "$stage" | awk "{print \$1}")"
+      cat > "$stage/DEBIAN/control" <<CTRL
+Package: otoha-ctl
+Version: ${DEBVER}
+Architecture: amd64
+Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
+Section: utils
+Priority: optional
+Installed-Size: ${size_kb}
+Depends: otoha-runtime (= ${DEBVER}), ${ctl_shlibs}, ca-certificates
+Homepage: https://otoha.xyber-nova.space
+Description: 音羽输入法统一控制面命令行工具（otohactl）
+ 提供服务托管、离线/在线模型包管理、体检诊断与签名更新目录周期性检查。
+CTRL
+      dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/otoha-ctl_${DEBVER}_amd64.deb"
+
+      # ── 打包 3: otoha-studio ──
       stage=/tmp/pkg/otoha-studio
       rm -rf "$stage"
       install -Dm755 target/release/otoha-studio "$stage/usr/bin/otoha-studio"
       install -Dm644 apps/studio/otoha-studio.desktop "$stage/usr/share/applications/otoha-studio.desktop"
-      install -Dm644 apps/studio/otoha-studio-autostart.desktop "$stage/etc/xdg/autostart/otoha-studio.desktop"
       install -Dm644 apps/studio/src-tauri/icons/32x32.png "$stage/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
       install -Dm644 apps/studio/src-tauri/icons/128x128.png "$stage/usr/share/icons/hicolor/128x128/apps/otoha-studio.png"
       install -Dm644 apps/studio/src-tauri/icons/128x128@2x.png "$stage/usr/share/icons/hicolor/256x256/apps/otoha-studio.png"
       install -Dm644 docs/assets/otoha-logo.svg "$stage/usr/share/icons/hicolor/scalable/apps/otoha-studio.svg"
       install -Dm644 NOTICE "$stage/usr/share/doc/otoha-studio/NOTICE"
       mkdir -p "$stage/DEBIAN"
-      printf "/etc/xdg/autostart/otoha-studio.desktop\n" > "$stage/DEBIAN/conffiles"
       size_kb="$(du -sk "$stage" | awk "{print \$1}")"
       cat > "$stage/DEBIAN/control" <<CTRL
 Package: otoha-studio
@@ -286,14 +315,14 @@ Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
 Section: utils
 Priority: optional
 Installed-Size: ${size_kb}
-Depends: otoha-runtime (= ${DEBVER}), ${studio_shlibs}, hicolor-icon-theme, libayatana-appindicator3-1
+Depends: otoha-runtime (= ${DEBVER}), otoha-ctl (= ${DEBVER}), ${studio_shlibs}, hicolor-icon-theme, libayatana-appindicator3-1
 Homepage: https://otoha.xyber-nova.space
-Description: 音羽输入法桌面系统托盘、在线模型管理与设置控制面板
- 提供 .omp 神经模型在线下载校验、热切换、输入方案配置与本地统计看板。
+Description: 音羽输入法可选桌面图形控制面板
+ 底层统一调用 otohactl，提供模型管理、输入方案配置与本地统计看板。
 CTRL
       dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/otoha-studio_${DEBVER}_amd64.deb"
 
-      # ── 打包 3: fcitx5-otoha ──
+      # ── 打包 4: fcitx5-otoha ──
       stage=/tmp/pkg/fcitx5-otoha
       rm -rf "$stage"
       DESTDIR="$stage" cmake --install frontends/fcitx5/build
@@ -312,7 +341,7 @@ Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
 Section: utils
 Priority: optional
 Installed-Size: ${size_kb}
-Depends: otoha-runtime (= ${DEBVER}), fcitx5 (>= 5.1), ${fcitx5_shlibs}
+Depends: otoha-runtime (= ${DEBVER}), otoha-ctl (= ${DEBVER}), fcitx5 (>= 5.1), ${fcitx5_shlibs}
 Homepage: https://otoha.xyber-nova.space
 Description: 音羽原生直连 Fcitx5 输入法插件（含极光深浅主题）
  通过私有 Unix Domain Socket 直连 otoha-runtime，不依赖 librime，可与 fcitx5-rime 共存。
@@ -322,17 +351,18 @@ CTRL
 set -e
 cat <<MSG
 ==> Otoha 音羽输入法已安装，请按以下三步启用：
-  1. 启动后台推理服务：
-       systemctl --user enable --now otoha-worker.service
+  1. 启用后台推理服务：
+       otohactl service install
   2. 获取首个 .omp 模型包：
-       启动 Otoha Studio，在「模型管理」页面在线下载并启用官方模型包（或导入离线 .omp 文件）。
+       otohactl update consent --allow-check && otohactl update check && otohactl model install
+       （也可运行 otohactl model import /path/to/otoha-*.omp --switch 或打开 Otoha Studio 导入）
   3. 重载 Fcitx5 并在 fcitx5-configtool 中添加「Otoha（音羽）」输入法（主题可选 otoha-light / otoha-dark）。
 MSG
 POST
       chmod 0755 "$stage/DEBIAN/postinst"
       dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/fcitx5-otoha_${DEBVER}_amd64.deb"
 
-      # ── 打包 4: otoha 元包 ──
+      # ── 打包 5: otoha 元包 ──
       stage=/tmp/pkg/otoha
       rm -rf "$stage"
       install -Dm644 NOTICE "$stage/usr/share/doc/otoha/NOTICE"
@@ -346,10 +376,10 @@ Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
 Section: metapackages
 Priority: optional
 Installed-Size: ${size_kb}
-Depends: otoha-runtime (= ${DEBVER}), otoha-studio (= ${DEBVER}), fcitx5-otoha (= ${DEBVER})
+Depends: otoha-runtime (= ${DEBVER}), otoha-ctl (= ${DEBVER}), otoha-studio (= ${DEBVER}), fcitx5-otoha (= ${DEBVER})
 Homepage: https://otoha.xyber-nova.space
 Description: 音羽本地神经网络中文输入法完整套件
- 一次性安装 otoha-runtime、otoha-studio 与 fcitx5-otoha 三个核心组件。
+ 一次性安装 otoha-runtime、otoha-ctl、otoha-studio 与 fcitx5-otoha 四个组件。
 CTRL
       dpkg-deb --root-owner-group -Zxz --build "$stage" "/work/out/otoha_${DEBVER}_all.deb"
 

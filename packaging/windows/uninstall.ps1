@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Otoha 音羽输入法 (over Rime + Weasel) Windows 独立卸载脚本（不影响系统已安装的官方小狼毫）。
 
@@ -76,7 +76,11 @@ if ($InnoUnins) {
   exit 0
 }
 
-Write-Host "==> [1/4] 正在按序停止 Otoha 专属后台进程..."
+Write-Host "==> [1/4] 正在清理计划任务并按序停止 Otoha 专属后台进程..."
+$CtlExe = Join-Path $InstallDir "bin\otohactl.exe"
+if (Test-Path $CtlExe) {
+  & $CtlExe service uninstall 2>$null | Out-Null
+}
 Get-Process -Name "otoha-studio" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 $WeaselServer = Join-Path $InstallDir "weasel\OtohaWeaselServer.exe"

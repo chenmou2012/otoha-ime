@@ -66,7 +66,7 @@ docker run --rm \
   bash -euo pipefail -c '
     cp -a /work/aur-otoha /home/builder/aur-otoha
 
-    echo "--- 构建 pkgbase=otoha (4 个子包) ---"
+    echo "--- 构建 pkgbase=otoha (5 个子包) ---"
     cd /home/builder/aur-otoha
     makepkg -sfc --noconfirm
 
@@ -91,36 +91,43 @@ docker run --rm \
       exit 1
     fi
 
-    echo "--- pacman -U 安装全部 4 个包 ---"
+    echo "--- pacman -U 安装全部 5 个包 ---"
     sudo pacman -U --noconfirm \
       /home/builder/aur-otoha/otoha-runtime-*.pkg.tar.zst \
+      /home/builder/aur-otoha/otoha-ctl-*.pkg.tar.zst \
       /home/builder/aur-otoha/otoha-studio-*.pkg.tar.zst \
       /home/builder/aur-otoha/fcitx5-otoha-*.pkg.tar.zst \
       /home/builder/aur-otoha/otoha-[0-9]*.pkg.tar.zst
 
-    echo "--- 核实核心文件路径、动态库链接与 Studio 编译期注入配置 ---"
+    echo "--- 核实核心文件路径、动态库链接与 otohactl 编译期注入配置 ---"
     test -x /usr/lib/otoha/otoha-runtime
     test -x /usr/bin/otoha-runtime
+    test -x /usr/bin/otohactl
     test -x /usr/bin/otoha-studio
     test -f /usr/lib/systemd/user/otoha-worker.service
+    test -f /usr/lib/systemd/user/otoha-update.service
+    test -f /usr/lib/systemd/user/otoha-update.timer
     test -f /usr/lib/fcitx5/libotoha.so
     test -f /usr/share/fcitx5/addon/otoha.conf
     test -f /usr/share/fcitx5/inputmethod/otoha.conf
     test -f /usr/share/fcitx5/themes/otoha-light/theme.conf
     test -f /usr/share/fcitx5/themes/otoha-dark/theme.conf
     test -f /usr/share/applications/otoha-studio.desktop
-    test -f /etc/xdg/autostart/otoha-studio.desktop
+    test ! -e /etc/xdg/autostart/otoha-studio.desktop
     ldd /usr/lib/fcitx5/libotoha.so | grep -q libFcitx5Core
-    grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
-    grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otoha-studio
-    grep -qa "A44733CFF7E1E7F0E8BD18BD8FD936DEB084DF7B" /usr/bin/otoha-studio
-    echo "Studio 编译期更新地址与双 OpenPGP 公钥注入核验通过！"
+    grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otohactl
+    grep -qa "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0" /usr/bin/otohactl
+    grep -qa "A44733CFF7E1E7F0E8BD18BD8FD936DEB084DF7B" /usr/bin/otohactl
+    ! grep -qa "https://otoha-api.xyber-nova.space" /usr/bin/otoha-studio
+    echo "otohactl 编译期更新地址与双 OpenPGP 公钥注入核验通过，Studio 保持零直接联网配置！"
 
-    echo "--- 启动 /usr/bin/otoha-runtime serve --auto 验证待机与模型导入推理 ---"
+    echo "--- 启动 /usr/bin/otoha-runtime serve --auto 并通过 otohactl 验证待机、体检与模型导入推理 ---"
     export XDG_RUNTIME_DIR="/tmp/otoha-run"
     export XDG_CONFIG_HOME="/tmp/otoha-cfg"
     export XDG_DATA_HOME="/tmp/otoha-data"
-    mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+    export XDG_STATE_HOME="/tmp/otoha-state"
+    export XDG_CACHE_HOME="/tmp/otoha-cache"
+    mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
     chmod 700 "$XDG_RUNTIME_DIR"
 
     /usr/bin/otoha-runtime serve --auto >/tmp/worker.log 2>&1 &
@@ -128,15 +135,26 @@ docker run --rm \
     trap "kill $worker_pid 2>/dev/null || true" EXIT
 
     for _ in $(seq 1 50); do
-      if otoha-runtime status >/tmp/status.json 2>/dev/null; then
+      if otohactl status --json >/tmp/status.json 2>/dev/null; then
         break
       fi
       sleep 0.1
     done
     cat /tmp/status.json
 
+    otohactl snapshot --json >/tmp/snapshot.json
+    otohactl update tick --json >/tmp/tick.json
+    python3 - /tmp/snapshot.json /tmp/tick.json <<PY
+import json, sys
+snap = json.load(open(sys.argv[1]))
+tick = json.load(open(sys.argv[2]))
+assert snap["ok"] is True and snap["runtime_online"] is True, snap
+assert snap["updater"]["endpoint_configured"] is True, snap["updater"]
+assert tick["ok"] is True, tick
+PY
+
     if [[ -f /work/test-model.omp ]]; then
-      otoha-runtime import /work/test-model.omp
+      otohactl model import /work/test-model.omp --switch --json
       otoha-runtime compose wshizgr >/tmp/compose.json
       cat /tmp/compose.json
       python3 - /tmp/compose.json <<PY
@@ -145,20 +163,21 @@ res = json.load(open(sys.argv[1]))
 assert res["error"] is None, res
 assert res["candidates"][0]["text"] == "我是中国人", res
 PY
-      otoha-runtime diagnostics >/tmp/diag.json
+      otohactl doctor --json >/tmp/diag.json
       python3 - /tmp/diag.json <<PY
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["ok"] is True, d
+assert d["runtime_online"] is True, d
 by_id = {c["id"]: c for c in d["checks"]}
 assert "/usr/lib/libonnxruntime.so" in by_id["ort"]["detail"], by_id["ort"]
 assert "/usr/lib/fcitx5/libotoha.so" in by_id["rime_adapter"]["detail"], by_id["rime_adapter"]
+assert "OpenPGP 公钥 2 把" in by_id["updater_keys"]["detail"], by_id["updater_keys"]
 PY
     fi
 
-    otoha-runtime shutdown
+    otohactl service stop --json
     wait "$worker_pid"
-    echo ">>> Arch Linux Docker 容器 AUR 全流程验收通过！"
+    echo ">>> Arch Linux Docker 容器 AUR 5 子包验证通过！"
   '
 
 echo "==> [4/4] 验收圆满完成！"

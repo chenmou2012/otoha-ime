@@ -5,7 +5,7 @@ description: 介绍 Otoha 的全拼/双拼方案、模糊音、Tab 原地整句�
 
 # Studio 与输入体验
 
-Otoha Studio 是跨平台托盘控制面板，用于管理 `.omp` 模型、调整输入方案与手感、查看本地脱敏统计及排查连接问题。所有设置修改后即时生效，不需要重启输入法。
+Otoha Studio 是按需启动的跨平台图形控制面板（底层全部委托本机 `otohactl` 执行），用于管理 `.omp` 模型、调整输入方案与手感、查看本地脱敏统计及排查连接问题。所有设置修改后即时生效，不需要重启输入法；默认关闭窗口即退出释放内存，若希望常驻系统托盘，可在「手感与隐私」中按需开启。
 
 ## 1. 拼音方案与模糊音
 
@@ -60,16 +60,20 @@ Otoha Studio 是跨平台托盘控制面板，用于管理 `.omp` 模型、调�
   <figcaption>「模型管理」页：支持在线拉取、本地导入、热切换与折叠的高级解码参数</figcaption>
 </figure>
 
-习惯终端操作的用户可以直接调用 `otoha-runtime` 命令：
+习惯终端或无图形界面操作的用户可以直接调用 `otohactl` 命令：
 
 ```bash
 # 校验 .omp 模型包完整性与清单格式（不导入）
-otoha-runtime check path/to/otoha-20261202y.omp
+otohactl model check path/to/otoha-20261202y.omp
 
 # 导入并切换模型
-otoha-runtime import path/to/otoha-20261202y.omp
-otoha-runtime switch-model otoha-20261202y
+otohactl model import path/to/otoha-20261202y.omp
+otohactl model switch otoha-20261202y
 
-# 查看当前运行时状态、模型与词库信息
-otoha-runtime status
+# 或直接按签名目录在线下载并激活（需先通过 otohactl update consent --allow-check 同意联网）
+otohactl model install otoha-20261202y
+
+# 查看当前运行时状态、服务托管状态与诊断报告
+otohactl status
+otohactl doctor
 ```

@@ -15,7 +15,7 @@
 
 </div>
 
-Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，Windows 端提供独立命名空间的 Rime + Weasel 前端，配合跨平台托盘控制面板 Otoha Studio 管理模型与输入设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
+Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，Windows 端提供独立命名空间的 Rime + Weasel 前端，由统一控制面 `otohactl` 负责进程生命周期、模型管理与可选定时更新，并配合按需启动的图形控制面板 Otoha Studio 管理设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
 
 <p align="center">
   <img src="docs/assets/screenshots/fcitx5-tab-light.png" alt="Fcitx5 下使用 Otoha 输入并按 Tab 原地切换同音整句的实拍截图" width="820" />
@@ -40,8 +40,8 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 - 本地单核 CPU 整句推理，支持全拼、7 套主流双拼（小鹤、自然码、微软、搜狗、紫光、智能 ABC、拼音加加）与自定义双拼，支持 11 组模糊音、简全混拼与未完音节续写。
 - 遇到同音整句歧义时，停手后会在第 1 候选末尾显示 `⇥` 轻提示；按 `Tab` 可在 5 路（多路径切分时更多）整句候选中原地切换，并在末尾标出 `{k}/{n} · 旧→新` 差异注释。
 - 神经权重与经典词库打包为单个 `.omp` 模型文件，在 Otoha Studio 的「模型管理」中可直接下载、导入、热切换与回滚。
-- Linux 端是独立的 Fcitx5 原生插件，不修改 `fcitx5-rime`；Windows 端使用独立的 COM GUID、服务名、注册表键与用户目录，可与官方小狼毫同时安装。关闭 Studio 窗口不会中断打字。
-- 推理守护进程 `otoha-runtime` 与输入法前端不含网络库，也不落盘键入明文。联网更新检测、公告拉取与可选匿名统计只在 `otoha-studio` 中运行，且首次启动必须经用户明确同意。细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
+- Linux 端是独立的 Fcitx5 原生插件，不修改 `fcitx5-rime`；Windows 端使用独立的 COM GUID、服务名、注册表键与用户目录，可与官方小狼毫同时安装。Studio 默认按需启动，关闭窗口即退出释放内存（亦可在偏好设置中开启托盘驻留），不会中断打字或后台定时更新。
+- 推理守护进程 `otoha-runtime`、输入法前端以及图形面板 `otoha-studio` 均不含直接网络依赖，也不落盘键入明文。联网更新检测、公告拉取、模型下载与可选匿名统计仅在独立的控制面二进制 `otohactl` 中按需运行，且首次使用前必须经用户明确同意。细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
 
 <p align="center">
   <img src="docs/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理界面实拍" width="820" />
@@ -49,13 +49,13 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 
 ## 快速开始
 
-- Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-studio` 和 `fcitx5-otoha`），启用 `systemctl --user enable --now otoha-worker.service`，然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
+- Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-ctl`、`otoha-studio` 和 `fcitx5-otoha`），启用 `systemctl --user enable --now otoha-worker.service otoha-update.timer`（或运行 `otohactl service install`），然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
 - Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
-- 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过命令行导入：
+- 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过 `otohactl` 命令行导入：
 
 ```bash
-otoha-runtime import path/to/otoha-20261202y.omp
-otoha-runtime switch-model otoha-20261202y
+otohactl model import path/to/otoha-20261202y.omp
+otohactl model switch otoha-20261202y
 ```
 
 ## 开源许可证

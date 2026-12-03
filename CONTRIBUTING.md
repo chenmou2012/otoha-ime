@@ -5,7 +5,7 @@
 ## 可以参与的方向
 
 - 提交问题或建议前请先搜索已有 Issue，避免重复；建议使用 `.github/ISSUE_TEMPLATE/` 里的表单附上复现步骤和环境信息。
-- 代码改动可覆盖 `crates/`（`otoha-protocol`、`otoha-runtime`）、`frontends/`（`common`、`fcitx5`、`windows-weasel`、`macos`）、`apps/studio/` 和 `services/update-server/`，包括缺陷修复、跨平台适配与单元测试。
+- 代码改动可覆盖 `crates/`（`otoha-protocol`、`otoha-runtime`、`otoha-ctl`）、`frontends/`（`common`、`fcitx5`、`windows-weasel`、`macos`）、`apps/studio/` 和 `services/update-server/`，包括缺陷修复、跨平台适配与单元测试。
 - 打包维护包括 Arch Linux AUR（`packaging/aur/`）、其他 Linux 发行版构建脚本以及 Windows 安装包（`packaging/windows/`）。
 - 模型与词库工具链位于 `tools/`，需符合 [docs/MODEL_STANDARD.md](docs/MODEL_STANDARD.md) 与 [schema/otoha-model-manifest.schema.json](schema/otoha-model-manifest.schema.json)。
 
@@ -13,7 +13,7 @@
 
 ## 开发环境
 
-- Rust 工作区（`crates/otoha-protocol`、`crates/otoha-runtime`、`apps/studio/src-tauri`）：Rust 稳定版工具链（Cargo 2024 edition）和 `clippy`。
+- Rust 工作区（`crates/otoha-protocol`、`crates/otoha-runtime`、`crates/otoha-ctl`、`apps/studio/src-tauri`）：Rust 稳定版工具链（Cargo 2024 edition）和 `clippy`。
 - Otoha Studio 前端（`apps/studio/`）：Node.js 22+、`pnpm` 12+；Linux 下编译 Tauri 还需要 `webkit2gtk-4.1`、`gtk3`、`libayatana-appindicator`、`librsvg` 开发包。
 - Linux 原生 Fcitx5 插件（`frontends/fcitx5/`）：C++20 编译器、`cmake`、`ninja`、`fcitx5` 开发头文件与 `nlohmann-json`。
 - Windows 安装包与小狼毫前端（`frontends/windows-weasel/`、`packaging/windows/`）：Visual Studio 2022 Build Tools（含 C++ ATL）和 Inno Setup 6，详见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
@@ -31,8 +31,8 @@
      - `crates/otoha-runtime/src/daemon/diagnostics.rs`
      - `crates/otoha-runtime/src/main.rs`
 2. 协议与公共代码单一来源
-   - Rust 侧 IPC 消息、配置/双拼/短语结构与客户端统一维护在 `crates/otoha-protocol/`，不在 `crates/otoha-runtime/` 与 `apps/studio/` 间复制定义。
-   - C++ 前端公共 IPC 客户端、进程自拉起、`LiveConfig`、标点映射与预编辑光标工具统一维护在 `frontends/common/`（`otoha_common`），供 `frontends/fcitx5/` 与 `frontends/windows-weasel/` 共用。
+   - Rust 侧 IPC 消息、配置/双拼/短语结构、文件锁原语与客户端统一维护在 `crates/otoha-protocol/`，不在 `crates/otoha-runtime/`、`crates/otoha-ctl/` 与 `apps/studio/` 间复制定义；`apps/studio/` 仅作为薄壳通过子进程调用 `otohactl`，不直接依赖 `otoha-protocol` 或网络/验签库。
+   - C++ 前端公共 IPC 客户端、经 `otohactl service ensure` 的冷启拉起、`LiveConfig`、标点映射与预编辑光标工具统一维护在 `frontends/common/`（`otoha_common`），供 `frontends/fcitx5/` 与 `frontends/windows-weasel/` 共用。
 3. 不硬编码本机私有路径
    - 脚本、测试和打包逻辑不能写死私有目录（如 `outputs/`、`.venv/`）；模型包或 ONNX Runtime 动态库一律通过命令行参数或环境变量（如 `OTOHA_TEST_OMP_MODEL`、`ORT_DYLIB_PATH`）传入。
 4. Windows 脚本保留 UTF-8 BOM
@@ -47,9 +47,9 @@
 按改动范围运行对应检查，与 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 中的 CI 任务保持一致：
 
 ```bash
-# 1. Rust 运行时、协议库测试与 Clippy
-cargo test --locked -p otoha-protocol -p otoha-runtime
-cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime
+# 1. Rust 协议库、运行时与控制面测试与 Clippy
+cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
+cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
 
 # 2. Otoha Studio 前端构建与 Tauri Rust 测试
 (cd apps/studio && pnpm install --frozen-lockfile && pnpm build)

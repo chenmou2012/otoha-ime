@@ -16,12 +16,12 @@
 1. 本机 IPC 隔离与鉴权
    - Linux：Unix Domain Socket 必须位于用户私有运行时目录、权限为 `0600`，并通过 `SO_PEERCRED` 校验对端 UID；进程启动时设置 `umask 077` 并禁用核心转储（`RLIMIT_CORE = 0`）。
    - Windows：命名管道按当前用户 SID 隔离，并由显式 SDDL DACL 限制仅 `SYSTEM` 与当前用户可连接。
-2. 核心引擎不联网、不落盘键入明文
+2. 核心引擎与图形界面不直接联网、不落盘键入明文
    - 任何磁盘日志、配置文件或 SQLite 统计库都不能写入用户输入的汉字、拼音串或原始按键字符。
-   - `otoha-runtime` 推理守护进程和 `fcitx5-otoha` / Windows Weasel 前端不得包含 HTTP/TLS 网络依赖，也不发起网络连接（CI 已配置 `cargo tree` 检查）。
-3. 仅在 Otoha Studio 内按需联网
-   - 更新检测、公告拉取与模型下载都在不接触用户输入流的 `otoha-studio` 进程内运行；首次启动未获得用户明确同意前不发出任何请求。
-   - 更新目录与公告必须通过内置公钥的离线 Ed25519 或 OpenPGP（GPG）验签，以及单调递增的 `catalog_seq` 防回放检查；下载的 `.omp` 与 Windows 安装包必须同时校验精确 `size_bytes` 和 `SHA-256`。
+   - `otoha-runtime` 推理守护进程、`otoha-studio` 图形控制面板以及 `fcitx5-otoha` / Windows Weasel / macOS 输入法前端不得包含 HTTP/TLS/OpenPGP 网络依赖，也不直接发起网络连接（CI 已对 `otoha-runtime` 与 `otoha-studio` 配置双重 `cargo tree` 审计）。
+3. 仅在独立控制面 `otohactl` 内按需联网
+   - 更新检测、公告拉取、模型与安装包下载以及可选心跳都在永不接触用户输入流的独立控制面二进制 `otohactl` 中运行；首次使用未获得用户明确同意前，无论是手动调用还是系统定时任务触发 `otohactl update tick` 都不会发出任何网络请求。
+   - 更新目录与公告必须通过编译期内置在 `otohactl` 中公钥的离线 Ed25519 或 OpenPGP（GPG）验签，以及单调递增的 `catalog_seq` 防回放检查；下载的 `.omp` 与 Windows 安装包必须同时校验精确 `size_bytes` 和 `SHA-256`。
    - 匿名活跃统计默认关闭。开启后每 UTC 日至多上报 1 次固定 6 字段载荷（可随时重置的随机 UUIDv4、系统、架构、版本号、模型 ID、通道），服务端（`services/update-server/`）不读取也不落盘客户端 IP。
    - Linux 端在编译期与运行期都禁用程序本体自动覆盖安装，仅提示通过系统包管理器更新。
 4. `.omp` 模型包安全解包
@@ -37,7 +37,7 @@
 
 报告里建议附带：
 
-- 漏洞类型与涉及模块（如 `crates/otoha-runtime/src/ipc`、`crates/otoha-runtime/src/package`、`frontends/fcitx5`、`frontends/windows-weasel`、`frontends/macos`、`apps/studio`）
+- 漏洞类型与涉及模块（如 `crates/otoha-runtime/src/ipc`、`crates/otoha-runtime/src/package`、`crates/otoha-ctl`、`frontends/fcitx5`、`frontends/windows-weasel`、`frontends/macos`、`apps/studio`）
 - 受影响的版本号与操作系统环境
 - 最小复现步骤、PoC 或触发样例
 - 影响范围评估与修复建议（如有）

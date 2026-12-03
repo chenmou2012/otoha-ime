@@ -24,7 +24,11 @@ mkdir -p "$TARGET_DIR" "$LOCAL_BIN"
 rm -rf "$TARGET_APP"
 cp -R "$BUILD_APP" "$TARGET_APP"
 cp "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
-chmod 755 "$LOCAL_BIN/otoha-runtime"
+cp "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
+chmod 755 "$LOCAL_BIN/otoha-runtime" "$LOCAL_BIN/otohactl"
+
+echo "正在注册 macOS launchd 后台推理服务..."
+"$LOCAL_BIN/otohactl" service install || true
 
 # 刷新 LaunchServices 与 TIS 输入源缓存，确保 Info.plist 变更（如 Caps Lock 中英切换能力）立即生效
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -43,5 +47,5 @@ echo "后续启用步骤："
 echo "  1. 打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」"
 echo "  2. 点击左下角「+」，在「简体中文」下选择「Otoha 音羽输入法」并添加"
 echo "  3. 若列表中尚未刷新，请注销并重新登录当前 macOS 用户会话"
-echo "  4. 安装模型包：otoha-runtime import /path/to/otoha-*.omp 或通过 Otoha Studio 导入"
+echo "  4. 安装模型包：otohactl update consent --allow-check && otohactl update check && otohactl model install（或离线 otohactl model import /path/to/otoha-*.omp --switch）"
 echo "  5. 若本机未安装 ONNX Runtime，可执行：brew install onnxruntime"

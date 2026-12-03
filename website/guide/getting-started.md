@@ -7,16 +7,17 @@ description: 了解 Otoha 音羽输入法的组件构成、系统要求与安装
 
 Otoha（音羽）是一款在本地 CPU 上运行整句神经模型的中文拼音输入法，支持 Linux（Fcitx5）与 Windows 10/11。
 
-## 三个组件的分工
+## 四个组件的分工
 
 | 组件 | 职责 | 网络访问 |
 | :--- | :--- | :---: |
 | 输入法前端（Linux `fcitx5-otoha` / Windows 独立版 Rime + Weasel） | 接收按键、绘制悬浮候选框与上屏文本 | 不联网 |
-| 推理守护进程（`otoha-runtime`） | 运行 ONNX 神经网络、OLEX v1 经典词库、拼音切分、用户词与本地配置 | 不联网 |
-| 控制面板（`otoha-studio`） | 系统托盘、输入方案与手感设置、`.omp` 模型管理、更新与公告 | 默认离线，经同意后按需联网 |
+| 推理守护进程（`otoha-runtime`） | 运行 ONNX 神经网络、OLEX v1 经典词库、拼音切分、用户词与主配置（`config.json`） | 不联网 |
+| 统一控制面（`otohactl` / `otoha-ctl`） | 守护进程冷启拉起、系统定时器托管、模型导入下载、离线签名校验与诊断 | 默认离线，经同意后按需联网 |
+| 图形控制面板（`otoha-studio`） | 按需启动的图形设置界面与可选托盘入口，所有控制操作均委托本机 `otohactl` | 不直接联网 |
 
-::: tip 关闭控制面板不影响打字
-输入法前端通过本机 Unix Socket（Linux）或 Windows Named Pipe 直连 `otoha-runtime`。关闭 Otoha Studio 窗口甚至退出 Studio 都不会中断打字；守护进程意外退出时前端也会自动拉起。
+::: tip 关闭控制面板释放内存且不影响打字
+输入法前端通过本机 Unix Socket（Linux）或 Windows Named Pipe 直连 `otoha-runtime`。Otoha Studio 默认按需启动、关闭窗口即退出释放内存（如习惯托盘常驻，可在「手感与隐私」中按需开启）；后台定时更新由系统原生定时器调用 `otohactl update tick` 独立驱动，守护进程意外退出时前端也会经 `otohactl service ensure` 自动拉起。
 :::
 
 ## 系统要求

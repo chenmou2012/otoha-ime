@@ -1,10 +1,10 @@
 # Maintainer: Sakura Madoromi <sakuramadoromi@gmail.com>
 # Otoha 音羽本地神经网络中文输入法 Arch Linux AUR Split Package
-# 一次源码构建同时产出：otoha-runtime / otoha-studio / fcitx5-otoha / otoha（完整套件元包）
-# 神经网络模型包（.omp）通过 Otoha Studio 在线下载校验或离线导入。
+# 一次源码构建同时产出：otoha-runtime / otoha-ctl / otoha-studio / fcitx5-otoha / otoha（完整套件元包）
+# 神经网络模型包（.omp）通过 otohactl 或 Otoha Studio 在线下载校验或离线导入。
 
 pkgbase=otoha
-pkgname=('otoha-runtime' 'otoha-studio' 'fcitx5-otoha' 'otoha')
+pkgname=('otoha-runtime' 'otoha-ctl' 'otoha-studio' 'fcitx5-otoha' 'otoha')
 pkgver=0.4.1
 pkgrel=1
 arch=('x86_64')
@@ -57,16 +57,19 @@ build() {
   # 1. 构建 OtohaRuntime Rust 守护进程（纯本地离线，不含任何网络依赖）
   cargo build --frozen --release -p otoha-runtime --manifest-path Cargo.toml
 
-  # 2. 构建 Otoha Studio（Vue 3 前端 + Tauri 2 桌面托盘程序，编译期注入官方更新源与双 OpenPGP 公钥）
+  # 2. 构建唯一控制面 otohactl（编译期注入官方更新源与双 OpenPGP 公钥）
+  OTOHA_UPDATE_BASE_URL='https://otoha-api.xyber-nova.space' \
+  OTOHA_UPDATE_PGP_KEYS_JSON="$(< "${srcdir}/otoha-release-keys.json")" \
+    cargo build --frozen --release -p otoha-ctl --bin otohactl --manifest-path Cargo.toml
+
+  # 3. 构建 Otoha Studio（Vue 3 前端 + Tauri 2 可选图形控制面板，零直接网络依赖）
   (
     cd apps/studio
     pnpm build
   )
-  export OTOHA_UPDATE_BASE_URL='https://otoha-api.xyber-nova.space'
-  export OTOHA_UPDATE_PGP_KEYS_JSON="$(< "${srcdir}/otoha-release-keys.json")"
   cargo build --frozen --release --features custom-protocol -p otoha-studio --manifest-path Cargo.toml
 
-  # 3. 构建原生直连插件 fcitx5-otoha（不依赖 librime）
+  # 4. 构建原生直连插件 fcitx5-otoha（不依赖 librime）
   cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
@@ -79,16 +82,17 @@ check() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
 
-  cargo test --frozen -p otoha-protocol -p otoha-runtime --manifest-path Cargo.toml
+  cargo test --frozen -p otoha-protocol -p otoha-runtime -p otoha-ctl --manifest-path Cargo.toml
   ctest --test-dir frontends/fcitx5/build --output-on-failure
 }
 
 package_otoha-runtime() {
-  pkgdesc='音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0）'
+  pkgdesc='音羽本地神经网络中文输入法推理与编排守护进程（OMP v1.0，纯离线）'
   depends=('glibc' 'libgcc' 'onnxruntime')
   optdepends=(
+    'otoha-ctl: 统一控制面命令行工具（服务托管、模型下载与签名更新）'
     'fcitx5-otoha: Fcitx5 原生直连输入法前端插件'
-    'otoha-studio: 桌面托盘、在线模型管理与脱敏统计控制面板'
+    'otoha-studio: 可选桌面图形控制面板'
   )
 
   cd "${srcdir}/${_repo}-${pkgver}"
@@ -99,10 +103,22 @@ package_otoha-runtime() {
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
 }
 
+package_otoha-ctl() {
+  pkgdesc='音羽输入法统一控制面命令行工具（otohactl：服务托管、模型管理与签名更新）'
+  depends=('otoha-runtime' 'glibc' 'libgcc')
+
+  cd "${srcdir}/${_repo}-${pkgver}"
+  install -Dm755 target/release/otohactl "${pkgdir}/usr/bin/otohactl"
+  install -Dm644 packaging/systemd/otoha-update.service "${pkgdir}/usr/lib/systemd/user/otoha-update.service"
+  install -Dm644 packaging/systemd/otoha-update.timer "${pkgdir}/usr/lib/systemd/user/otoha-update.timer"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+}
+
 package_otoha-studio() {
-  pkgdesc='音羽输入法桌面系统托盘、在线模型获取与设置控制面板'
+  pkgdesc='音羽输入法可选桌面图形控制面板（底层统一调用 otohactl）'
   depends=(
     'otoha-runtime'
+    'otoha-ctl'
     'cairo'
     'dbus'
     'gdk-pixbuf2'
@@ -119,7 +135,6 @@ package_otoha-studio() {
   cd "${srcdir}/${_repo}-${pkgver}"
   install -Dm755 target/release/otoha-studio "${pkgdir}/usr/bin/otoha-studio"
   install -Dm644 apps/studio/otoha-studio.desktop "${pkgdir}/usr/share/applications/otoha-studio.desktop"
-  install -Dm644 apps/studio/otoha-studio-autostart.desktop "${pkgdir}/etc/xdg/autostart/otoha-studio.desktop"
   install -Dm644 apps/studio/src-tauri/icons/32x32.png \
     "${pkgdir}/usr/share/icons/hicolor/32x32/apps/otoha-studio.png"
   install -Dm644 apps/studio/src-tauri/icons/128x128.png \
@@ -133,7 +148,7 @@ package_otoha-studio() {
 
 package_fcitx5-otoha() {
   pkgdesc='音羽原生直连 Fcitx5 输入法插件（独立于 fcitx5-rime，含极光深浅主题）'
-  depends=('otoha-runtime' 'fcitx5' 'glibc' 'libgcc' 'libstdc++')
+  depends=('otoha-runtime' 'otoha-ctl' 'fcitx5' 'glibc' 'libgcc' 'libstdc++')
   install=otoha.install
 
   cd "${srcdir}/${_repo}-${pkgver}"
@@ -147,9 +162,9 @@ package_fcitx5-otoha() {
 }
 
 package_otoha() {
-  pkgdesc='音羽本地神经网络中文输入法完整套件（运行时 + 控制面板 + Fcitx5 原生插件）'
+  pkgdesc='音羽本地神经网络中文输入法完整套件（运行时 + 控制面 + 图形面板 + Fcitx5 原生插件）'
   arch=('any')
-  depends=('otoha-runtime' 'otoha-studio' 'fcitx5-otoha')
+  depends=('otoha-runtime' 'otoha-ctl' 'otoha-studio' 'fcitx5-otoha')
   install=otoha.install
 
   cd "${srcdir}/${_repo}-${pkgver}"

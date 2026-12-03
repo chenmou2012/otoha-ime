@@ -12,9 +12,10 @@
      - `crates/otoha-runtime/src/storage/mod.rs`
      - `crates/otoha-runtime/src/daemon/diagnostics.rs`
      - `crates/otoha-runtime/src/main.rs`
-2. **协议与前端公共代码单一事实来源**
-   - Rust 侧 IPC 消息、配置/方案/短语数据结构与超时客户端统一维护于 `crates/otoha-protocol/`，禁止在 `crates/otoha-runtime/` 与 `apps/studio/` 间复制定义。
-   - C++ 前端公共 IPC 客户端、进程自拉起、`LiveConfig`、标点映射与预编辑光标工具统一维护于 `frontends/common/`（`otoha_common`），供 `frontends/fcitx5/` 与 `frontends/windows-weasel/` 共用。
+2. **协议、控制面与前端公共代码单一事实来源**
+   - Rust 侧 IPC 消息、配置/方案/短语数据结构、文件锁原语与超时客户端统一维护于 `crates/otoha-protocol/`；统一控制面逻辑（服务托管、离线验签更新、模型下载、诊断）收敛于 `crates/otoha-ctl/`（二进制 `otohactl`），`apps/studio/` 仅作为零直接网络依赖的薄壳通过子进程透传调用 `otohactl`，不在各组件间复制业务定义。
+   - `otoha-runtime` 与 `otoha-studio` 均保持零直接 HTTP/TLS/OpenPGP 依赖，仅 `otoha-ctl` 承载联网与离线验签逻辑。
+   - C++ 前端公共 IPC 客户端、经 `otohactl service ensure` 的冷启拉起、`LiveConfig`、标点映射与预编辑光标工具统一维护于 `frontends/common/`（`otoha_common`），供 `frontends/fcitx5/` 与 `frontends/windows-weasel/` 共用。
 3. **禁止依赖研究仓目录**
    - 本仓库脚本、测试与打包流程不得硬编码 `outputs/`、`.venv/` 或其他研究仓私有路径；模型与动态库路径一律通过命令行参数或环境变量（如 `OTOHA_TEST_OMP_MODEL`、`ORT_DYLIB_PATH`）注入。
 4. **Windows 打包脚本编码约束**
