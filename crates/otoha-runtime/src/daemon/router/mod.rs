@@ -78,6 +78,7 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             ),
             Message::SessionClear { session } => {
                 shared.clear_session_compose(session);
+                shared.learning_store.clear_session_context(session);
             }
             Message::Cancel { session } => {
                 sessions.entry(session).or_insert(false);
@@ -86,8 +87,23 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             Message::CommitStats { event } => {
                 session::handle_commit_stats(event, &shared, &sessions);
             }
+            Message::CommitLearn { event } => {
+                session::handle_commit_learn(event, &shared, &sessions);
+            }
             Message::KeyTelemetry { event } => {
                 session::handle_key_telemetry(event, &shared, &sessions);
+            }
+            Message::AppModeEvent { app, mode, strong } => {
+                let (_, cfg) = shared.config_store.snapshot();
+                if cfg.auto_app_mode_active() && !app.trim().is_empty() && !cfg.is_excluded(&app) {
+                    let is_en = mode.eq_ignore_ascii_case("en");
+                    let is_zh = mode.eq_ignore_ascii_case("zh");
+                    if is_en || is_zh {
+                        shared
+                            .learning_store
+                            .record_app_mode_event(&app, is_en, strong);
+                    }
+                }
             }
             Message::Privacy {
                 session,
@@ -106,6 +122,7 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             Message::Shutdown => {
                 shared.shutdown_flag.store(true, Ordering::SeqCst);
                 shared.stats_store.shutdown_flush();
+                shared.learning_store.shutdown_flush();
                 shared.clear_all_caches();
                 shared.queue.1.notify_all();
                 reply_writer(&writer, &json!({ "type": "shutdown", "ok": true }));
@@ -120,5 +137,6 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
     cancel_client_job(&shared, &mut last_job_cancel);
     for sid in sessions.keys() {
         shared.clear_session_compose(*sid);
+        shared.learning_store.clear_session_context(*sid);
     }
 }

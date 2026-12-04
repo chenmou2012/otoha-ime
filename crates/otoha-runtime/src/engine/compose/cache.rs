@@ -112,8 +112,8 @@ impl SessionComposeState {
     }
 }
 
-/// 跨会话推理 LRU 缓存键（包含方案的模糊音指纹、音节序列与可选前缀）。
-pub type PredictCacheKey = (u64, Vec<String>, Option<String>);
+/// 跨会话推理 LRU 缓存键（包含模糊音指纹、习惯势能指纹、音节序列与可选前缀）。
+pub type PredictCacheKey = (u64, u64, Vec<String>, Option<String>);
 
 pub struct ComposeLruCache {
     cap: usize,
@@ -129,10 +129,10 @@ impl ComposeLruCache {
     }
 
     fn zeroize_entry(mut entry: (PredictCacheKey, Vec<Hypothesis>)) {
-        for s in &mut entry.0.1 {
+        for s in &mut entry.0.2 {
             s.zeroize();
         }
-        if let Some(p) = &mut entry.0.2 {
+        if let Some(p) = &mut entry.0.3 {
             p.zeroize();
         }
         for h in &mut entry.1 {
@@ -143,13 +143,16 @@ impl ComposeLruCache {
     pub fn get(
         &mut self,
         fuzzy_mask: u64,
+        bias_fingerprint: u64,
         pinyin: &[String],
         prefix: Option<&str>,
     ) -> Option<Vec<Hypothesis>> {
-        let pos = self
-            .entries
-            .iter()
-            .position(|(k, _)| k.0 == fuzzy_mask && k.1.as_slice() == pinyin && k.2.as_deref() == prefix)?;
+        let pos = self.entries.iter().position(|(k, _)| {
+            k.0 == fuzzy_mask
+                && k.1 == bias_fingerprint
+                && k.2.as_slice() == pinyin
+                && k.3.as_deref() == prefix
+        })?;
         let entry = self.entries.remove(pos)?;
         let value = entry.1.clone();
         self.entries.push_front(entry);

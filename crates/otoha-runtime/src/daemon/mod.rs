@@ -12,6 +12,7 @@ use crate::{
     config::{ConfigStore, RuntimeConfig, default_config_path, default_data_dir},
     inference::{LoadedPack, list_models_multi},
     ipc,
+    learning::{LearningStore, default_learning_db_path},
     model_spec::RUNTIME_VERSION,
     omp_archive::is_omp_archive,
     package::store::{
@@ -159,6 +160,10 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
     let user_phrases = Arc::new(UserPhraseStore::load(default_user_phrases_path()));
     let stats_store = Arc::new(StatsStore::open(&default_stats_path())?);
     StatsStore::spawn_periodic_flusher(stats_store.clone(), Duration::from_secs(5));
+    let learning_store = Arc::new(LearningStore::open(
+        default_learning_db_path(),
+        initial_cfg.privacy_mode,
+    ));
 
     let initial_meta = active_pack_opt
         .as_ref()
@@ -172,6 +177,7 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
         compose_sessions: Arc::new(Mutex::new(HashMap::new())),
         config_store,
         stats_store,
+        learning_store,
         user_phrases,
         active_pack: Arc::new(RwLock::new(active_pack_opt)),
         custom_keymap_path,

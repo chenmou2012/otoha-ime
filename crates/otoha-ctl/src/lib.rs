@@ -9,6 +9,7 @@ pub mod cli;
 pub mod config_bridge;
 pub mod error;
 pub mod ipc;
+pub mod learning_bridge;
 pub mod lock;
 pub mod notify;
 pub mod paths;

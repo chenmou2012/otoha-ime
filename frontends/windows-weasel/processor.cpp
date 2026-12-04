@@ -60,19 +60,51 @@ class OtohaProcessor : public rime::Processor {
     if (!engine_ || !engine_->context() || !is_otoha_schema(engine_->schema())) return rime::kNoop;
     if (key_event.release()) return rime::kNoop;
     const int kc = key_event.keycode();
-    if (is_modifier_keycode(kc)) return rime::kNoop;
 
     std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
     auto* ctx = engine_->context();
     tracked_ctx_ = ctx;
     auto& st = get_context_state(ctx, engine_);
+    if (ctx->get_property("client_app") != st.active_app) {
+      g_rt.apply_app_initial_mode(ctx, st);
+    }
+    if (is_modifier_keycode(kc)) return rime::kNoop;
     if (ctx->get_option("ascii_mode")) {
       st.last_key_was_digit = false;
+      if (!key_event.ctrl() && !key_event.alt() && !key_event.super()) {
+        if (kc == XK_Return || kc == XK_KP_Enter) {
+          g_rt.flush_en_turn_if_pending(st);
+          otoha::zeroize_string(st.recent_ascii_tail);
+        } else if (kc == XK_Escape) {
+          st.en_turn_chars = 0;
+          st.en_turn_last_us = 0;
+          otoha::zeroize_string(st.recent_ascii_tail);
+        } else if (kc == ' ') {
+          if (st.en_turn_chars > 0) {
+            st.en_turn_last_us = otoha::monotonic_us();
+          }
+          otoha::zeroize_string(st.recent_ascii_tail);
+        } else if (kc == XK_BackSpace) {
+          if (st.en_turn_chars > 0) --st.en_turn_chars;
+          otoha::zeroize_string(st.recent_ascii_tail);
+        } else if (kc >= 0x21 && kc < 0x7f) {
+          const uint64_t now = otoha::monotonic_us();
+          if (st.en_turn_chars > 0 && st.en_turn_last_us > 0 && now >= st.en_turn_last_us &&
+              now - st.en_turn_last_us >= otoha::kEnTurnIdleGapUs) {
+            g_rt.flush_en_turn_if_pending(st);
+          }
+          ++st.en_turn_chars;
+          st.en_turn_last_us = now;
+          if (st.en_turn_chars >= 24) {
+            g_rt.flush_en_turn_if_pending(st);
+          }
+        }
+      }
       return rime::kNoop;
     }
     const std::string raw = ctx->input();
 
-    // 在每次起句前轻刷新运行时配置（方案、分号键位、数字后半角标点等）。
+    // 在每次起句前轻刷新运行时配置（方案、分号键位、数字与协议前缀半角标点等）。
     // 注意：不能在 ProcessKeyEvent 内部调用 ApplySchema，否则会销毁当前 Processor 并使
     // ConcreteEngine::ProcessKey 的处理器迭代器失效；每页候选数同步由 otoha_rime_sync_page_size 完成。
     if (raw.empty()) {
@@ -84,11 +116,18 @@ class OtohaProcessor : public rime::Processor {
                                                      (kc >= XK_KP_0 && kc <= XK_KP_9));
         if (is_digit) {
           st.last_key_was_digit = true;
+          const char digit_ch = (kc >= '0' && kc <= '9')
+                                    ? static_cast<char>(kc)
+                                    : static_cast<char>('0' + (kc - XK_KP_0));
+          otoha::record_recent_ascii_tail(&st.recent_ascii_tail, std::string(1, digit_ch));
           return rime::kNoop;
         }
-        if (!ctx->get_option("ascii_punct") && st.last_key_was_digit &&
-            (kc == '.' || kc == ':')) {
+        if (!ctx->get_option("ascii_punct") &&
+            ((st.last_key_was_digit && (kc == '.' || kc == ':')) ||
+             (g_rt.cfg.smart_number_punct && kc == ':' &&
+              otoha::is_protocol_colon_prefix(st.recent_ascii_tail)))) {
           st.last_key_was_digit = false;
+          otoha::zeroize_string(st.recent_ascii_tail);
           if (g_rt.cfg.smart_number_punct) {
             engine_->CommitText(kc == '.' ? "." : ":");
           } else {
@@ -97,16 +136,37 @@ class OtohaProcessor : public rime::Processor {
           return rime::kAccepted;
         }
         st.last_key_was_digit = false;
+        // 中文引号由共享 QuoteState 托管配对，确保失焦与切应用后自动复位为开引号。
+        if (!ctx->get_option("ascii_punct") && (kc == '"' || kc == '\'')) {
+          otoha::zeroize_string(st.recent_ascii_tail);
+          engine_->CommitText(otoha::map_cn_punctuation(static_cast<char>(kc), &st.quotes));
+          return rime::kAccepted;
+        }
         // 计算器触发：`=` 在空输入且启用计算器时进入表达式模式
         if (kc == '=' && g_rt.cfg.tools_calculator) {
+          otoha::zeroize_string(st.recent_ascii_tail);
           ctx->PushInput('=');
           return rime::kAccepted;
         }
         if (kc >= 'a' && kc <= 'z') {
+          otoha::zeroize_string(st.recent_ascii_tail);
           ++st.keystrokes;
+          return rime::kNoop;
+        }
+        if (kc >= 0x20 && kc < 0x7f) {
+          const char ch = static_cast<char>(kc);
+          if (!ctx->get_option("ascii_punct") &&
+              !otoha::map_cn_punctuation(ch, nullptr).empty()) {
+            otoha::zeroize_string(st.recent_ascii_tail);
+          } else {
+            otoha::record_recent_ascii_tail(&st.recent_ascii_tail, std::string(1, ch));
+          }
+        } else {
+          otoha::zeroize_string(st.recent_ascii_tail);
         }
       } else {
         st.last_key_was_digit = false;
+        otoha::zeroize_string(st.recent_ascii_tail);
       }
       return rime::kNoop;
     }
@@ -171,6 +231,14 @@ class OtohaProcessor : public rime::Processor {
       if (!confirmed_prefix.empty()) {
         const std::string tail = raw.substr(std::min(confirmed_end, raw.size()));
         const std::string final_text = confirmed_prefix + tail;
+        if (otoha::has_any_hanzi(final_text)) {
+          const bool strong_zh = (st.pending_early_switch == -1);
+          st.pending_early_switch = 0;
+          st.app_had_input = true;
+          g_rt.report_app_mode_event(
+              st.active_app, st.sensitive || ctx->get_property("otoha_sensitive") == "1", false,
+              strong_zh);
+        }
         ctx->Clear();
         g_rt.notify_session_clear(st.wire_id);
         st.clear_all();
@@ -181,6 +249,7 @@ class OtohaProcessor : public rime::Processor {
     if (kc == XK_Escape) {
       const std::string app = ctx->get_property("client_app");
       const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
+                           g_rt.cfg.privacy_mode ||
                            g_rt.cfg.excluded_apps.count(app) > 0 ||
                            g_rt.cfg.stats_excluded_apps.count(app) > 0;
       if (!blocked && g_rt.cfg.stats_enabled && g_rt.ipc.is_connected()) {
@@ -231,6 +300,46 @@ class OtohaProcessor : public rime::Processor {
 
     if (!ctx->HasMenu() || ctx->composition().empty()) return rime::kNoop;
     auto& seg = ctx->composition().back();
+
+    // 4.5 候选栏原地快捷键遗忘：Ctrl+Delete / Shift+Delete 删除高亮自学习词条并当场重刷候选（绝不误删系统词库词）
+    if ((kc == XK_Delete || kc == XK_KP_Delete) &&
+        (key_event.ctrl() || key_event.shift()) && !key_event.alt() && !key_event.super()) {
+      if (auto sel = ctx->GetSelectedCandidate()) {
+        auto genuine = rime::Candidate::GetGenuineCandidate(sel);
+        if (auto* oc = dynamic_cast<const OtohaCandidate*>(genuine.get())) {
+          const std::string app = ctx->get_property("client_app");
+          const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
+                               g_rt.cfg.privacy_mode || g_rt.cfg.excluded_apps.count(app) > 0;
+          if (!blocked && !oc->learned_pinyin_key().empty() && !oc->learned_word().empty() &&
+              g_rt.ensure_synced(false)) {
+            J msg = {{"type", "forget_learned_entry"},
+                     {"pinyin_key", oc->learned_pinyin_key()},
+                     {"word", oc->learned_word()}};
+            std::string payload = msg.dump();
+            std::string reply;
+            const bool ok = g_rt.ipc.roundtrip(payload, &reply, 400);
+            otoha::zeroize_string(payload);
+            bool succeeded = false;
+            if (ok) {
+              try {
+                J res = J::parse(reply);
+                succeeded = res.value("ok", false);
+              } catch (...) {
+                succeeded = false;
+              }
+            } else {
+              g_rt.on_disconnect();
+            }
+            otoha::zeroize_string(reply);
+            if (succeeded) {
+              st.reset_cycle();
+              (void)ctx->RefreshNonConfirmedComposition();
+            }
+          }
+        }
+      }
+      return rime::kAccepted;
+    }
 
     // 5. 动态逗号/句号翻页开关（开启时覆盖标点顶屏，关闭时交由 punctuator 顶屏）
     if (!key_event.ctrl() && !key_event.alt() && !key_event.super() &&
@@ -288,6 +397,14 @@ class OtohaProcessor : public rime::Processor {
               }
             }
             const std::string final_text = prefix + picked;
+            if (otoha::has_any_hanzi(final_text)) {
+              const bool strong_zh = (st.pending_early_switch == -1);
+              st.pending_early_switch = 0;
+              st.app_had_input = true;
+              g_rt.report_app_mode_event(
+                  st.active_app, st.sensitive || ctx->get_property("otoha_sensitive") == "1", false,
+                  strong_zh);
+            }
             ctx->Clear();
             g_rt.notify_session_clear(st.wire_id);
             st.clear_all();
@@ -298,10 +415,19 @@ class OtohaProcessor : public rime::Processor {
       }
     }
 
-    // 8. 标点一键顶屏控制（关闭总开关或未勾选该标点时，阻止在编码中直接顶屏）
+    // 8. 标点一键顶屏控制（关闭总开关或未勾选该标点时，阻止在编码中直接顶屏；双引号由共享 QuoteState 接管配对）
     if (!key_event.ctrl() && !key_event.alt() && !key_event.super() &&
         !ctx->get_option("ascii_punct") && kc >= 0x20 && kc < 0x7f) {
       const char ch = static_cast<char>(kc);
+      if (ch == '"') {
+        if (auto sel = ctx->GetSelectedCandidate()) {
+          if (!otoha::is_readonly_notice_type(rime::Candidate::GetGenuineCandidate(sel)->type())) {
+            ctx->Commit();
+            engine_->CommitText(otoha::map_cn_punctuation('"', &st.quotes));
+            return rime::kAccepted;
+          }
+        }
+      }
       if (otoha::is_auto_commit_punct_key(ch)) {
         const std::string kstr(1, ch);
         if (!g_rt.cfg.punct_auto_commit || g_rt.cfg.punct_auto_commit_keys.count(kstr) == 0) {

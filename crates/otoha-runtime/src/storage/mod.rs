@@ -3,6 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 pub mod config;
+pub mod learning;
 pub mod stats;
 pub mod user_phrases;
 

@@ -31,10 +31,14 @@ fn run_ctl(
     args: &[&str],
     stdin_body: Option<&str>,
 ) -> (i32, String, String) {
+    let learning_db = state.join("user_learning.db");
+    let stats_db = state.join("stats.sqlite3");
     let mut cmd = Command::new(otohactl_bin());
     cmd.env("OTOHA_CONFIG_PATH", cfg)
         .env("OTOHA_STATE_DIR", state)
         .env("OTOHA_CACHE_DIR", cache)
+        .env("OTOHA_LEARNING_DB_PATH", &learning_db)
+        .env("OTOHA_STATS_PATH", &stats_db)
         .env("OTOHA_NO_NOTIFY", "1")
         .env("OTOHA_NO_AUTOSTART", "1")
         .arg("--endpoint")
@@ -219,5 +223,196 @@ fn snapshot_and_doctor_talk_to_mock_unix_runtime() {
 
     let _ = otoha_ctl::ipc::shutdown_worker(&sock);
     handle.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn privacy_and_learning_cli_offline_e2e() {
+    let (dir, cfg, state, cache, sock) = new_sandbox("learning-cli");
+    fs::create_dir_all(&state).unwrap();
+
+    // 1. 初始状态：默认开启学习、关闭隐私模式
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["privacy", "status", "--json"], None);
+    assert_eq!(code, 0, "privacy status 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["privacy_mode"], false);
+    assert_eq!(v["learning_enabled"], true);
+
+    // 2. 在沙箱预置一个真实 SQLite user_learning.db 和 stats.sqlite3 以验证离线列表、遗忘、隐私阻断与物理清除
+    let db_path = state.join("user_learning.db");
+    let stats_path = state.join("stats.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE learned_phrases (
+                pinyin_key TEXT NOT NULL,
+                word TEXT NOT NULL,
+                abbr_key TEXT NOT NULL,
+                explicit_count INTEGER NOT NULL DEFAULT 0,
+                default_count INTEGER NOT NULL DEFAULT 0,
+                origin TEXT NOT NULL DEFAULT 'pick',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (pinyin_key, word)
+            );
+            CREATE TABLE personal_bigrams (
+                prev_word TEXT NOT NULL,
+                word TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (prev_word, word)
+            ) WITHOUT ROWID;
+            CREATE TABLE forgotten_tombstones (
+                pinyin_key TEXT NOT NULL,
+                word TEXT NOT NULL,
+                forgotten_at INTEGER NOT NULL,
+                PRIMARY KEY (pinyin_key, word)
+            );
+            INSERT INTO learned_phrases VALUES ('yin yu', '音羽', 'yy', 3, 1, 'segment', 100, 200);
+            INSERT INTO learned_phrases VALUES ('xing he', '星河', 'xh', 2, 0, 'pick', 100, 180);",
+        )
+        .unwrap();
+    }
+    fs::write(&stats_path, b"dummy-stats").unwrap();
+
+    // 3. 离线列出已学习词条
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "list", "--json"], None);
+    assert_eq!(code, 0, "learning list 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["privacy_mode"], false);
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["entries"][0]["word"], "音羽");
+
+    // 4. 开启隐私模式后，离线 learning list 也不得泄露词条
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["privacy", "on", "--json"], None);
+    assert_eq!(code, 0, "privacy on 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["privacy_mode"], true);
+
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "list", "--json"], None);
+    assert_eq!(code, 0, "隐私模式下 learning list 应成功并返回空列表，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["privacy_mode"], true);
+    assert_eq!(v["total"], 0);
+    assert!(v["entries"].as_array().unwrap().is_empty());
+
+    // 5. 关闭隐私模式后恢复可见，并验证单条遗忘
+    let (code, _, _) = run_ctl(&cfg, &state, &cache, &sock, &["privacy", "off", "--json"], None);
+    assert_eq!(code, 0);
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "forget", "yin'yu", "音羽", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "learning forget 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["removed"], true);
+
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "list", "--json"], None);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["entries"][0]["word"], "星河");
+
+    // 6. 物理清除（默认保留 stats.sqlite3，带 --include-stats 则一并清除）
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "clear", "--yes", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "learning clear 应成功，stdout={stdout}");
+    assert!(!db_path.exists(), "清除后 user_learning.db 必须物理删除");
+    assert!(stats_path.exists(), "未带 --include-stats 时应保留 stats.sqlite3");
+
+    let (code, _, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "clear", "--include-stats", "--yes", "--json"],
+        None,
+    );
+    assert_eq!(code, 0);
+    assert!(!stats_path.exists(), "带 --include-stats 时应物理清除 stats.sqlite3");
+
+    // 7. 停用/启用习惯学习
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "disable", "--json"], None);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["learning_enabled"], false);
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "enable", "--json"], None);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["learning_enabled"], true);
+
+    // 8. 按应用初始中英文模式：set / list / reset
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "app-modes", "set", "alacritty", "en", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "app-modes set 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["mode"], "en");
+
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "app-modes", "list", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "app-modes list 应成功，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["ok"], true);
+    let arr = v["entries"].as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["app"], "alacritty");
+    assert_eq!(arr[0]["override_mode"], "en");
+    assert_eq!(arr[0]["effective_mode"], "en");
+
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "app-modes", "set", "alacritty", "auto", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "app-modes set auto 应成功，stdout={stdout}");
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "app-modes", "list", "--json"],
+        None,
+    );
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert!(v["entries"].as_array().unwrap().is_empty());
+
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["learning", "app-modes", "reset", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "app-modes reset 应成功，stdout={stdout}");
+
     let _ = fs::remove_dir_all(&dir);
 }

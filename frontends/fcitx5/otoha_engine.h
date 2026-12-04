@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -26,20 +27,25 @@ namespace otoha::fcitx5_addon {
 
 using otoha::LiveConfig;
 
-/// 后端单条候选镜像（用于下划线渲染、部分上屏与零明文遥测归类）。
+/// 后端单条候选镜像（用于下划线渲染、部分上屏、习惯学习与零明文遥测归类）。
 struct ComposedItem {
   std::string text;
+  std::string canonical_text;
   std::string comment;
   std::string preedit;
   std::string source;
   size_t start = 0;
   size_t end = 0;
   size_t underline_bytes = 0;
+  std::string learned_pinyin_key;
+  std::string learned_word;
 };
 
-/// 部分选词锁定片段（支持分段续写与退格回撤）。
+/// 部分选词锁定片段（支持分段续写、退格回撤与本地习惯学习）。
 struct ConfirmedPiece {
   std::string text;
+  std::string canonical_text;
+  std::string preedit;
   size_t code_start = 0;
   size_t code_end = 0;
   std::string source;
@@ -71,6 +77,15 @@ class OtohaState : public fcitx::InputContextProperty {
   fcitx::KeySym shift_sym_ = FcitxKey_None;
   otoha::QuoteState quotes_;
   bool last_key_was_digit_ = false;
+  std::string recent_ascii_tail_;
+
+  // 按应用自动学习初始中英文态的会话跟踪字段（零明文，仅记应用标识与按键计数）
+  std::string active_app_;
+  uint64_t app_activated_us_ = 0;
+  bool app_had_input_ = false;
+  int pending_early_switch_ = 0;
+  uint32_t en_turn_chars_ = 0;
+  uint64_t en_turn_last_us_ = 0;
 
   bool privacy_synced_ = false;
   bool last_sensitive_ = false;
@@ -126,6 +141,8 @@ class OtohaEngine final : public fcitx::InputMethodEngineV2 {
   void selectCandidateByIndex(fcitx::InputContext* ic, size_t global_index,
                               const std::string& trailing_punct = "",
                               bool punct_auto_commit = false);
+  /// 对指定高亮候选执行原地遗忘（仅对带有自学习标记的候选生效，绝不误删系统词库词）。
+  bool forgetCandidateByIndex(fcitx::InputContext* ic, OtohaState* st, size_t global_index);
 
  private:
   void applyConfigJson(const void* json_obj, uint64_t ver);
@@ -142,9 +159,17 @@ class OtohaEngine final : public fcitx::InputMethodEngineV2 {
   void commitWithTelemetry(fcitx::InputContext* ic, OtohaState* st,
                            const std::string& text, const std::string& primary_source,
                            size_t candidate_index, const std::string& trailing_punct,
-                           bool punct_auto_commit);
+                           bool punct_auto_commit, const ComposedItem& picked);
   void reportAbortTelemetry(fcitx::InputContext* ic, OtohaState* st);
+  void applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st);
+  void flushEnTurnIfPending(OtohaState* st);
+  void reportAppModeEvent(const std::string& app, bool sensitive, bool is_en, bool strong);
   static bool isSensitive(fcitx::InputContext* ic);
+
+  struct ManualAppMode {
+    bool ascii_mode = false;
+    uint64_t updated_us = 0;
+  };
 
   fcitx::Instance* instance_;
   fcitx::FactoryFor<OtohaState> factory_;
@@ -159,6 +184,7 @@ class OtohaEngine final : public fcitx::InputMethodEngineV2 {
   uint64_t next_wire_id_ = 1;
   uint64_t next_request_id_ = 1;
   LiveConfig cfg_;
+  std::unordered_map<std::string, ManualAppMode> manual_app_modes_;
 };
 
 class OtohaEngineFactory final : public fcitx::AddonFactory {

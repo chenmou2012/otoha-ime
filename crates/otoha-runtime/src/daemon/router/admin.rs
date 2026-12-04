@@ -88,6 +88,150 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
                 &json!({ "type": "reset_stats", "ok": false, "error": e.to_string() }),
             ),
         },
+        Message::GetLearningStatus => {
+            let (_, cfg) = shared.config_store.snapshot();
+            let status = shared
+                .learning_store
+                .status(cfg.learning_enabled, cfg.privacy_mode);
+            reply_writer(
+                writer,
+                &json!({ "type": "learning_status", "ok": true, "status": status }),
+            );
+        }
+        Message::ListLearnedEntries {
+            query,
+            limit,
+            offset,
+        } => {
+            let (_, cfg) = shared.config_store.snapshot();
+            if cfg.privacy_mode {
+                reply_writer(
+                    writer,
+                    &json!({
+                        "type": "learned_entries",
+                        "ok": true,
+                        "privacy_mode": true,
+                        "total": 0,
+                        "entries": [],
+                    }),
+                );
+            } else {
+                let (priv_blocked, total, entries) = shared.learning_store.list_entries(
+                    query.as_deref(),
+                    limit.unwrap_or(100),
+                    offset.unwrap_or(0),
+                );
+                reply_writer(
+                    writer,
+                    &json!({
+                        "type": "learned_entries",
+                        "ok": true,
+                        "privacy_mode": priv_blocked,
+                        "total": total,
+                        "entries": entries,
+                    }),
+                );
+            }
+        }
+        Message::ForgetLearnedEntry { pinyin_key, word } => {
+            match shared.learning_store.forget_entry(&pinyin_key, &word) {
+                Ok(removed) => {
+                    shared.clear_all_caches();
+                    reply_writer(
+                        writer,
+                        &json!({
+                            "type": "forget_learned_entry",
+                            "ok": true,
+                            "removed": removed,
+                        }),
+                    );
+                }
+                Err(e) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "forget_learned_entry",
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                ),
+            }
+        }
+        Message::ClearLearning { include_stats } => {
+            let res = (|| -> Result<()> {
+                shared.learning_store.clear_all()?;
+                shared.clear_all_caches();
+                if include_stats {
+                    shared.stats_store.reset_all()?;
+                }
+                Ok(())
+            })();
+            match res {
+                Ok(()) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "clear_learning",
+                        "ok": true,
+                        "include_stats": include_stats,
+                    }),
+                ),
+                Err(e) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "clear_learning",
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                ),
+            }
+        }
+        Message::AppModeQuery { app } => {
+            let (_, cfg) = shared.config_store.snapshot();
+            let (mode, source) = shared.learning_store.query_app_mode(&app, &cfg);
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "app_mode_query",
+                    "ok": true,
+                    "app": app,
+                    "mode": mode,
+                    "source": source,
+                }),
+            );
+        }
+        Message::ListAppModes => {
+            let (_, cfg) = shared.config_store.snapshot();
+            let entries = shared.learning_store.list_app_modes(&cfg);
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "app_modes",
+                    "ok": true,
+                    "privacy_mode": cfg.privacy_mode,
+                    "auto_app_mode_enabled": cfg.auto_app_mode_enabled,
+                    "entries": entries,
+                }),
+            );
+        }
+        Message::ResetAppMode { app } => {
+            match shared.learning_store.reset_app_mode(app.as_deref()) {
+                Ok(removed) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "reset_app_mode",
+                        "ok": true,
+                        "removed": removed,
+                    }),
+                ),
+                Err(e) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "reset_app_mode",
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                ),
+            }
+        }
         Message::Diagnostics => {
             reply_writer(writer, &build_diagnostics(shared));
         }
@@ -96,7 +240,9 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
         | Message::SessionClear { .. }
         | Message::Cancel { .. }
         | Message::CommitStats { .. }
+        | Message::CommitLearn { .. }
         | Message::KeyTelemetry { .. }
+        | Message::AppModeEvent { .. }
         | Message::Privacy { .. }
         | Message::Shutdown => {}
     }
@@ -106,6 +252,9 @@ fn handle_status<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<
     let (cfg_ver, cfg) = shared.config_store.snapshot();
     let meta = shared.snapshot_meta();
     let (lex_info, _) = shared.snapshot_lexicon_info();
+    let learning_status = shared
+        .learning_store
+        .status(cfg.learning_enabled, cfg.privacy_mode);
     reply_writer(
         writer,
         &json!({
@@ -128,6 +277,10 @@ fn handle_status<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<
             "traditional_chinese": cfg.traditional_chinese,
             "config_version": cfg_ver,
             "stats_enabled": cfg.stats_enabled,
+            "learning_enabled": cfg.learning_enabled,
+            "privacy_mode": cfg.privacy_mode,
+            "auto_app_mode_enabled": cfg.auto_app_mode_enabled,
+            "learning": learning_status,
             "partial_completion_enabled": cfg.partial_completion_enabled,
             "abbr_pinyin_enabled": cfg.abbr_pinyin_enabled,
             "sentence_cycle_key": cfg.sentence_cycle_key,
@@ -164,6 +317,9 @@ fn handle_update_config<W: Write + Send + 'static>(
         Ok((_ver, _cfg)) => {
             shared.sync_scheme_semicolon_flag();
             let (cfg_ver, cfg) = shared.config_store.snapshot();
+            if cfg.privacy_mode != prev.privacy_mode {
+                shared.learning_store.set_privacy_mode(cfg.privacy_mode);
+            }
             if cfg.enabled != prev.enabled
                 || cfg.beam_width != prev.beam_width
                 || (cfg.beam_prune_gap - prev.beam_prune_gap).abs() > 1e-5
@@ -171,6 +327,8 @@ fn handle_update_config<W: Write + Send + 'static>(
                 || cfg.abbr_pinyin_enabled != prev.abbr_pinyin_enabled
                 || cfg.fuzzy_pinyin != prev.fuzzy_pinyin
                 || cfg.input_scheme != prev.input_scheme
+                || cfg.learning_enabled != prev.learning_enabled
+                || cfg.privacy_mode != prev.privacy_mode
             {
                 shared.clear_all_caches();
             }

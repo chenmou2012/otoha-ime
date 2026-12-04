@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #if __has_include(<nlohmann/json.hpp>)
@@ -26,6 +27,12 @@ inline constexpr const char* kNoModelType = "otoha_no_model";
 
 /// 起句前低频配置补查间隔（统一为 500 ms，避免连续输入高频多做一次 IPC 往返）。
 inline constexpr uint64_t kConfigPollIntervalUs = 500000ULL;
+/// 按应用手动切换中英文后的状态保留时长（10 分钟 = 600 秒）。
+inline constexpr uint64_t kManualAppModeRetentionUs = 600ULL * 1000000ULL;
+/// 切入应用后认定为「强纠偏」主动切换中英文的时间窗口（5 秒）。
+inline constexpr uint64_t kEarlyAppModeSwitchWindowUs = 5ULL * 1000000ULL;
+/// 英文态下连续击键之间判定为一个新输入回合的静默间隔（1.5 秒）。
+inline constexpr uint64_t kEnTurnIdleGapUs = 1500000ULL;
 
 /// 与 otoha-runtime 保持热同步的运行时配置镜像。
 struct LiveConfig {
@@ -47,6 +54,10 @@ struct LiveConfig {
   bool tools_calculator = true;
   bool tools_unicode = true;
   bool stats_enabled = true;
+  bool learning_enabled = true;
+  bool privacy_mode = false;
+  bool auto_app_mode_enabled = true;
+  std::unordered_map<std::string, std::string> app_mode_overrides;
   std::unordered_set<std::string> excluded_apps;
   std::unordered_set<std::string> stats_excluded_apps;
 };

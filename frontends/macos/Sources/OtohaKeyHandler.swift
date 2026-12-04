@@ -17,6 +17,12 @@ extension OtohaInputController {
         let excluded = isExcludedApp(appId)
         if sensitive || excluded {
             syncPrivacy(sensitive: sensitive, excluded: excluded)
+            resetQuotes()
+            enTurnChars = 0
+            enTurnLastTime = 0
+            pendingEarlySwitch = 0
+            recentAsciiTail.removeAll()
+            activeAppId.removeAll()
             if !raw.isEmpty {
                 clearSession(client: client, sendClear: true)
             }
@@ -25,9 +31,8 @@ extension OtohaInputController {
 
         guard event.type == .keyDown else { return false }
 
-        if shared.asciiMode {
-            lastKeyWasDigit = false
-            return false
+        if appId != activeAppId {
+            applyAppInitialMode(client: client)
         }
 
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -35,6 +40,43 @@ extension OtohaInputController {
         let chars = event.characters ?? ""
         let charsIgnoring = event.charactersIgnoringModifiers ?? ""
         let hasShift = mods.contains(.shift)
+
+        if shared.asciiMode {
+            lastKeyWasDigit = false
+            if mods.intersection([.command, .control, .option]).isEmpty {
+                if keyCode == 36 || keyCode == 76 { // Return / Numpad Enter
+                    flushEnTurnIfPending()
+                    recentAsciiTail.removeAll()
+                } else if keyCode == 53 { // Escape
+                    enTurnChars = 0
+                    enTurnLastTime = 0
+                    recentAsciiTail.removeAll()
+                } else if keyCode == 49 { // Space
+                    if enTurnChars > 0 {
+                        enTurnLastTime = ProcessInfo.processInfo.systemUptime
+                    }
+                    recentAsciiTail.removeAll()
+                } else if keyCode == 51 { // Backspace
+                    if enTurnChars > 0 { enTurnChars -= 1 }
+                    recentAsciiTail.removeAll()
+                } else if chars.count == 1, let ch = chars.first, ch.isASCII,
+                          let ascii = ch.asciiValue, ascii >= 0x21 && ascii < 0x7F
+                {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if enTurnChars > 0 && enTurnLastTime > 0 && now >= enTurnLastTime
+                        && now - enTurnLastTime >= OtohaText.enTurnIdleGapSec
+                    {
+                        flushEnTurnIfPending()
+                    }
+                    enTurnChars += 1
+                    enTurnLastTime = now
+                    if enTurnChars >= 24 {
+                        flushEnTurnIfPending()
+                    }
+                }
+            }
+            return false
+        }
 
         // 2. Control+. 快速切换中文/半角英文标点（对齐 Linux/Windows 端）
         if mods == [.control] && (keyCode == 47 || charsIgnoring == ".") {
@@ -50,11 +92,17 @@ extension OtohaInputController {
         }
 
         let isBackspace = (keyCode == 51)
+        let isForwardDelete = (keyCode == 117)
         let isWordBackspace = !raw.isEmpty && isBackspace && (mods == [.control] || mods == [.option])
+        // 原地遗忘自学习候选快捷键：Control+ForwardDelete、Shift+ForwardDelete 或 Shift+Backspace
+        let isForgetCandidateKey = !raw.isEmpty
+            && ((isForwardDelete && (mods == [.control] || mods == [.shift]))
+                || (isBackspace && mods == [.shift]))
 
-        // 存在 Command / Control / Option 快捷键时（除组句期 Ctrl/Option+Backspace 外）直接透传给宿主应用
-        if !mods.intersection([.command, .control, .option]).isEmpty && !isWordBackspace {
+        // 存在 Command / Control / Option 快捷键时（除组句期按音节退格与原地遗忘外）直接透传给宿主应用
+        if !mods.intersection([.command, .control, .option]).isEmpty && !isWordBackspace && !isForgetCandidateKey {
             lastKeyWasDigit = false
+            recentAsciiTail.removeAll()
             return false
         }
 
@@ -63,23 +111,30 @@ extension OtohaInputController {
             _ = shared.ensureSynced(forcePoll: true)
             if isExcludedApp(appId) {
                 lastKeyWasDigit = false
+                recentAsciiTail.removeAll()
                 syncPrivacy(sensitive: false, excluded: true)
                 return false
             }
 
             if !hasShift, chars.count == 1, let ch = chars.first, ch >= "0", ch <= "9" {
                 lastKeyWasDigit = true
+                OtohaText.recordRecentAsciiTail(&recentAsciiTail, committedAscii: chars)
                 return false
             }
 
-            if !shared.asciiPunct && shared.config.smartNumberPunct && lastKeyWasDigit && (chars == "." || chars == ":") {
+            if !shared.asciiPunct && shared.config.smartNumberPunct
+                && ((lastKeyWasDigit && (chars == "." || chars == ":"))
+                    || (chars == ":" && OtohaText.isProtocolColonPrefix(recentAsciiTail)))
+            {
                 lastKeyWasDigit = false
+                recentAsciiTail.removeAll()
                 insertCommitted(chars, client: client)
                 return true
             }
             lastKeyWasDigit = false
 
             if chars == "=" && !hasShift && shared.config.toolsCalculator {
+                recentAsciiTail.removeAll()
                 raw.append("=")
                 cursor = raw.utf8.count
                 composeAndRender(client: client, isCycleOrHint: false)
@@ -87,6 +142,7 @@ extension OtohaInputController {
             }
 
             if !hasShift, chars.count == 1, let ch = chars.first, ch >= "a", ch <= "z" {
+                recentAsciiTail.removeAll()
                 raw.append(ch)
                 cursor = raw.utf8.count
                 keystrokes += 1
@@ -100,9 +156,17 @@ extension OtohaInputController {
                     doubleQuoteOpen: &doubleQuoteOpen,
                     singleQuoteOpen: &singleQuoteOpen
                 ) {
+                    recentAsciiTail.removeAll()
                     insertCommitted(mapped, client: client)
                     return true
                 }
+            }
+            if chars.count == 1, let ch = chars.first, ch.isASCII,
+               let ascii = ch.asciiValue, ascii >= 0x20 && ascii < 0x7F
+            {
+                OtohaText.recordRecentAsciiTail(&recentAsciiTail, committedAscii: chars)
+            } else {
+                recentAsciiTail.removeAll()
             }
             return false
         }
@@ -114,20 +178,40 @@ extension OtohaInputController {
             return true
         }
 
+        if isForgetCandidateKey {
+            _ = forgetHighlightedCandidate(client: client)
+            return true
+        }
+
         if isBackspace {
             handleBackspace(wordDelete: isWordBackspace, client: client)
             return true
         }
 
-        if keyCode == 117 { // Forward Delete
+        if isForwardDelete { // Forward Delete
             handleForwardDelete(client: client)
             return true
         }
 
         if keyCode == 36 || keyCode == 76 { // Return / Numpad Enter
+            let pureRawAscii = confirmed.isEmpty
             let tail = rawSuffix(from: segStart)
-            let commitText = confirmed.isEmpty ? raw : (confirmed + tail)
+            let commitText = pureRawAscii ? raw : (confirmed + tail)
+            if !pureRawAscii && OtohaText.hasAnyHanzi(commitText) {
+                let strongZh = (pendingEarlySwitch == -1)
+                pendingEarlySwitch = 0
+                appHadInput = true
+                shared.reportAppModeEvent(
+                    appId: activeAppId,
+                    sensitive: isSensitiveInput(),
+                    isEn: false,
+                    strong: strongZh
+                )
+            }
             clearSession(client: client, sendClear: true)
+            if pureRawAscii {
+                OtohaText.recordRecentAsciiTail(&recentAsciiTail, committedAscii: commitText)
+            }
             insertCommitted(commitText, client: client)
             return true
         }
@@ -288,6 +372,17 @@ extension OtohaInputController {
                     let picked = (chars == "[") ? OtohaText.firstChar(word) : OtohaText.lastChar(word)
                     if !picked.isEmpty {
                         let finalText = confirmed + picked
+                        if OtohaText.hasAnyHanzi(finalText) {
+                            let strongZh = (pendingEarlySwitch == -1)
+                            pendingEarlySwitch = 0
+                            appHadInput = true
+                            shared.reportAppModeEvent(
+                                appId: activeAppId,
+                                sensitive: isSensitiveInput(),
+                                isEn: false,
+                                strong: strongZh
+                            )
+                        }
                         clearSession(client: client, sendClear: true)
                         insertCommitted(finalText, client: client)
                         return true

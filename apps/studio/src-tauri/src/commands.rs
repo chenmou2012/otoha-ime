@@ -125,6 +125,86 @@ pub async fn reset_stats() -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn get_learning_status() -> Result<Value, String> {
+    ctl_ok(&["learning", "status"], None).await
+}
+
+#[tauri::command]
+pub async fn list_learned_entries(
+    query: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Value, String> {
+    let mut args: Vec<String> = vec!["learning".into(), "list".into()];
+    if let Some(q) = query.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        args.push("--query".into());
+        args.push(q);
+    }
+    if let Some(lim) = limit {
+        args.push("--limit".into());
+        args.push(lim.to_string());
+    }
+    if let Some(off) = offset {
+        args.push("--offset".into());
+        args.push(off.to_string());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    ctl_ok(&refs, None).await
+}
+
+#[tauri::command]
+pub async fn forget_learned_entry(
+    app: AppHandle,
+    pinyin_key: String,
+    word: String,
+) -> Result<Value, String> {
+    let res = ctl_ok(&["learning", "forget", &pinyin_key, &word], None).await?;
+    sync_tray_async(&app).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn clear_learning_data(app: AppHandle, include_stats: bool) -> Result<Value, String> {
+    let args: &[&str] = if include_stats {
+        &["learning", "clear", "--include-stats", "--yes"]
+    } else {
+        &["learning", "clear", "--yes"]
+    };
+    let res = ctl_ok(args, None).await?;
+    sync_tray_async(&app).await;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn list_app_modes() -> Result<Value, String> {
+    ctl_ok(&["learning", "app-modes", "list"], None).await
+}
+
+#[tauri::command]
+pub async fn set_app_mode_override(
+    app: AppHandle,
+    target_app: String,
+    mode: String,
+) -> Result<Value, String> {
+    let res = ctl_ok(&["learning", "app-modes", "set", &target_app, &mode], None).await?;
+    sync_tray_async(&app).await;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn reset_app_mode(app: AppHandle, target_app: Option<String>) -> Result<Value, String> {
+    let res = if let Some(name) = target_app.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ctl_ok(&["learning", "app-modes", "reset", name], None).await?
+    } else {
+        ctl_ok(&["learning", "app-modes", "reset"], None).await?
+    };
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn run_diagnostics() -> Result<Value, String> {
     ctl_ok(&["doctor"], None).await
 }

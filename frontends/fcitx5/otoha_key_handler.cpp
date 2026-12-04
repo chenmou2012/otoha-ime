@@ -69,8 +69,18 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   const bool excl = cfg_.excluded_apps.count(ic->program()) > 0;
   if (sens || excl) {
     syncPrivacy(*st, sens, excl);
+    st->quotes_.reset();
+    st->en_turn_chars_ = 0;
+    st->en_turn_last_us_ = 0;
+    st->pending_early_switch_ = 0;
+    otoha::zeroize_string(st->recent_ascii_tail_);
     if (!st->raw_.empty()) clearSession(ic, st, true);
     return;
+  }
+
+  // Wayland 共享 InputContext 切窗时未必先发 deactivate/activate，按键前同步当前应用初始态
+  if (!event.isRelease() && ic->program() != st->active_app_) {
+    applyAppInitialMode(ic, st);
   }
 
   const fcitx::Key key = event.key();
@@ -93,6 +103,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     if (st->shift_pressed_alone_ && st->shift_sym_ == sym) {
       st->shift_pressed_alone_ = false;
       if (otoha::monotonic_us() - st->shift_press_us_ <= 500000ULL) {
+        flushEnTurnIfPending(st);
         if (!st->raw_.empty()) {
           const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
           const std::string commit_text =
@@ -102,6 +113,18 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
         }
         st->ascii_mode_ = !st->ascii_mode_;
         st->last_key_was_digit_ = false;
+        st->quotes_.reset();
+        otoha::zeroize_string(st->recent_ascii_tail_);
+        if (!st->active_app_.empty()) {
+          const uint64_t now = otoha::monotonic_us();
+          if (!cfg_.privacy_mode) {
+            manual_app_modes_[st->active_app_] = {st->ascii_mode_, now};
+          }
+          if (!st->app_had_input_ && st->app_activated_us_ > 0 && now >= st->app_activated_us_ &&
+              now - st->app_activated_us_ <= otoha::kEarlyAppModeSwitchWindowUs) {
+            st->pending_early_switch_ = st->ascii_mode_ ? 1 : -1;
+          }
+        }
         ic->updateProperty(&factory_);
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
         event.filterAndAccept();
@@ -118,6 +141,39 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   }
   if (st->ascii_mode_) {
     st->last_key_was_digit_ = false;
+    const bool en_has_cas = key.states().testAny(
+        fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
+    if (!en_has_cas) {
+      if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) {
+        flushEnTurnIfPending(st);
+        otoha::zeroize_string(st->recent_ascii_tail_);
+      } else if (sym == FcitxKey_Escape) {
+        st->en_turn_chars_ = 0;
+        st->en_turn_last_us_ = 0;
+        otoha::zeroize_string(st->recent_ascii_tail_);
+      } else if (sym == FcitxKey_space) {
+        if (st->en_turn_chars_ > 0) {
+          st->en_turn_last_us_ = otoha::monotonic_us();
+        }
+        otoha::zeroize_string(st->recent_ascii_tail_);
+      } else if (sym == FcitxKey_BackSpace) {
+        if (st->en_turn_chars_ > 0) {
+          --st->en_turn_chars_;
+        }
+        otoha::zeroize_string(st->recent_ascii_tail_);
+      } else if (sym >= 0x21 && sym < 0x7f) {
+        const uint64_t now = otoha::monotonic_us();
+        if (st->en_turn_chars_ > 0 && st->en_turn_last_us_ > 0 && now >= st->en_turn_last_us_ &&
+            now - st->en_turn_last_us_ >= otoha::kEnTurnIdleGapUs) {
+          flushEnTurnIfPending(st);
+        }
+        ++st->en_turn_chars_;
+        st->en_turn_last_us_ = now;
+        if (st->en_turn_chars_ >= 24) {
+          flushEnTurnIfPending(st);
+        }
+      }
+    }
     return;
   }
 
@@ -138,16 +194,22 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   const bool ctrl_only_bs =
       !st->raw_.empty() && sym == FcitxKey_BackSpace && key.states().test(fcitx::KeyState::Ctrl) &&
       !key.states().testAny(fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super});
-  if (has_cas && !ctrl_only_bs) {
+  const bool ctrl_only_del =
+      !st->raw_.empty() && (sym == FcitxKey_Delete || sym == FcitxKey_KP_Delete) &&
+      key.states().test(fcitx::KeyState::Ctrl) &&
+      !key.states().testAny(fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super});
+  if (has_cas && !ctrl_only_bs && !ctrl_only_del) {
     st->last_key_was_digit_ = false;
+    otoha::zeroize_string(st->recent_ascii_tail_);
     return;
   }
 
-  // 3. 空输入态：数字后智能半角标点、启动编码、计算器或直接映射中文标点
+  // 3. 空输入态：数字与协议前缀智能半角标点、启动编码、计算器或直接映射中文标点
   if (st->raw_.empty()) {
     (void)ensureSynced(true);
     if (cfg_.excluded_apps.count(ic->program()) > 0) {
       st->last_key_was_digit_ = false;
+      otoha::zeroize_string(st->recent_ascii_tail_);
       syncPrivacy(*st, false, true);
       return;
     }
@@ -156,11 +218,17 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
                            (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9));
     if (is_digit) {
       st->last_key_was_digit_ = true;
+      const char digit_ch = (sym >= FcitxKey_0 && sym <= FcitxKey_9)
+                                ? static_cast<char>('0' + (sym - FcitxKey_0))
+                                : static_cast<char>('0' + (sym - FcitxKey_KP_0));
+      otoha::record_recent_ascii_tail(&st->recent_ascii_tail_, std::string(1, digit_ch));
       return;
     }
-    if (!st->ascii_punct_ && cfg_.smart_number_punct && st->last_key_was_digit_ &&
-        (sym == FcitxKey_period || sym == FcitxKey_colon)) {
+    if (!st->ascii_punct_ && cfg_.smart_number_punct &&
+        ((st->last_key_was_digit_ && (sym == FcitxKey_period || sym == FcitxKey_colon)) ||
+         (sym == FcitxKey_colon && otoha::is_protocol_colon_prefix(st->recent_ascii_tail_)))) {
       st->last_key_was_digit_ = false;
+      otoha::zeroize_string(st->recent_ascii_tail_);
       ic->commitString(sym == FcitxKey_period ? "." : ":");
       event.filterAndAccept();
       return;
@@ -168,6 +236,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     st->last_key_was_digit_ = false;
     if (sym == FcitxKey_equal && !key.states().test(fcitx::KeyState::Shift) &&
         cfg_.tools_calculator) {
+      otoha::zeroize_string(st->recent_ascii_tail_);
       st->raw_.push_back('=');
       st->cursor_ = st->raw_.size();
       composeAndRender(ic, st, false);
@@ -175,6 +244,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
     if (sym >= FcitxKey_a && sym <= FcitxKey_z && !key.states().test(fcitx::KeyState::Shift)) {
+      otoha::zeroize_string(st->recent_ascii_tail_);
       st->raw_.push_back(static_cast<char>(sym));
       st->cursor_ = st->raw_.size();
       ++st->keystrokes_;
@@ -185,10 +255,17 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     if (!st->ascii_punct_ && sym >= 0x20 && sym < 0x7f) {
       const std::string punct = otoha::map_cn_punctuation(static_cast<char>(sym), &st->quotes_);
       if (!punct.empty()) {
+        otoha::zeroize_string(st->recent_ascii_tail_);
         ic->commitString(punct);
         event.filterAndAccept();
         return;
       }
+    }
+    if (sym >= 0x20 && sym < 0x7f) {
+      otoha::record_recent_ascii_tail(&st->recent_ascii_tail_,
+                                      std::string(1, static_cast<char>(sym)));
+    } else {
+      otoha::zeroize_string(st->recent_ascii_tail_);
     }
     return;
   }
@@ -234,6 +311,19 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   }
 
   if (sym == FcitxKey_Delete || sym == FcitxKey_KP_Delete) {
+    const bool forget_mod =
+        (key.states().test(fcitx::KeyState::Ctrl) || key.states().test(fcitx::KeyState::Shift)) &&
+        !key.states().testAny(fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super});
+    if (forget_mod) {
+      auto clist_base = ic->inputPanel().candidateList();
+      auto* clist = dynamic_cast<fcitx::CommonCandidateList*>(clist_base.get());
+      if (clist && !clist->empty() && !st->readonly_notice_) {
+        const int cur_global = std::max(0, clist->globalCursorIndex());
+        (void)forgetCandidateByIndex(ic, st, static_cast<size_t>(cur_global));
+      }
+      event.filterAndAccept();
+      return;
+    }
     const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
     const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
     if (cur < st->raw_.size()) {
@@ -254,9 +344,19 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   }
 
   if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) {
+    const bool pure_raw_ascii = st->confirmed_.empty();
     const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-    const std::string commit_text = st->confirmed_.empty() ? st->raw_ : (st->confirmed_ + tail);
+    const std::string commit_text = pure_raw_ascii ? st->raw_ : (st->confirmed_ + tail);
+    if (!pure_raw_ascii && otoha::has_any_hanzi(commit_text)) {
+      const bool strong_zh = (st->pending_early_switch_ == -1);
+      st->pending_early_switch_ = 0;
+      st->app_had_input_ = true;
+      reportAppModeEvent(st->active_app_, isSensitive(ic), false, strong_zh);
+    }
     clearSession(ic, st, true);
+    if (pure_raw_ascii) {
+      otoha::record_recent_ascii_tail(&st->recent_ascii_tail_, commit_text);
+    }
     ic->commitString(commit_text);
     event.filterAndAccept();
     return;
@@ -438,6 +538,12 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
                                             : otoha::utf8_last_char(st->candidates_[idx].text);
         if (!picked_char.empty()) {
           const std::string final_text = st->confirmed_ + picked_char;
+          if (otoha::has_any_hanzi(final_text)) {
+            const bool strong_zh = (st->pending_early_switch_ == -1);
+            st->pending_early_switch_ = 0;
+            st->app_had_input_ = true;
+            reportAppModeEvent(st->active_app_, isSensitive(ic), false, strong_zh);
+          }
           clearSession(ic, st, true);
           ic->commitString(final_text);
           event.filterAndAccept();

@@ -114,6 +114,16 @@ pub enum Commands {
         #[command(subcommand)]
         action: StatsCmd,
     },
+    /// 查看或切换严格无痕隐私模式（ZDR）
+    Privacy {
+        #[command(subcommand)]
+        action: PrivacyCmd,
+    },
+    /// 管理本地用户输入习惯学习记录（状态、开关、列表、单条遗忘与一键物理清除）
+    Learning {
+        #[command(subcommand)]
+        action: LearningCmd,
+    },
     /// 管理在线签名目录、模型自动热更新、公告、定时任务与匿名遥测
     Update {
         #[command(subcommand)]
@@ -255,6 +265,77 @@ pub enum StatsCmd {
     },
     /// 清空全部本地脱敏打字统计
     Reset,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PrivacyCmd {
+    /// 查看严格无痕隐私模式与学习数据状态
+    Status,
+    /// 开启全局隐私模式（严格无痕 ZDR：不读不写学习库、不写统计、清零跨会话缓存）
+    On,
+    /// 关闭全局隐私模式，恢复既有学习记录与设置
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LearningCmd {
+    /// 查看用户习惯学习状态与本地数据库占用
+    Status,
+    /// 启用用户输入习惯学习
+    Enable,
+    /// 停用用户输入习惯学习
+    Disable,
+    /// 列出并检索自动学习词条（隐私模式下不读取）
+    List {
+        /// 按拼音、简拼或汉字关键字过滤
+        #[arg(long)]
+        query: Option<String>,
+        /// 单页返回条数上限（默认 100）
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// 分页起始偏移量
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// 单条遗忘指定自动学习词条并写入防复活墓碑
+    Forget {
+        /// 规范拼音键（空格或撇号分隔，如 "yin yu" 或 "yin'yu"）
+        pinyin_key: String,
+        /// 要遗忘的简体词条文本
+        word: String,
+    },
+    /// 物理清除全部自动学习记录（保留手动自定义短语）
+    Clear {
+        /// 同时清空本地零明文打字统计（stats.db）
+        #[arg(long)]
+        include_stats: bool,
+        /// 跳过交互确认直接执行
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// 管理按应用自动学习与手动固定的初始中英文模式
+    AppModes {
+        #[command(subcommand)]
+        action: AppModeCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppModeCmd {
+    /// 列出已学习及手动固定初始中英文态的应用
+    List,
+    /// 设定指定应用的初始中英文模式（auto 自动学习 / zh 固定中文 / en 固定英文）
+    Set {
+        /// 应用标识（如 alacritty、code、com.apple.Terminal）
+        app: String,
+        /// 目标模式：auto / zh / en
+        mode: String,
+    },
+    /// 重置单个或全部应用的自动学习中英文统计（保留手动固定偏好）
+    Reset {
+        /// 指定应用标识；留空则重置全部应用的自动学习统计
+        app: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

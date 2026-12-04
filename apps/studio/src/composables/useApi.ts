@@ -2,8 +2,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppModeEntry,
   DiagnosticsReport,
   DoublePinyinDef,
+  LearnedEntry,
+  LearningStatus,
   ModelInfo,
   RuntimeConfig,
   SchemeMeta,
@@ -30,6 +33,7 @@ export interface StudioSnapshotPayload {
   service: ServiceStatusSnapshot | null;
   updater: UpdaterStateSnapshot | null;
   telemetry_preview: HeartbeatPayload | null;
+  learning?: LearningStatus | null;
 }
 
 export function isTauriEnv(): boolean {
@@ -87,6 +91,40 @@ export const api = {
       format,
     }),
   resetStats: () => call<{ ok: boolean }>("reset_stats"),
+  getLearningStatus: () =>
+    call<{ ok: boolean; status: LearningStatus }>("get_learning_status"),
+  listLearnedEntries: (query?: string, limit = 100, offset = 0) =>
+    call<{
+      ok: boolean;
+      privacy_mode: boolean;
+      total: number;
+      entries: LearnedEntry[];
+    }>("list_learned_entries", { query: query || null, limit, offset }),
+  forgetLearnedEntry: (pinyinKey: string, word: string) =>
+    call<{ ok: boolean; removed?: boolean; error?: string }>("forget_learned_entry", {
+      pinyinKey,
+      word,
+    }),
+  clearLearningData: (includeStats = false) =>
+    call<{ ok: boolean; include_stats?: boolean; error?: string }>("clear_learning_data", {
+      includeStats,
+    }),
+  listAppModes: () =>
+    call<{
+      ok: boolean;
+      privacy_mode: boolean;
+      auto_app_mode_enabled: boolean;
+      entries: AppModeEntry[];
+    }>("list_app_modes"),
+  setAppModeOverride: (targetApp: string, mode: "auto" | "zh" | "en") =>
+    call<{ ok: boolean; app?: string; mode?: string; config?: RuntimeConfig; error?: string }>(
+      "set_app_mode_override",
+      { targetApp, mode },
+    ),
+  resetAppMode: (targetApp?: string) =>
+    call<{ ok: boolean; removed?: boolean; error?: string }>("reset_app_mode", {
+      targetApp: targetApp || null,
+    }),
   runDiagnostics: () => call<DiagnosticsReport>("run_diagnostics"),
   restartWorker: () => call<{ ok: boolean; message?: string }>("restart_worker"),
   loadStudioUiPrefs: () => call<StudioUiPrefs | null>("load_studio_ui_prefs"),

@@ -9,9 +9,15 @@ use crate::{
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposedCandidate, Hypothesis},
-    storage::config::RuntimeConfig,
+    storage::{
+        config::{FuzzyPinyinConfig, RuntimeConfig},
+        learning::{
+            LearningIndex, find_active_spans_in_text,
+            types::{normalize_pinyin_syllables, unix_now_secs},
+        },
+    },
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 
 pub(super) fn slice_suffix_hypotheses(
@@ -320,6 +326,9 @@ pub(super) fn rank_neural_candidates(
         end: target_end,
         source: primary_source.into(),
         underline_bytes: primary.text.len(),
+        canonical_text: None,
+        learned_pinyin_key: None,
+        learned_word: None,
     });
     seen.insert(primary.text.clone());
 
@@ -345,6 +354,9 @@ pub(super) fn rank_neural_candidates(
                 end: target_end,
                 source: "otoha_alt".into(),
                 underline_bytes: s.text.len(),
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
             if items.len() >= 2 {
                 break;
@@ -416,6 +428,9 @@ pub(super) fn rank_neural_candidates(
                         end: end_byte,
                         source: "otoha_word".into(),
                         underline_bytes: pref_bytes,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
                     });
                     if hi == 0 {
                         top1_had_multi_word = true;
@@ -439,6 +454,9 @@ pub(super) fn rank_neural_candidates(
                     end: paths[p0][0].end,
                     source: "otoha_word".into(),
                     underline_bytes: bytes,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
@@ -447,7 +465,149 @@ pub(super) fn rank_neural_candidates(
     (items, sentence_count, hint_eligible, top1_margin)
 }
 
-/// 追加经典词库候选（多字词 + 首音节单字），受模型包 `LexiconPolicy` 与 `LexiconRulesOverlay` 约束。
+type RankedHomophone = (String, Option<(String, String)>);
+
+/// 合并词库与自动学习同音多字词候选（支持小预算模糊音展开，并透传原存储学习键供原地遗忘）：
+/// - 仅已毕业（`active`）词条参与排序提升，未毕业观察态绝不抢占首位，仅在精确查词时温和插入第 2 位；
+/// - 内置 OLEX 前 10 名常见词不受额外静态加分干扰；无任何命中时严格原序返回。
+#[allow(clippy::too_many_arguments)]
+fn merge_and_rerank_homophones(
+    static_rows: Vec<(String, u32)>,
+    learning: Option<&LearningIndex>,
+    rules: &LexiconRulesOverlay,
+    syls: &[String],
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
+    lex: &Lexicon,
+    include_observing: bool,
+) -> Vec<RankedHomophone> {
+    let Some(idx) = learning else {
+        return static_rows.into_iter().map(|(w, _)| (w, None)).collect();
+    };
+    let now_ts = unix_now_secs();
+    let active = idx.lookup_exact_active_fuzzy(syls, fuzzy_opt, Some(lex), now_ts);
+    let observing = if include_observing {
+        idx.lookup_exact_observing_fuzzy(syls, fuzzy_opt, Some(lex), now_ts)
+    } else {
+        Vec::new()
+    };
+    if active.is_empty() && observing.is_empty() {
+        return static_rows.into_iter().map(|(w, _)| (w, None)).collect();
+    }
+
+    let active_map: HashMap<&str, &crate::storage::learning::LearnedPhraseRecord> =
+        active.iter().map(|r| (r.word.as_str(), *r)).collect();
+
+    let max_static_log = static_rows
+        .iter()
+        .map(|(_, w)| ((*w).max(1) as f64).ln())
+        .fold(0.0f64, f64::max);
+    let oov_base_log = (max_static_log - 1.0).max(1.0);
+
+    type CombinedHomophone = (String, f64, usize, Option<(String, String)>);
+    let mut combined: Vec<CombinedHomophone> =
+        Vec::with_capacity(static_rows.len() + active.len());
+    let mut existing: HashSet<String> = HashSet::with_capacity(static_rows.len() + active.len());
+    for (orig_rank, (word, weight)) in static_rows.into_iter().enumerate() {
+        let mut score = (weight.max(1) as f64).ln();
+        let mut learned_meta: Option<(String, String)> = None;
+        // 仅对词库第 11 位及以后的冷门专名（或不在前 10 的已生效词）应用有界习惯加分
+        if orig_rank >= crate::storage::learning::types::OLEX_COMMON_TOP_RANK
+            && let Some(rec) = active_map.get(word.as_str())
+        {
+            score = oov_base_log + (2.0 * rec.lexicon_score(now_ts)).min(5.5);
+            learned_meta = Some((rec.pinyin_key.clone(), rec.word.clone()));
+        }
+        existing.insert(word.clone());
+        combined.push((word, score, orig_rank, learned_meta));
+    }
+
+    let base_rank = combined.len();
+    for (li, rec) in active.iter().enumerate() {
+        if existing.contains(&rec.word) || rules.is_blocked(syls, &rec.word) {
+            continue;
+        }
+        let score = oov_base_log + (2.2 * rec.lexicon_score(now_ts)).min(6.0);
+        existing.insert(rec.word.clone());
+        combined.push((
+            rec.word.clone(),
+            score,
+            base_rank + li,
+            Some((rec.pinyin_key.clone(), rec.word.clone())),
+        ));
+    }
+
+    combined.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+    let mut ordered: Vec<RankedHomophone> =
+        combined.into_iter().map(|(w, _, _, m)| (w, m)).collect();
+
+    // 观察态词条绝不覆盖首位：温和插入在第 2 位（若已有静态词则排在首位之后）
+    if !observing.is_empty() {
+        let mut insert_at = ordered.len().min(1);
+        for rec in observing.into_iter().take(2) {
+            if rules.is_blocked(syls, &rec.word) {
+                continue;
+            }
+            let meta = Some((rec.pinyin_key.clone(), rec.word.clone()));
+            if let Some(pos) = ordered.iter().position(|(w, _)| w == &rec.word) {
+                if pos > insert_at {
+                    let (w, _) = ordered.remove(pos);
+                    ordered.insert(insert_at, (w, meta));
+                    insert_at += 1;
+                } else {
+                    ordered[pos].1 = meta;
+                }
+            } else {
+                ordered.insert(insert_at, (rec.word.clone(), meta));
+                insert_at += 1;
+            }
+        }
+    }
+
+    ordered
+}
+
+/// 为神经整句或前缀词候选补打已生效自学习词条标记（仅扫描未带直接标记的候选，且必须在简繁转换前调用）。
+pub(super) fn annotate_neural_learned_candidates(
+    candidates: &mut [ComposedCandidate],
+    learning: Option<&LearningIndex>,
+    lex: &Lexicon,
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
+) {
+    let Some(idx) = learning else {
+        return;
+    };
+    if idx.is_empty() {
+        return;
+    }
+    let now_ts = unix_now_secs();
+    for c in candidates.iter_mut() {
+        if c.learned_pinyin_key.is_some()
+            || !matches!(
+                c.source.as_str(),
+                "otoha" | "otoha_alt" | "otoha_partial" | "otoha_word"
+            )
+        {
+            continue;
+        }
+        let Some(syls) = normalize_pinyin_syllables(&c.preedit) else {
+            continue;
+        };
+        let chars: Vec<char> = c.text.chars().collect();
+        if syls.len() != chars.len() {
+            continue;
+        }
+        let spans = find_active_spans_in_text(idx, &syls, &chars, Some(lex), fuzzy_opt, now_ts);
+        if let Some((_, _, py_key, word)) = spans
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        {
+            c.learned_pinyin_key = Some(py_key);
+            c.learned_word = Some(word);
+        }
+    }
+}
+
+/// 追加经典词库候选（多字词 + 首音节单字），单字表保持纯 OLEX 标准字频零干扰。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append_classic_candidates(
     out: &mut Vec<ComposedCandidate>,
@@ -458,6 +618,7 @@ pub(super) fn append_classic_candidates(
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
+    learning: Option<&LearningIndex>,
 ) {
     if path.is_empty() {
         return;
@@ -465,29 +626,80 @@ pub(super) fn append_classic_candidates(
     let preedits = build_path_preedits(&[path.to_vec()]);
     let pre = &preedits[0];
     let full_syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
+    let fuzzy_opt = cfg.fuzzy_pinyin.is_active().then_some(&cfg.fuzzy_pinyin);
+    let now_ts = unix_now_secs();
 
-    // 1. 若总长 2..=4 音节，先补充词库精确匹配词条
+    // 1. 精确匹配词条：2..=4 音节融合 OLEX 与已学词条（含模糊音展开）；5..=6 音节补充已学与观察态新词
     if (2..=4).contains(&path.len()) {
         let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
-        for e in lex.query_phrases(&ids, 20) {
-            if rules.is_blocked(&full_syls, e.text) {
-                continue;
-            }
-            if seen.insert(e.text.to_owned()) {
+        let static_rows: Vec<(String, u32)> = lex
+            .query_phrases(&ids, 20)
+            .into_iter()
+            .filter(|e| !rules.is_blocked(&full_syls, e.text))
+            .map(|e| (e.text.to_owned(), e.weight))
+            .collect();
+        let ordered = merge_and_rerank_homophones(
+            static_rows,
+            learning,
+            rules,
+            &full_syls,
+            fuzzy_opt,
+            lex,
+            true,
+        );
+        let pre_full = pre.last().cloned().unwrap_or_default();
+        let end_full = path.last().unwrap().end;
+        for (text, learned_meta) in ordered {
+            if seen.insert(text.clone()) {
+                let (lpy, lword) = match learned_meta {
+                    Some((pk, lw)) => (Some(pk), Some(lw)),
+                    None => (None, None),
+                };
                 out.push(ComposedCandidate {
-                    text: e.text.to_owned(),
+                    text,
                     comment: String::new(),
-                    preedit: pre.last().cloned().unwrap_or_default(),
+                    preedit: pre_full.clone(),
                     start: seg_start,
-                    end: path.last().unwrap().end,
+                    end: end_full,
                     source: "otoha_lex".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: lpy,
+                    learned_word: lword,
+                });
+            }
+        }
+    } else if (5..=6).contains(&path.len())
+        && let Some(idx) = learning
+    {
+        let pre_full = pre.last().cloned().unwrap_or_default();
+        let end_full = path.last().unwrap().end;
+        for rec in idx
+            .lookup_exact_active_fuzzy(&full_syls, fuzzy_opt, Some(lex), now_ts)
+            .into_iter()
+            .chain(idx.lookup_exact_observing_fuzzy(&full_syls, fuzzy_opt, Some(lex), now_ts))
+        {
+            if rules.is_blocked(&full_syls, &rec.word) {
+                continue;
+            }
+            if seen.insert(rec.word.clone()) {
+                out.push(ComposedCandidate {
+                    text: rec.word.clone(),
+                    comment: String::new(),
+                    preedit: pre_full.clone(),
+                    start: seg_start,
+                    end: end_full,
+                    source: "otoha_lex".into(),
+                    underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: Some(rec.pinyin_key.clone()),
+                    learned_word: Some(rec.word.clone()),
                 });
             }
         }
     }
 
-    // 2. 前缀 2..=3 音节词补充（受模型包 policy.max_classic_prefix_words 上限控制）
+    // 2. 前缀 2..=3 音节词补充（仅叠加已毕业词条，观察态不介入前缀列表）
     let prefix_limit = policy.max_classic_prefix_words.clamp(0, 16);
     if prefix_limit > 0 {
         for len in (2..=path.len().min(3)).rev() {
@@ -496,26 +708,45 @@ pub(super) fn append_classic_candidates(
             }
             let ids: Vec<u16> = path[..len].iter().map(|s| s.lex_id).collect();
             let sub_syls = &full_syls[..len];
-            for e in lex.query_phrases(&ids, prefix_limit) {
-                if rules.is_blocked(sub_syls, e.text) {
-                    continue;
-                }
-                if seen.insert(e.text.to_owned()) {
+            let static_rows: Vec<(String, u32)> = lex
+                .query_phrases(&ids, prefix_limit)
+                .into_iter()
+                .filter(|e| !rules.is_blocked(sub_syls, e.text))
+                .map(|e| (e.text.to_owned(), e.weight))
+                .collect();
+            let ordered = merge_and_rerank_homophones(
+                static_rows,
+                learning,
+                rules,
+                sub_syls,
+                fuzzy_opt,
+                lex,
+                false,
+            );
+            for (text, learned_meta) in ordered.into_iter().take(prefix_limit + 4) {
+                if seen.insert(text.clone()) {
+                    let (lpy, lword) = match learned_meta {
+                        Some((pk, lw)) => (Some(pk), Some(lw)),
+                        None => (None, None),
+                    };
                     out.push(ComposedCandidate {
-                        text: e.text.to_owned(),
+                        text,
                         comment: String::new(),
                         preedit: pre[len - 1].clone(),
                         start: seg_start,
                         end: path[len - 1].end,
                         source: "otoha_lex".into(),
                         underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: lpy,
+                        learned_word: lword,
                     });
                 }
             }
         }
     }
 
-    // 3. 首音节全量单字表（支持模糊音等价音节合并与翻页选生僻字）
+    // 3. 首音节全量单字表（单字完全不参与用户习惯重排，始终保持纯 OLEX 字频与模糊音顺序）
     let first_syl = &path[0];
     let first_syl_slice = &full_syls[..1];
     let mut syl_ids = vec![first_syl.lex_id];
@@ -543,6 +774,9 @@ pub(super) fn append_classic_candidates(
                     end: first_syl.end,
                     source: "otoha_lex".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
@@ -577,12 +811,15 @@ pub(super) fn append_rule_boost_candidates(
                 end: target_end,
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
     }
 }
 
-/// 当开启繁体中文输出时，将候选文本与下划线字节数按字符长度安全映射为繁体。
+/// 当开启繁体中文输出时，将候选文本与下划线字节数按字符长度安全映射为繁体，并保留简体原文供习惯学习归一。
 pub(super) fn apply_s2t_if_enabled(
     candidates: &mut [ComposedCandidate],
     cfg: &RuntimeConfig,
@@ -607,6 +844,9 @@ pub(super) fn apply_s2t_if_enabled(
             c.text[..ul_end].chars().count()
         };
         let trad = lex.convert_s2t(&c.text);
+        if trad != c.text {
+            c.canonical_text = Some(c.text.clone());
+        }
         c.underline_bytes = if ul_chars == 0 {
             0
         } else if ul_chars == usize::MAX {

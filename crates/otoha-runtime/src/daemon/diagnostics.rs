@@ -47,6 +47,9 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
     let phrase_count = shared.user_phrases.list().len();
     let stats_path = default_stats_path();
     let stats_ok = stats_path.is_file();
+    let learning_status = shared
+        .learning_store
+        .status(cfg.learning_enabled, cfg.privacy_mode);
     let ort_probe = probe_ort_info();
 
     #[cfg(target_os = "macos")]
@@ -297,13 +300,23 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
         }),
         json!({
             "id": "storage",
-            "title": "本地隐私统计与用户短语",
-            "status": if stats_ok { "ok" } else { "warn" },
-            "detail": format!(
-                "SQLite 零明文库 {} · 自定义短语 {} 条",
-                if stats_ok { "就绪" } else { "待首次写入" },
-                phrase_count
-            ),
+            "title": "本地隐私、习惯学习与用户短语",
+            "status": if stats_ok || learning_status.privacy_mode { "ok" } else { "warn" },
+            "detail": if learning_status.privacy_mode {
+                format!(
+                    "隐私模式（严格无痕 ZDR）已开启 · 自定义短语 {} 条",
+                    phrase_count
+                )
+            } else {
+                format!(
+                    "零明文统计 {} · 自动学习{}（{} 词 / {} 上下文）· 自定义短语 {} 条",
+                    if stats_ok { "就绪" } else { "待首次写入" },
+                    if learning_status.learning_enabled { "开启" } else { "已停用" },
+                    learning_status.phrase_count,
+                    learning_status.bigram_count,
+                    phrase_count
+                )
+            },
             "hint": ""
         }),
     ];

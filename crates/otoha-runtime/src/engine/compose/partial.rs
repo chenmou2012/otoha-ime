@@ -5,21 +5,75 @@
 use super::{
     ComposeLruCache, ComposeOutcome, SessionComposeState, fuzzy_config_mask,
     ranker::{
-        append_classic_candidates, append_rule_boost_candidates, apply_s2t_if_enabled,
-        rank_neural_candidates,
+        annotate_neural_learned_candidates, append_classic_candidates,
+        append_rule_boost_candidates, apply_s2t_if_enabled, rank_neural_candidates,
     },
 };
 use crate::{
     engine::{
         lexicon::Lexicon,
-        pinyin::{ParseResult, ParsedSyllable, PinyinEngine},
+        neural::Model,
+        pinyin::{
+            ParseResult, ParsedSyllable, PinyinEngine, exact_active_learned_mask,
+            expand_fuzzy_syllables,
+        },
         tools::ToolCandidate,
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
-    storage::config::{FuzzyPinyinConfig, RuntimeConfig},
+    storage::{
+        config::{FuzzyPinyinConfig, RuntimeConfig},
+        learning::{LearnedPhraseRecord, LearningIndex, types::unix_now_secs},
+    },
 };
 use std::{collections::HashSet, time::Instant};
+
+/// 按完整前缀音节与未完尾音节候选 ID 集合查询已毕业自学习词条（支持模糊音展开，按偏好分降序去重）。
+fn collect_double_pinyin_learned_tail(
+    prefix_syls: &[String],
+    tail_ids: &[u16],
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
+    lex: &Lexicon,
+    rules: &LexiconRulesOverlay,
+    idx: &LearningIndex,
+    limit: usize,
+) -> Vec<LearnedPhraseRecord> {
+    if idx.is_empty() || tail_ids.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let now_ts = unix_now_secs();
+    let mut hits: Vec<LearnedPhraseRecord> = Vec::new();
+    let mut seen_words: HashSet<String> = HashSet::new();
+    let mut probe = Vec::with_capacity(prefix_syls.len() + 1);
+    probe.extend(prefix_syls.iter().cloned());
+    probe.push(String::new());
+    for &tid in tail_ids.iter().take(24) {
+        let tail_syl = lex.syllable_str(tid);
+        if tail_syl.is_empty() {
+            continue;
+        }
+        probe[prefix_syls.len()].clear();
+        probe[prefix_syls.len()].push_str(tail_syl);
+        for rec in idx.lookup_exact_active_fuzzy(&probe, fuzzy_opt, Some(lex), now_ts) {
+            if !seen_words.insert(rec.word.clone()) {
+                continue;
+            }
+            let m_syls: Vec<String> = rec.pinyin_key.split(' ').map(ToOwned::to_owned).collect();
+            if rules.is_blocked(&m_syls, &rec.word) {
+                continue;
+            }
+            hits.push(rec.clone());
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.lexicon_score(now_ts)
+            .total_cmp(&a.lexicon_score(now_ts))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.word.cmp(&b.word))
+    });
+    hits.truncate(limit);
+    hits
+}
 
 /// 尚未构成完整音节时的候选组装（用户短语、工具、前缀单字与防空窗原串兜底）。
 #[allow(clippy::too_many_arguments)]
@@ -50,6 +104,9 @@ pub(super) fn compose_empty_paths(
                     end: req.raw.len(),
                     source: "otoha_tool".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
@@ -66,6 +123,9 @@ pub(super) fn compose_empty_paths(
                             end: req.seg_start + req.raw.len(),
                             source: "otoha_lex".into(),
                             underline_bytes: 0,
+                            canonical_text: None,
+                            learned_pinyin_key: None,
+                            learned_word: None,
                         });
                     }
                     if out.candidates.len() >= 30 {
@@ -93,6 +153,9 @@ pub(super) fn compose_empty_paths(
                                 end: req.seg_start + pref_len,
                                 source: "otoha_lex".into(),
                                 underline_bytes: 0,
+                                canonical_text: None,
+                                learned_pinyin_key: None,
+                                learned_word: None,
                             });
                         }
                         if out.candidates.len() >= 30 {
@@ -119,6 +182,9 @@ pub(super) fn compose_empty_paths(
                             end: req.seg_start + 1,
                             source: "otoha_lex".into(),
                             underline_bytes: 0,
+                            canonical_text: None,
+                            learned_pinyin_key: None,
+                            learned_word: None,
                         });
                     }
                     if out.candidates.len() >= 24 {
@@ -140,6 +206,9 @@ pub(super) fn compose_empty_paths(
                 end: req.seg_start + req.raw.len(),
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
         apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
@@ -184,6 +253,7 @@ pub(super) fn compose_single_syllable_classic(
             lex,
             rules,
             policy,
+            None,
         );
         for tc in tool_cands.drain(..) {
             if seen.insert(tc.text.clone()) {
@@ -195,6 +265,9 @@ pub(super) fn compose_single_syllable_classic(
                     end: req.raw.len(),
                     source: "otoha_tool".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
@@ -207,6 +280,9 @@ pub(super) fn compose_single_syllable_classic(
                 end: target_end,
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
         apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
@@ -224,10 +300,12 @@ pub(super) fn compose_partial_tail(
     target_end: usize,
     partial_tail_enabled: bool,
     fuzzy_opt: Option<&FuzzyPinyinConfig>,
+    model: &Model,
     lex: &Lexicon,
     pinyin: &PinyinEngine,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
+    learning: Option<&LearningIndex>,
     session: &SessionComposeState,
     lru: &mut ComposeLruCache,
     user_head: Vec<ComposedCandidate>,
@@ -236,6 +314,7 @@ pub(super) fn compose_partial_tail(
     out: &mut ComposeOutcome,
 ) {
         out.is_partial = true;
+        let no_cache = private || cfg.privacy_mode;
         let mut prefix_len = parsed
             .partial_end
             .saturating_sub(req.seg_start)
@@ -284,7 +363,36 @@ pub(super) fn compose_partial_tail(
                                 end: target_end,
                                 source: "otoha_lex".into(),
                                 underline_bytes: 0,
+                                canonical_text: None,
+                                learned_pinyin_key: None,
+                                learned_word: None,
                             });
+                        }
+                    }
+                    if let Some(idx) = learning {
+                        let now_ts = unix_now_secs();
+                        for rec in idx.lookup_abbr_or_prefix(&toks, 3, now_ts) {
+                            let m_syls: Vec<String> =
+                                rec.pinyin_key.split(' ').map(ToOwned::to_owned).collect();
+                            if rules.is_blocked(&m_syls, &rec.word) {
+                                continue;
+                            }
+                            if seen.insert(rec.word.clone()) {
+                                let lpy = rec.pinyin_key.clone();
+                                let lw = rec.word.clone();
+                                out.candidates.push(ComposedCandidate {
+                                    text: rec.word,
+                                    comment: String::new(),
+                                    preedit: rec.pinyin_key,
+                                    start: req.seg_start,
+                                    end: target_end,
+                                    source: "otoha_lex".into(),
+                                    underline_bytes: 0,
+                                    canonical_text: None,
+                                    learned_pinyin_key: Some(lpy),
+                                    learned_word: Some(lw),
+                                });
+                            }
                         }
                     }
                 } else {
@@ -310,10 +418,43 @@ pub(super) fn compose_partial_tail(
                                 end: target_end,
                                 source: "otoha_lex".into(),
                                 underline_bytes: 0,
+                                canonical_text: None,
+                                learned_pinyin_key: None,
+                                learned_word: None,
                             });
                             added += 1;
                             if added >= 6 {
                                 break;
+                            }
+                        }
+                    }
+                    // 双拼 1 音节 + 未完声母尾段：在 OLEX 常见二字词之后补充已毕业自学习词条（支持模糊音）
+                    if let Some(idx) = learning {
+                        let prefix_syls = [syl0.pinyin.clone()];
+                        for rec in collect_double_pinyin_learned_tail(
+                            &prefix_syls,
+                            &tail_ids,
+                            fuzzy_opt,
+                            lex,
+                            rules,
+                            idx,
+                            3,
+                        ) {
+                            if seen.insert(rec.word.clone()) {
+                                let lpy = rec.pinyin_key.clone();
+                                let lw = rec.word.clone();
+                                out.candidates.push(ComposedCandidate {
+                                    text: rec.word,
+                                    comment: String::new(),
+                                    preedit: rec.pinyin_key,
+                                    start: req.seg_start,
+                                    end: target_end,
+                                    source: "otoha_lex".into(),
+                                    underline_bytes: 0,
+                                    canonical_text: None,
+                                    learned_pinyin_key: Some(lpy),
+                                    learned_word: Some(lw),
+                                });
                             }
                         }
                     }
@@ -336,10 +477,34 @@ pub(super) fn compose_partial_tail(
                             parsed.partial_end,
                             true,
                         ))
-                    } else {
+                    } else if !no_cache {
                         let py_vec: Vec<String> =
                             parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
-                        if let Some(hit) = lru.get(fuzzy_mask, &py_vec, None) {
+                        let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
+                            let locked = exact_active_learned_mask(&py_vec, learning);
+                            Some(
+                                py_vec
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, s)| {
+                                        if locked[i] {
+                                            vec![s.clone()]
+                                        } else {
+                                            expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex)
+                                        }
+                                    })
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
+                        let bias_fp = learning
+                            .and_then(|idx| {
+                                model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref())
+                            })
+                            .map(|p| p.fingerprint)
+                            .unwrap_or(0);
+                        if let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, None) {
                             Some((hit, parsed.paths.clone(), parsed.partial_end, true))
                         } else if let Some(fb) = session.find_complete_longest_prefix(
                             req.seg_start,
@@ -351,6 +516,15 @@ pub(super) fn compose_partial_tail(
                         } else {
                             None
                         }
+                    } else if let Some(fb) = session.find_complete_longest_prefix(
+                        req.seg_start,
+                        seg_prefix_raw,
+                        active_scheme,
+                    ) {
+                        let fb_end = req.seg_start + fb.seg_raw.len();
+                        Some((fb.hypotheses.clone(), fb.paths.clone(), fb_end, false))
+                    } else {
+                        None
                     }
                 } else {
                     None
@@ -416,6 +590,67 @@ pub(super) fn compose_partial_tail(
                         end: target_end,
                         source: "otoha_lex".into(),
                         underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    });
+                }
+                if let Some(idx) = learning {
+                    let now_ts = unix_now_secs();
+                    for rec in idx.lookup_abbr_or_prefix(&toks, 3, now_ts) {
+                        let m_syls: Vec<String> =
+                            rec.pinyin_key.split(' ').map(ToOwned::to_owned).collect();
+                        if rules.is_blocked(&m_syls, &rec.word) {
+                            continue;
+                        }
+                        let lpy = rec.pinyin_key.clone();
+                        let lw = rec.word.clone();
+                        partial_abbr_cands.push(ComposedCandidate {
+                            text: rec.word,
+                            comment: String::new(),
+                            preedit: rec.pinyin_key,
+                            start: req.seg_start,
+                            end: target_end,
+                            source: "otoha_lex".into(),
+                            underline_bytes: 0,
+                            canonical_text: None,
+                            learned_pinyin_key: Some(lpy),
+                            learned_word: Some(lw),
+                        });
+                    }
+                }
+            } else if pinyin.is_double_pinyin(active_scheme)
+                && !parsed.restored
+                && (2..=5).contains(&parsed.paths[0].len())
+                && !tail_ids.is_empty()
+                && partial_tail_enabled
+                && let Some(idx) = learning
+            {
+                // 双拼 2..=5 完整音节 + 末字声母未完尾段：按声母展开查询已毕业 3..=6 字自学习词条
+                let prefix_syls: Vec<String> =
+                    parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
+                for rec in collect_double_pinyin_learned_tail(
+                    &prefix_syls,
+                    &tail_ids,
+                    fuzzy_opt,
+                    lex,
+                    rules,
+                    idx,
+                    3,
+                ) {
+                    let lpy = rec.pinyin_key.clone();
+                    let lw = rec.word.clone();
+                    partial_abbr_cands.push(ComposedCandidate {
+                        text: rec.word,
+                        comment: String::new(),
+                        preedit: rec.pinyin_key,
+                        start: req.seg_start,
+                        end: target_end,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: Some(lpy),
+                        learned_word: Some(lw),
                     });
                 }
             }
@@ -441,6 +676,7 @@ pub(super) fn compose_partial_tail(
             lex,
             rules,
             policy,
+            learning,
         );
         for tc in tool_cands.drain(..) {
             if seen.insert(tc.text.clone()) {
@@ -452,6 +688,9 @@ pub(super) fn compose_partial_tail(
                     end: req.raw.len(),
                     source: "otoha_tool".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
@@ -464,8 +703,12 @@ pub(super) fn compose_partial_tail(
                 end: target_end,
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
+        annotate_neural_learned_candidates(&mut out.candidates, learning, lex, fuzzy_opt);
         apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
         out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
 }

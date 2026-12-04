@@ -7,7 +7,10 @@ use super::{
     engram::{dot_f32, dual_modal_hashes_into, encoder_hashes_into, gather_rows, hashes_into},
     scratch::{LmHead, Scratch},
 };
-use crate::protocol::Hypothesis;
+use crate::{
+    protocol::Hypothesis,
+    storage::learning::{BeamBiasPlan, LearningIndex},
+};
 use anyhow::{Context, Result, ensure};
 use ort::{
     session::{Session, SessionInputValue},
@@ -72,12 +75,41 @@ impl Model {
             .hypotheses)
     }
 
+    /// 基于当前加载的模型词表与音节合法字集，构建针对指定音节串的势能浅融合计划。
+    pub fn build_beam_bias_plan(
+        &self,
+        index: &LearningIndex,
+        py: &[String],
+        fuzzy_alts: Option<&[Vec<String>]>,
+    ) -> Option<BeamBiasPlan> {
+        BeamBiasPlan::build(
+            index,
+            py,
+            fuzzy_alts,
+            &self.token_ids,
+            &self.syllables,
+            &self.legal_by_id,
+        )
+    }
+
     /// 完整推理入口：支持模糊音并集汉字掩码、前缀条件解码与自适应 Beam 剪枝。
     pub fn predict_with_options(
         &mut self,
         py: &[String],
         fuzzy_alts: Option<&[Vec<String>]>,
         prefix: Option<&str>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<PredictOutput> {
+        self.predict_with_bias(py, fuzzy_alts, prefix, None, cancelled)
+    }
+
+    /// 完整推理入口（支持可选用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
+    pub fn predict_with_bias(
+        &mut self,
+        py: &[String],
+        fuzzy_alts: Option<&[Vec<String>]>,
+        prefix: Option<&str>,
+        bias: Option<&BeamBiasPlan>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<PredictOutput> {
         let c = &self.manifest.config;
@@ -118,14 +150,19 @@ impl Model {
             self.scratch.ids.push(id);
         }
 
-        // 若启用模糊音且部分位置存在等价音节，提前构造该位置的合法汉字并集表。
-        let fuzzy_unions: Option<Vec<Option<Vec<usize>>>> = fuzzy_alts.map(|alts| {
+        // 解码端选用非原始音节合法汉字（模糊音替换字）时的信道对数先验惩罚（与前端 Viterbi 保持一致）。
+        const BEAM_FUZZY_SUBST_PENALTY: f32 = 1.5;
+
+        // 若启用模糊音且部分位置存在等价音节，提前构造该位置的 `(汉字ID, 是否为模糊替换字)` 并集表。
+        type FuzzyUnionTable = Vec<Option<Vec<(usize, bool)>>>;
+        let fuzzy_unions: Option<FuzzyUnionTable> = fuzzy_alts.map(|alts| {
             (0..seq_len)
                 .map(|step| {
                     let group = alts.get(step)?;
                     if group.len() <= 1 {
                         return None;
                     }
+                    let exact_legals = &self.legal_by_id[self.scratch.ids[step] as usize];
                     let mut union: Vec<usize> = Vec::new();
                     for alt_syl in group {
                         if let Some(&sid) = self.syllables.get(alt_syl) {
@@ -140,7 +177,11 @@ impl Model {
                     }
                     union.sort_unstable();
                     union.dedup();
-                    Some(union)
+                    let tagged: Vec<(usize, bool)> = union
+                        .into_iter()
+                        .map(|tid| (tid, !exact_legals.contains(&tid)))
+                        .collect();
+                    Some(tagged)
                 })
                 .collect()
         });
@@ -290,27 +331,39 @@ impl Model {
                 tokens.push(forced);
                 histories[0].push(forced);
             } else {
-                let candidates: &[usize] = fuzzy_unions
+                let fuzzy_step = fuzzy_unions
                     .as_ref()
-                    .and_then(|u| u[step].as_deref())
-                    .unwrap_or(&self.legal_by_id[self.scratch.ids[step] as usize]);
-                ensure!(!candidates.is_empty(), "当前音节无合法汉字候选");
+                    .and_then(|u| u[step].as_deref());
+                let exact_candidates = &self.legal_by_id[self.scratch.ids[step] as usize];
+                let cand_count = fuzzy_step.map_or(exact_candidates.len(), |f| f.len());
+                ensure!(cand_count > 0, "当前音节无合法汉字候选");
 
                 self.scratch.next_cands.clear();
-                self.scratch.next_cands.reserve(width * candidates.len());
+                self.scratch.next_cands.reserve(width * cand_count);
                 let (_, hidden_out) = result["hidden"].try_extract_tensor::<f32>()?;
                 for (parent, &parent_score) in scores.iter().enumerate() {
                     let h_row = &hidden_out[parent * hidden..(parent + 1) * hidden];
                     self.scratch.cand_logits.clear();
-                    self.scratch.cand_logits.reserve(candidates.len());
+                    self.scratch.cand_logits.reserve(cand_count);
                     let mut max_v = f32::NEG_INFINITY;
-                    for &t in candidates {
-                        let w_row = &self.lm_head.weights[t * hidden..(t + 1) * hidden];
-                        let v = dot_f32(h_row, w_row) + self.lm_head.bias[t];
-                        if v > max_v {
-                            max_v = v;
+                    if let Some(fcands) = fuzzy_step {
+                        for &(t, _) in fcands {
+                            let w_row = &self.lm_head.weights[t * hidden..(t + 1) * hidden];
+                            let v = dot_f32(h_row, w_row) + self.lm_head.bias[t];
+                            if v > max_v {
+                                max_v = v;
+                            }
+                            self.scratch.cand_logits.push(v);
                         }
-                        self.scratch.cand_logits.push(v);
+                    } else {
+                        for &t in exact_candidates {
+                            let w_row = &self.lm_head.weights[t * hidden..(t + 1) * hidden];
+                            let v = dot_f32(h_row, w_row) + self.lm_head.bias[t];
+                            if v > max_v {
+                                max_v = v;
+                            }
+                            self.scratch.cand_logits.push(v);
+                        }
                     }
                     let mut sum_exp = 0f32;
                     for &v in &self.scratch.cand_logits {
@@ -318,8 +371,46 @@ impl Model {
                     }
                     let z = sum_exp.ln() + max_v;
                     let base = parent_score - z;
-                    for (&t, &v) in candidates.iter().zip(&self.scratch.cand_logits) {
-                        self.scratch.next_cands.push((base + v, parent, t));
+                    if let Some(fcands) = fuzzy_step {
+                        if let Some(plan) = bias {
+                            let parent_hist = &histories[parent];
+                            let parent_pot = plan.potential(parent_hist);
+                            for (&(t, is_fuzzy_subst), &v) in
+                                fcands.iter().zip(&self.scratch.cand_logits)
+                            {
+                                let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
+                                let pen = if is_fuzzy_subst {
+                                    BEAM_FUZZY_SUBST_PENALTY
+                                } else {
+                                    0.0
+                                };
+                                self.scratch
+                                    .next_cands
+                                    .push((base + v + delta - pen, parent, t));
+                            }
+                        } else {
+                            for (&(t, is_fuzzy_subst), &v) in
+                                fcands.iter().zip(&self.scratch.cand_logits)
+                            {
+                                let pen = if is_fuzzy_subst {
+                                    BEAM_FUZZY_SUBST_PENALTY
+                                } else {
+                                    0.0
+                                };
+                                self.scratch.next_cands.push((base + v - pen, parent, t));
+                            }
+                        }
+                    } else if let Some(plan) = bias {
+                        let parent_hist = &histories[parent];
+                        let parent_pot = plan.potential(parent_hist);
+                        for (&t, &v) in exact_candidates.iter().zip(&self.scratch.cand_logits) {
+                            let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
+                            self.scratch.next_cands.push((base + v + delta, parent, t));
+                        }
+                    } else {
+                        for (&t, &v) in exact_candidates.iter().zip(&self.scratch.cand_logits) {
+                            self.scratch.next_cands.push((base + v, parent, t));
+                        }
                     }
                 }
 

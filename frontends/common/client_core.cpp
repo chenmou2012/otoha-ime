@@ -154,6 +154,21 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
     cfg.tools_unicode = get_bool_or(t, "unicode", cfg.tools_unicode);
   }
   cfg.stats_enabled = get_bool_or(c, "stats_enabled", cfg.stats_enabled);
+  cfg.learning_enabled = get_bool_or(c, "learning_enabled", cfg.learning_enabled);
+  cfg.privacy_mode = get_bool_or(c, "privacy_mode", cfg.privacy_mode);
+  cfg.auto_app_mode_enabled =
+      get_bool_or(c, "auto_app_mode_enabled", cfg.auto_app_mode_enabled);
+  if (c.contains("app_mode_overrides") && c["app_mode_overrides"].is_object()) {
+    cfg.app_mode_overrides.clear();
+    for (auto it = c["app_mode_overrides"].begin(); it != c["app_mode_overrides"].end(); ++it) {
+      if (it.value().is_string()) {
+        const std::string mode = it.value().get<std::string>();
+        if (mode == "zh" || mode == "en") {
+          cfg.app_mode_overrides[it.key()] = mode;
+        }
+      }
+    }
+  }
   if (c.contains("excluded_apps") && c["excluded_apps"].is_array()) {
     cfg.excluded_apps.clear();
     for (const auto& a : c["excluded_apps"]) {

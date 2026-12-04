@@ -33,6 +33,7 @@ const {
 } = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
+const lexiconSection = ref<"phrases" | "learned">("phrases");
 const sidebarCollapsed = ref(false);
 const paletteOpen = ref(false);
 const saving = ref(false);
@@ -80,6 +81,10 @@ const showZeroModelOnboarding = computed(
     (!updater.updaterState.value || updater.updaterState.value.settings.consent_decided),
 );
 
+const privacyMode = computed(() =>
+  Boolean(runtime.config.value?.privacy_mode ?? runtime.status.value?.privacy_mode),
+);
+
 function handleToggleTheme() {
   toggleTheme();
   void persistUiPrefs();
@@ -89,12 +94,22 @@ function handleSelectTab(tab: NavTab) {
   activeTab.value = tab;
   if (tab === "dashboard") void runtime.refreshStats();
   else if (tab === "schemes") void runtime.refreshSchemes();
-  else if (tab === "lexicon") void runtime.refreshPhrases();
-  else if (tab === "models") {
+  else if (tab === "lexicon") {
+    void runtime.refreshPhrases();
+    void runtime.refreshLearnedEntries();
+  } else if (tab === "models") {
     void runtime.refreshModels();
     void updater.refreshUpdater();
+  } else if (tab === "preferences") {
+    void runtime.refreshCore();
+    void runtime.refreshAppModes();
   } else if (tab === "diagnostics") void runtime.refreshDiagnostics();
   else if (tab === "updates") void updater.refreshUpdater();
+}
+
+function openLearnedTab() {
+  lexiconSection.value = "learned";
+  handleSelectTab("lexicon");
 }
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
@@ -124,7 +139,42 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
     if (runtime.config.value) {
       const enabled = runtime.config.value.enabled;
       const trad = runtime.config.value.traditional_chinese;
+      const priv = runtime.config.value.privacy_mode;
+      const learning = runtime.config.value.learning_enabled;
       cmds.push(
+        {
+          id: "engine:toggle-privacy",
+          group: "隐私与学习",
+          label: priv ? "退出隐私模式（恢复习惯学习）" : "开启隐私模式（严格无痕 ZDR）",
+          hint: priv ? "ZDR -> NORMAL" : "NORMAL -> ZDR",
+          keywords: "privacy incognito zdr 隐私 无痕",
+          active: priv,
+          run: () =>
+            void runtime.patchConfig(
+              { privacy_mode: !priv },
+              priv ? "已退出隐私模式" : "已开启隐私模式（严格无痕 ZDR）",
+            ),
+        },
+        {
+          id: "engine:toggle-learning",
+          group: "隐私与学习",
+          label: learning ? "暂停用户输入习惯学习" : "开启用户输入习惯学习",
+          hint: learning ? "ON -> OFF" : "OFF -> ON",
+          keywords: "learning habit 习惯 学习",
+          run: () =>
+            void runtime.patchConfig(
+              { learning_enabled: !learning },
+              learning ? "已暂停用户输入习惯学习" : "已开启用户输入习惯学习",
+            ),
+        },
+        {
+          id: "nav:learned-entries",
+          group: "隐私与学习",
+          label: "管理自动学习词条与遗忘记录",
+          hint: "/lexicon",
+          keywords: "learned lexicon forget clear 学习词条 遗忘 清除",
+          run: openLearnedTab,
+        },
         {
           id: "engine:toggle-enabled",
           group: "引擎",
@@ -231,6 +281,10 @@ onMounted(async () => {
       void refreshFromUnifiedSnapshot().then(() => {
         if (activeTab.value === "dashboard" && runtime.online.value) {
           void runtime.refreshStats();
+        } else if (activeTab.value === "lexicon") {
+          void runtime.refreshLearnedEntries();
+        } else if (activeTab.value === "preferences") {
+          void runtime.refreshAppModes();
         }
       });
     });
@@ -380,6 +434,8 @@ onBeforeUnmount(() => {
       </header>
 
       <AppStatusBanners
+        :privacy-mode="privacyMode"
+        :online="runtime.online.value"
         :runtime-version-mismatch="runtimeVersionMismatch"
         :show-zero-model-onboarding="showZeroModelOnboarding"
         :status="runtime.status.value"
@@ -389,6 +445,9 @@ onBeforeUnmount(() => {
         :restarting="runtime.restarting.value"
         :saving="saving"
         :checking-updates="updater.checkingUpdates.value"
+        @disable-privacy-mode="
+          runtime.patchConfig({ privacy_mode: false }, '已退出隐私模式（恢复习惯学习与统计）')
+        "
         @restart-worker="runtime.handleRestartWorker"
         @download-model="updater.handleDownloadOnlineModel"
         @check-updates="updater.handleCheckUpdates"
@@ -439,11 +498,23 @@ onBeforeUnmount(() => {
             :config="runtime.config.value"
             :lexicon="runtime.status.value?.lexicon ?? null"
             :phrases="runtime.phrases.value"
+            :learning-status="runtime.learningStatus.value"
+            :learned-entries="runtime.learnedEntries.value"
+            :learned-total="runtime.learnedTotal.value"
+            :learned-privacy-blocked="runtime.learnedPrivacyBlocked.value"
+            :loading-learned="runtime.loadingLearned.value"
+            :active-section="lexiconSection"
             :saving="saving"
             :online="runtime.online.value"
+            @update:active-section="(s) => (lexiconSection = s)"
             @update-tools="runtime.handleUpdateTools"
             @save-phrases="runtime.handleSavePhrases"
             @import-phrases="runtime.handleImportPhrases"
+            @refresh-learned="(q) => runtime.refreshLearnedEntries(q)"
+            @forget-learned="
+              (pk, w, q) => runtime.handleForgetLearnedEntry(pk, w, q)
+            "
+            @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
             @notify="notify"
           />
 
@@ -473,6 +544,9 @@ onBeforeUnmount(() => {
           <PreferencesView
             v-else-if="activeTab === 'preferences'"
             :config="runtime.config.value"
+            :learning-status="runtime.learningStatus.value"
+            :app-modes="runtime.appModes.value"
+            :loading-app-modes="runtime.loadingAppModes.value"
             :remote-short-lexicon-flag="
               Boolean(updater.updaterState.value?.catalog?.feature_flags?.short_lexicon_only?.enabled)
             "
@@ -480,7 +554,22 @@ onBeforeUnmount(() => {
             :autostart-tray="autostartTray"
             :saving="saving"
             :online="runtime.online.value"
-            @patch-config="(p) => runtime.patchConfig(p, '偏好设置已保存')"
+            @patch-config="
+              (p) =>
+                runtime.patchConfig(
+                  p,
+                  p.privacy_mode !== undefined
+                    ? p.privacy_mode
+                      ? '已开启隐私模式（严格无痕 ZDR）'
+                      : '已退出隐私模式'
+                    : '偏好设置已保存',
+                )
+            "
+            @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
+            @open-learned-tab="openLearnedTab"
+            @refresh-app-modes="runtime.refreshAppModes"
+            @set-app-mode="(app, mode) => runtime.handleSetAppModeOverride(app, mode)"
+            @reset-app-mode="(app) => runtime.handleResetAppMode(app)"
             @toggle-minimize-to-tray="
               (v) =>
                 void setMinimizeToTray(v)

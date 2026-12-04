@@ -35,6 +35,7 @@ void ContextState::clear_all() {
   last_items.clear();
   last_underline_count = 0;
   last_key_was_digit = false;
+  otoha::zeroize_string(recent_ascii_tail);
   last_prev_syllable_cut = 0;
   has_prev_syllable_cut = false;
   last_cut_seg_start = 0;
@@ -52,7 +53,24 @@ bool ContextState::matches_cycle(const std::string& raw, size_t seg_start,
 }
 
 void GlobalRuntime::apply_config_json(const J& c, uint64_t ver) {
+  const auto prev_overrides = cfg.app_mode_overrides;
   otoha::apply_config_json(cfg, &config_version, c, ver);
+  if (cfg.privacy_mode) {
+    manual_app_modes.clear();
+  } else if (prev_overrides != cfg.app_mode_overrides) {
+    // 面板或 CLI 修改应用固定偏好后，立即清理对应应用的 10 分钟临时缓存使其马上生效。
+    for (const auto& [app, mode] : cfg.app_mode_overrides) {
+      auto prev_it = prev_overrides.find(app);
+      if (prev_it == prev_overrides.end() || prev_it->second != mode) {
+        manual_app_modes.erase(app);
+      }
+    }
+    for (const auto& [app, _] : prev_overrides) {
+      if (cfg.app_mode_overrides.find(app) == cfg.app_mode_overrides.end()) {
+        manual_app_modes.erase(app);
+      }
+    }
+  }
 }
 
 void GlobalRuntime::on_disconnect() {
@@ -114,12 +132,128 @@ void GlobalRuntime::notify_session_clear(uint64_t wire_id) {
   }
 }
 
+void GlobalRuntime::report_app_mode_event(const std::string& app, bool sensitive, bool is_en,
+                                          bool strong) {
+  if (app.empty() || sensitive || cfg.privacy_mode || !cfg.auto_app_mode_enabled) return;
+  if (cfg.excluded_apps.count(app) > 0 || !ipc.is_connected()) return;
+  J msg = {{"type", "app_mode_event"},
+           {"app", app},
+           {"mode", is_en ? "en" : "zh"},
+           {"strong", strong}};
+  if (!ipc.send_only(msg.dump())) {
+    on_disconnect();
+  }
+}
+
+void GlobalRuntime::flush_en_turn_if_pending(ContextState& st) {
+  if (st.en_turn_chars == 0) return;
+  const uint32_t chars = st.en_turn_chars;
+  const bool strong = (st.pending_early_switch == 1);
+  st.en_turn_chars = 0;
+  st.en_turn_last_us = 0;
+  if (chars >= 2 || (strong && chars >= 1)) {
+    st.pending_early_switch = 0;
+    st.app_had_input = true;
+    report_app_mode_event(st.active_app, st.sensitive || st.last_sensitive, true, strong);
+  }
+}
+
+void GlobalRuntime::apply_app_initial_mode(rime::Context* ctx, ContextState& st) {
+  if (!ctx) return;
+  flush_en_turn_if_pending(st);
+  st.quotes.reset();
+  otoha::zeroize_string(st.recent_ascii_tail);
+  st.last_key_was_digit = false;
+
+  const std::string app = ctx->get_property("client_app");
+  const bool prop_sensitive = ctx->get_property("otoha_sensitive") == "1";
+  const bool sens = st.sensitive || prop_sensitive;
+  const bool excl = !app.empty() && cfg.excluded_apps.count(app) > 0;
+  if (app.empty() || sens || excl) {
+    st.active_app.clear();
+    st.app_activated_us = 0;
+    st.app_had_input = false;
+    st.pending_early_switch = 0;
+    return;
+  }
+
+  (void)ensure_synced(false);
+  const uint64_t now = otoha::monotonic_us();
+  st.active_app = app;
+  st.app_activated_us = now;
+  st.app_had_input = false;
+  st.pending_early_switch = 0;
+
+  bool has_target = false;
+  bool target_ascii = false;
+  if (!cfg.privacy_mode) {
+    auto manual_it = manual_app_modes.find(app);
+    if (manual_it != manual_app_modes.end()) {
+      if (now >= manual_it->second.updated_us &&
+          now - manual_it->second.updated_us <= otoha::kManualAppModeRetentionUs) {
+        target_ascii = manual_it->second.ascii_mode;
+        has_target = true;
+      } else {
+        manual_app_modes.erase(manual_it);
+      }
+    }
+  }
+  if (!has_target) {
+    auto ov_it = cfg.app_mode_overrides.find(app);
+    if (ov_it != cfg.app_mode_overrides.end()) {
+      target_ascii = (ov_it->second == "en");
+      has_target = true;
+    }
+  }
+  if (!has_target && !cfg.privacy_mode && cfg.auto_app_mode_enabled && ipc.is_connected()) {
+    J req = {{"type", "app_mode_query"}, {"app", app}};
+    std::string reply;
+    if (ipc.roundtrip(req.dump(), &reply, 20)) {
+      try {
+        J res = J::parse(reply);
+        if (res.contains("mode") && res["mode"].is_string()) {
+          const std::string mode = res["mode"].get<std::string>();
+          if (mode == "en") {
+            target_ascii = true;
+            has_target = true;
+          } else if (mode == "zh") {
+            target_ascii = false;
+            has_target = true;
+          }
+        }
+      } catch (...) {
+      }
+    } else {
+      on_disconnect();
+    }
+  }
+
+  if (has_target && ctx->get_option("ascii_mode") != target_ascii) {
+    st.suppress_mode_observer = true;
+    ctx->set_option("ascii_mode", target_ascii);
+    st.suppress_mode_observer = false;
+  }
+}
+
+void GlobalRuntime::handle_focus_out(ContextState& st) {
+  flush_en_turn_if_pending(st);
+  st.quotes.reset();
+  st.active_app.clear();
+  st.app_activated_us = 0;
+  st.app_had_input = false;
+  st.pending_early_switch = 0;
+  notify_session_clear(st.wire_id);
+  st.clear_all();
+}
+
 void GlobalRuntime::erase_context(rime::Context* ctx) {
   if (!ctx) return;
   const uintptr_t key = reinterpret_cast<uintptr_t>(ctx);
   auto it = contexts.find(key);
   if (it == contexts.end()) return;
+  flush_en_turn_if_pending(it->second);
   it->second.commit_conn.disconnect();
+  it->second.option_conn.disconnect();
   notify_session_clear(it->second.wire_id);
   it->second.clear_all();
   contexts.erase(it);
@@ -130,7 +264,9 @@ void GlobalRuntime::prune_stale_contexts(uint64_t now_us, uintptr_t keep_key) {
   for (auto it = contexts.begin(); it != contexts.end();) {
     if (it->first != keep_key && now_us > it->second.last_touched_us &&
         (now_us - it->second.last_touched_us) >= kContextStaleUs) {
+      flush_en_turn_if_pending(it->second);
       it->second.commit_conn.disconnect();
+      it->second.option_conn.disconnect();
       notify_session_clear(it->second.wire_id);
       it->second.clear_all();
       it = contexts.erase(it);
@@ -163,9 +299,9 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
       const std::string text = context->GetCommitText();
       const std::string app = context->get_property("client_app");
       const bool prop_sensitive = context->get_property("otoha_sensitive") == "1";
-      const bool privacy_blocked = cur.sensitive || prop_sensitive ||
-                                   g_rt.cfg.excluded_apps.count(app) > 0 ||
-                                   g_rt.cfg.stats_excluded_apps.count(app) > 0;
+      const bool base_private = cur.sensitive || prop_sensitive || g_rt.cfg.privacy_mode ||
+                                g_rt.cfg.excluded_apps.count(app) > 0;
+      const bool stats_blocked = base_private || g_rt.cfg.stats_excluded_apps.count(app) > 0;
 
       std::string source = "otoha_lex";
       size_t candidate_index = 0;
@@ -176,6 +312,7 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
       bool saw_otoha_any = false;
       bool saw_user = false;
       bool saw_tool = false;
+      J learn_pieces = J::array();
 
       if (!context->composition().empty()) {
         for (const auto& seg : context->composition()) {
@@ -184,7 +321,8 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
             continue;
           }
           if (auto c = seg.GetSelectedCandidate()) {
-            const std::string t = rime::Candidate::GetGenuineCandidate(c)->type();
+            auto genuine = rime::Candidate::GetGenuineCandidate(c);
+            const std::string t = genuine->type();
             if (t == "punct") {
               saw_punct_seg = true;
               continue;
@@ -197,6 +335,18 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
             if (otoha::is_otoha_neural_source(t)) saw_otoha_any = true;
             if (t == "otoha_user") saw_user = true;
             if (t == "otoha_tool" || t == "otoha_emoji") saw_tool = true;
+            if (!base_private && g_rt.cfg.learning_enabled) {
+              if (auto oc = std::dynamic_pointer_cast<OtohaCandidate>(genuine)) {
+                J obj = {{"text", c->text()},
+                         {"preedit", oc->canonical_preedit()},
+                         {"source", t},
+                         {"candidate_index", seg.selected_index}};
+                if (!oc->canonical_text().empty()) {
+                  obj["canonical_text"] = oc->canonical_text();
+                }
+                learn_pieces.push_back(std::move(obj));
+              }
+            }
           }
         }
         if (saw_user) {
@@ -218,7 +368,25 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
                                  (otoha::has_any_hanzi(stat_text) || source == "otoha_user" ||
                                   source == "otoha_tool");
 
-      if (!privacy_blocked && g_rt.cfg.stats_enabled && should_record && g_rt.ipc.is_connected()) {
+      bool notified_backend = false;
+      if (!base_private && g_rt.cfg.learning_enabled && !learn_pieces.empty() &&
+          g_rt.ipc.is_connected()) {
+        J learn_ev = {{"session", cur.wire_id},
+                      {"pieces", std::move(learn_pieces)},
+                      {"input_scheme", g_rt.cfg.input_scheme}};
+        if (!app.empty()) learn_ev["app"] = app;
+        J learn_msg = {{"type", "commit_learn"}, {"event", std::move(learn_ev)}};
+        std::string payload = learn_msg.dump();
+        if (!g_rt.ipc.send_only(payload)) {
+          otoha::zeroize_string(payload);
+          g_rt.on_disconnect();
+        } else {
+          otoha::zeroize_string(payload);
+          notified_backend = true;
+        }
+      }
+
+      if (!stats_blocked && g_rt.cfg.stats_enabled && should_record && g_rt.ipc.is_connected()) {
         J stat_ev = {{"session", cur.wire_id},
                      {"chars", chars},
                      {"syllables", chars},
@@ -234,15 +402,65 @@ void attach_commit_observer(rime::Engine* engine, ContextState& st) {
                      {"hint_shown", cur.saw_hint_shown}};
         if (!app.empty()) stat_ev["app"] = app;
         J msg = {{"type", "commit_stats"}, {"event", std::move(stat_ev)}};
-        if (!g_rt.ipc.send_only(msg.dump())) g_rt.on_disconnect();
-      } else {
+        if (!g_rt.ipc.send_only(msg.dump())) {
+          g_rt.on_disconnect();
+        } else {
+          notified_backend = true;
+        }
+      }
+
+      if (!notified_backend) {
         g_rt.notify_session_clear(cur.wire_id);
       }
 
+      const bool has_hanzi = !stat_text.empty() && otoha::has_any_hanzi(stat_text);
+      const bool pure_raw_ascii = non_punct_text.empty() && !text.empty() && !has_hanzi;
+      if (has_hanzi) {
+        const bool strong_zh = (cur.pending_early_switch == -1);
+        cur.pending_early_switch = 0;
+        cur.app_had_input = true;
+        g_rt.report_app_mode_event(cur.active_app, cur.sensitive || prop_sensitive, false,
+                                   strong_zh);
+      }
+
       cur.clear_all();
+      if (pure_raw_ascii) {
+        otoha::record_recent_ascii_tail(&cur.recent_ascii_tail, text);
+      }
     } catch (...) {
     }
   });
+  if (!st.option_conn.connected()) {
+    st.option_conn = ctx->option_update_notifier().connect(
+        [engine, key](rime::Context* context, const std::string& option) {
+          if (option != "ascii_mode") return;
+          try {
+            std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+            auto it = g_rt.contexts.find(key);
+            if (it == g_rt.contexts.end()) return;
+            auto& cur = it->second;
+            if (cur.suppress_mode_observer || !is_otoha_schema(engine->schema())) return;
+            g_rt.flush_en_turn_if_pending(cur);
+            cur.quotes.reset();
+            otoha::zeroize_string(cur.recent_ascii_tail);
+            cur.last_key_was_digit = false;
+            const std::string app =
+                cur.active_app.empty() ? context->get_property("client_app") : cur.active_app;
+            if (!app.empty()) {
+              const bool now_ascii = context->get_option("ascii_mode");
+              const uint64_t now = otoha::monotonic_us();
+              if (!g_rt.cfg.privacy_mode) {
+                g_rt.manual_app_modes[app] = {now_ascii, now};
+              }
+              if (!cur.app_had_input && cur.app_activated_us > 0 && now >= cur.app_activated_us &&
+                  now - cur.app_activated_us <= otoha::kEarlyAppModeSwitchWindowUs) {
+                cur.pending_early_switch = now_ascii ? 1 : -1;
+              }
+            }
+          } catch (...) {
+          }
+        });
+  }
 }
 
 ContextState& get_context_state(rime::Context* ctx, rime::Engine* engine) {
@@ -281,27 +499,59 @@ void sync_session_page_size_locked(const rime::an<rime::Session>& session) {
   if (!g_rt.ensure_synced(true)) return;
   const int desired = std::clamp(g_rt.cfg.candidate_page_size, 3, 9);
   auto* sc = session->schema();
-  if (!sc || !sc->config() || sc->page_size() == desired) return;
+  if (!sc || !sc->config()) return;
+  if (sc->page_size() == desired) {
+    auto& st = get_context_state(ctx, nullptr);
+    if (ctx->get_property("client_app") != st.active_app) {
+      g_rt.apply_app_initial_mode(ctx, st);
+    }
+    return;
+  }
   const bool was_ascii = ctx->get_option("ascii_mode");
   const bool was_full = ctx->get_option("full_shape");
   const bool was_apunct = ctx->get_option("ascii_punct");
   bool was_digit = false;
   bool was_sensitive = false;
+  std::string was_active_app;
+  uint64_t was_activated_us = 0;
+  bool was_had_input = false;
+  int was_pending_early = 0;
+  otoha::QuoteState was_quotes;
+  std::string was_tail;
   if (auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx)); it != g_rt.contexts.end()) {
     was_digit = it->second.last_key_was_digit;
     was_sensitive = it->second.sensitive;
+    was_active_app = it->second.active_app;
+    was_activated_us = it->second.app_activated_us;
+    was_had_input = it->second.app_had_input;
+    was_pending_early = it->second.pending_early_switch;
+    was_quotes = it->second.quotes;
+    was_tail = it->second.recent_ascii_tail;
   }
   sc->config()->SetInt("menu/page_size", desired);
   session->ApplySchema(new rime::Schema(sc->schema_id()));
   ctx = session->context();
   if (ctx) {
+    auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
+    if (it != g_rt.contexts.end()) {
+      it->second.suppress_mode_observer = true;
+    }
     ctx->set_option("ascii_mode", was_ascii);
     ctx->set_option("full_shape", was_full);
     ctx->set_option("ascii_punct", was_apunct);
-    if (auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
-        it != g_rt.contexts.end()) {
+    if (it != g_rt.contexts.end()) {
+      it->second.suppress_mode_observer = false;
       it->second.last_key_was_digit = was_digit;
       it->second.sensitive = was_sensitive;
+      it->second.active_app = was_active_app;
+      it->second.app_activated_us = was_activated_us;
+      it->second.app_had_input = was_had_input;
+      it->second.pending_early_switch = was_pending_early;
+      it->second.quotes = was_quotes;
+      it->second.recent_ascii_tail = was_tail;
+      if (ctx->get_property("client_app") != it->second.active_app) {
+        g_rt.apply_app_initial_mode(ctx, it->second);
+      }
     }
   }
 }

@@ -13,4 +13,4 @@ pub mod storage;
 pub use engine::{compose as composer, lexicon, neural as inference, pinyin, tools};
 pub use otoha_protocol::{client as transport, messages as protocol};
 pub use package::{archive as omp_archive, manifest as model_spec};
-pub use storage::{config, stats, user_phrases as user_dict};
+pub use storage::{config, learning, stats, user_phrases as user_dict};

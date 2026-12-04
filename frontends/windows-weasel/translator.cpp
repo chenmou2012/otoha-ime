@@ -245,10 +245,25 @@ class OtohaTranslator : public rime::Translator {
           if (text.empty()) continue;
           std::string comment = item.value("comment", "");
           std::string source = item.value("source", "otoha_lex");
+          std::string cand_preedit = item.value("preedit", input);
+          std::string canonical_text;
+          if (item.contains("canonical_text") && item["canonical_text"].is_string()) {
+            canonical_text = item["canonical_text"].get<std::string>();
+          }
+          std::string learned_pinyin_key;
+          if (item.contains("learned_pinyin_key") && item["learned_pinyin_key"].is_string()) {
+            learned_pinyin_key = item["learned_pinyin_key"].get<std::string>();
+          }
+          std::string learned_word;
+          if (item.contains("learned_word") && item["learned_word"].is_string()) {
+            learned_word = item["learned_word"].get<std::string>();
+          }
           const size_t c_start = item.value("start", segment.start);
           const size_t c_end = item.value("end", segment.end);
           const size_t ul_bytes = item.value("underline_bytes", size_t(0));
-          auto cand = rime::New<rime::SimpleCandidate>(source, c_start, c_end, text, comment);
+          auto cand = rime::New<OtohaCandidate>(
+              source, c_start, c_end, text, comment, std::move(cand_preedit),
+              std::move(canonical_text), std::move(learned_pinyin_key), std::move(learned_word));
           cand->set_preedit(display_preedit);
           cand->set_quality(quality);
           quality -= 1.0;

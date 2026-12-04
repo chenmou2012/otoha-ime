@@ -49,6 +49,7 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     let sock = tmp.join("worker.sock");
     let cfg_path = tmp.join("config.json");
     let stats_path = tmp.join("stats.sqlite3");
+    let learning_path = tmp.join("user_learning.db");
     let up_path = tmp.join("user_phrases.json");
     let models_dir = tmp.join("models");
 
@@ -57,6 +58,7 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
         .env("ORT_DYLIB_PATH", &ort)
         .env("OTOHA_CONFIG_PATH", &cfg_path)
         .env("OTOHA_STATS_PATH", &stats_path)
+        .env("OTOHA_LEARNING_DB_PATH", &learning_path)
         .env("OTOHA_USER_PHRASES_PATH", &up_path)
         .env("OTOHA_MODELS_DIR", &models_dir)
         .env("OTOHA_NO_SYSTEM_MODELS", "1")

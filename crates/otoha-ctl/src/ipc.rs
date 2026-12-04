@@ -124,6 +124,71 @@ pub fn reset_stats(endpoint: &str) -> Result<Value> {
     )
 }
 
+pub fn get_learning_status(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "get_learning_status"}),
+        Duration::from_secs(2),
+    )
+}
+
+pub fn list_learned_entries(
+    endpoint: &str,
+    query: Option<&str>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({
+            "type": "list_learned_entries",
+            "query": query,
+            "limit": limit,
+            "offset": offset,
+        }),
+        Duration::from_secs(3),
+    )
+}
+
+pub fn forget_learned_entry(endpoint: &str, pinyin_key: &str, word: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({
+            "type": "forget_learned_entry",
+            "pinyin_key": pinyin_key,
+            "word": word,
+        }),
+        Duration::from_secs(3),
+    )
+}
+
+pub fn clear_learning(endpoint: &str, include_stats: bool) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({
+            "type": "clear_learning",
+            "include_stats": include_stats,
+        }),
+        Duration::from_secs(5),
+    )
+}
+
+pub fn list_app_modes(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({ "type": "list_app_modes" }),
+        Duration::from_secs(2),
+    )
+}
+
+pub fn reset_app_mode(endpoint: &str, app: Option<&str>) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({ "type": "reset_app_mode", "app": app }),
+        Duration::from_secs(3),
+    )
+}
+
 pub fn run_diagnostics(endpoint: &str) -> Result<Value> {
     roundtrip(
         endpoint,

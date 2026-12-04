@@ -42,10 +42,13 @@ static void rime_otoha_initialize() {
 static void rime_otoha_finalize() {
   std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
   for (auto& [_, st] : g_rt.contexts) {
+    g_rt.flush_en_turn_if_pending(st);
     st.commit_conn.disconnect();
+    st.option_conn.disconnect();
     st.clear_all();
   }
   g_rt.contexts.clear();
+  g_rt.manual_app_modes.clear();
   g_rt.ipc.disconnect(0);
   g_rt.connected_synced = false;
   g_rt.initialized = false;
@@ -99,8 +102,7 @@ OTOHA_RIME_EXPORT void otoha_rime_focus_out(uintptr_t id) noexcept {
     if (!ctx) return;
     auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
     if (it != g_rt.contexts.end()) {
-      g_rt.notify_session_clear(it->second.wire_id);
-      it->second.clear_all();
+      g_rt.handle_focus_out(it->second);
     }
   } catch (...) {
   }
@@ -140,13 +142,17 @@ OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message)
         ctx->set_property("otoha_sensitive", sensitive ? "1" : "0");
         if (sensitive) {
           g_rt.sync_privacy(st, true, false);
+          st.quotes.reset();
+          st.en_turn_chars = 0;
+          st.en_turn_last_us = 0;
+          st.pending_early_switch = 0;
+          st.active_app.clear();
           st.clear_all();
         } else {
           sync_session_page_size_locked(session);
         }
       } else if (op == "focus_out") {
-        g_rt.notify_session_clear(st.wire_id);
-        st.clear_all();
+        g_rt.handle_focus_out(st);
       } else if (op == "hint_state") {
         const bool pending = st.hint_eligible && !st.hint_revealed && st.hint_delay_ms > 0 &&
                              st.cycle_index == 0 && !ctx->input().empty() &&

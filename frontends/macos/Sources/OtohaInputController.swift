@@ -39,6 +39,15 @@ final class OtohaInputController: IMKInputController {
     var lastKeyWasDigit: Bool = false
     var doubleQuoteOpen: Bool = false
     var singleQuoteOpen: Bool = false
+    var recentAsciiTail: String = ""
+
+    // 按应用自动学习初始中英文态的会话跟踪字段（零明文）
+    var activeAppId: String = ""
+    var appActivatedTime: TimeInterval = 0
+    var appHadInput: Bool = false
+    var pendingEarlySwitch: Int = 0
+    var enTurnChars: Int = 0
+    var enTurnLastTime: TimeInterval = 0
 
     // 隐私同步与零明文计数
     var privacySynced: Bool = false
@@ -77,6 +86,7 @@ final class OtohaInputController: IMKInputController {
         _ = shared.ensureSynced(forcePoll: true)
         let appId = clientBundleId(client)
         syncPrivacy(sensitive: isSensitiveInput(), excluded: isExcludedApp(appId))
+        applyAppInitialMode(client: client)
         showModeToastIfPendingSwitch()
     }
 
@@ -85,8 +95,65 @@ final class OtohaInputController: IMKInputController {
         if shared.activeController === self {
             shared.activeController = nil
         }
+        flushEnTurnIfPending()
+        activeAppId.removeAll()
+        appActivatedTime = 0
+        appHadInput = false
+        pendingEarlySwitch = 0
+        resetQuotes()
         clearSession(client: client, sendClear: true)
         super.deactivateServer(sender)
+    }
+
+    func resetQuotes() {
+        doubleQuoteOpen = false
+        singleQuoteOpen = false
+    }
+
+    func flushEnTurnIfPending() {
+        guard enTurnChars > 0 else { return }
+        let chars = enTurnChars
+        let strong = (pendingEarlySwitch == 1)
+        enTurnChars = 0
+        enTurnLastTime = 0
+        if chars >= 2 || (strong && chars >= 1) {
+            pendingEarlySwitch = 0
+            appHadInput = true
+            shared.reportAppModeEvent(
+                appId: activeAppId,
+                sensitive: lastSensitive,
+                isEn: true,
+                strong: strong
+            )
+        }
+    }
+
+    func applyAppInitialMode(client: (any IMKTextInput)?) {
+        flushEnTurnIfPending()
+        resetQuotes()
+        recentAsciiTail.removeAll()
+        lastKeyWasDigit = false
+
+        let appId = clientBundleId(client)
+        let sensitive = isSensitiveInput()
+        let excluded = isExcludedApp(appId)
+        if appId.isEmpty || sensitive || excluded {
+            activeAppId.removeAll()
+            appActivatedTime = 0
+            appHadInput = false
+            pendingEarlySwitch = 0
+            return
+        }
+
+        _ = shared.ensureSynced(forcePoll: false)
+        activeAppId = appId
+        appActivatedTime = ProcessInfo.processInfo.systemUptime
+        appHadInput = false
+        pendingEarlySwitch = 0
+
+        if let targetAscii = shared.resolveInitialAsciiMode(appId: appId) {
+            shared.asciiMode = targetAscii
+        }
     }
 
     /// 检测到通过系统快捷键（中/英键、Control+Space、地球键）切入 Otoha 时，在光标旁短暂展示当前模式气泡。
@@ -159,11 +226,24 @@ final class OtohaInputController: IMKInputController {
     @objc func toggleAsciiModeMenu(_ sender: Any?) {
         let cmdClient = (sender as? [AnyHashable: Any])?[kIMKCommandClientName] as? (any IMKTextInput)
         let client = cmdClient ?? activeClient ?? self.client()
+        flushEnTurnIfPending()
         if !raw.isEmpty {
             commitComposition(client)
         }
         shared.asciiMode.toggle()
         lastKeyWasDigit = false
+        resetQuotes()
+        recentAsciiTail.removeAll()
+        let appId = activeAppId.isEmpty ? clientBundleId(client) : activeAppId
+        if !appId.isEmpty {
+            let now = ProcessInfo.processInfo.systemUptime
+            shared.recordManualAppMode(appId: appId, asciiMode: shared.asciiMode)
+            if !appHadInput && appActivatedTime > 0 && now >= appActivatedTime
+                && now - appActivatedTime <= OtohaText.earlyAppModeSwitchWindowSec
+            {
+                pendingEarlySwitch = shared.asciiMode ? 1 : -1
+            }
+        }
         let anchor = queryAnchorRect(client: client)
         shared.modeToast.show(
             label: shared.asciiMode ? "英" : "中",
@@ -222,6 +302,7 @@ final class OtohaInputController: IMKInputController {
         let hadRaw = !raw.isEmpty
         clearCompositionState()
         lastKeyWasDigit = false
+        recentAsciiTail.removeAll()
         if sendClear && hadRaw && shared.ipc.isConnected {
             if !shared.ipc.sendOnly(["type": "session_clear", "session": wireId]) {
                 shared.onDisconnect()

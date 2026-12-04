@@ -18,7 +18,23 @@ int main() {
   assert(otoha::map_cn_punctuation('"', &q) == "”");
   assert(otoha::map_cn_punctuation('\'', &q) == "‘");
   assert(otoha::map_cn_punctuation('\'', &q) == "’");
+  assert(otoha::map_cn_punctuation('"', &q) == "“");
+  q.reset();
+  assert(otoha::map_cn_punctuation('"', &q) == "“");
   assert(otoha::map_cn_punctuation('a', &q).empty());
+
+  // 1.5 协议前缀半角冒号识别
+  {
+    std::string tail;
+    otoha::record_recent_ascii_tail(&tail, "https");
+    assert(otoha::is_protocol_colon_prefix(tail));
+    otoha::record_recent_ascii_tail(&tail, "你好");
+    assert(!otoha::is_protocol_colon_prefix(tail));
+    otoha::record_recent_ascii_tail(&tail, "LocalHost");
+    assert(otoha::is_protocol_colon_prefix(tail));
+    otoha::record_recent_ascii_tail(&tail, "myhttp");
+    assert(!otoha::is_protocol_colon_prefix(tail));
+  }
 
   // 2. 顶屏标点集合校验
   for (char ch : {',', '.', ';', ':', '!', '?', '\\', '^'}) {

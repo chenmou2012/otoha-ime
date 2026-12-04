@@ -5,6 +5,8 @@
 #include "preedit_utils.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 
 namespace otoha {
 
@@ -73,6 +75,42 @@ bool is_auto_commit_punct_key(char ascii_ch) {
     default:
       return false;
   }
+}
+
+void record_recent_ascii_tail(std::string* tail, const std::string& committed_ascii) {
+  if (!tail) return;
+  if (committed_ascii.empty()) {
+    tail->clear();
+    return;
+  }
+  for (unsigned char ch : committed_ascii) {
+    if (ch >= 0x80) {
+      tail->clear();
+      return;
+    }
+    if (std::isalnum(ch) || ch == '_' || ch == '-') {
+      tail->push_back(static_cast<char>(std::tolower(ch)));
+    } else {
+      tail->clear();
+    }
+  }
+  if (tail->size() > 16) {
+    tail->erase(0, tail->size() - 16);
+  }
+}
+
+bool is_protocol_colon_prefix(const std::string& recent_ascii_tail) {
+  if (recent_ascii_tail.empty()) return false;
+  static constexpr std::array<const char*, 12> kSchemes = {
+      "http", "https", "ftp", "ftps", "ssh", "file", "ws", "wss", "mailto", "magnet", "data",
+      "localhost",
+  };
+  for (const char* scheme : kSchemes) {
+    if (recent_ascii_tail == scheme) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::pair<std::string, size_t> compute_preedit_display_and_cursor(const std::string& tail,

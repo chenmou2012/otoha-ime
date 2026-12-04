@@ -13,6 +13,12 @@ namespace otoha {
 struct QuoteState {
   bool double_open = false;
   bool single_open = false;
+
+  /// 切焦点或重置会话时复位为开引号，防止跨窗口或手动删改半边引号后后续一直打反。
+  void reset() {
+    double_open = false;
+    single_open = false;
+  }
 };
 
 /// 将 ASCII 标点字符映射为对应中文全角标点；引号按 `quotes` 状态交替输出开/闭引号。
@@ -20,6 +26,12 @@ std::string map_cn_punctuation(char ascii_ch, QuoteState* quotes);
 
 /// 判断 ASCII 标点键是否属于可配置的一键顶屏标点集合（`, . ; : ! ? \ ^`）。
 bool is_auto_commit_punct_key(char ascii_ch);
+
+/// 记录刚上屏或透传的极短 ASCII 尾部（最多保留 16 字节，仅用于识别 `http:` / `https:` / `localhost:` 等协议冒号前缀）。
+void record_recent_ascii_tail(std::string* tail, const std::string& committed_ascii);
+
+/// 判断 `recent_ascii_tail` 是否以常见 URL/主机协议前缀结尾（命中时后续 `:` 保持半角冒号而非全角 `：`）。
+bool is_protocol_colon_prefix(const std::string& recent_ascii_tail);
 
 /// 计算预编辑尾段的展示文本与视觉光标字节偏移。
 ///

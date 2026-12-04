@@ -7,15 +7,18 @@ use super::{
     decode::DecodeResult,
     preedit::format_preedit_display,
     ranker::{
-        append_classic_candidates, append_rule_boost_candidates, apply_s2t_if_enabled,
-        rank_neural_candidates,
+        annotate_neural_learned_candidates, append_classic_candidates,
+        append_rule_boost_candidates, apply_s2t_if_enabled, rank_neural_candidates,
     },
 };
 use crate::{
     engine::{lexicon::Lexicon, pinyin::ParsedSyllable, tools::ToolCandidate},
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
-    storage::config::{FuzzyPinyinConfig, RuntimeConfig},
+    storage::{
+        config::{FuzzyPinyinConfig, RuntimeConfig},
+        learning::LearningIndex,
+    },
 };
 use std::collections::HashSet;
 
@@ -29,8 +32,10 @@ fn append_abbr_phrase_candidates(
     fuzzy_opt: Option<&FuzzyPinyinConfig>,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
+    learning: Option<&LearningIndex>,
 ) {
     let tok_refs: Vec<&str> = parsed_raw_tokens.iter().map(String::as_str).collect();
+    // 严格先输出内置 OLEX 高频简拼，再追加已毕业学习词的简拼，绝不顶掉 wm→我们、js→就是 等基础简拼
     for m in lex.query_abbr_phrases(&tok_refs, fuzzy_opt, 10) {
         let m_syls: Vec<String> = m.syl_ids[..m.syl_len]
             .iter()
@@ -55,22 +60,58 @@ fn append_abbr_phrase_candidates(
                 end: target_end,
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
+        }
+    }
+    if let Some(idx) = learning {
+        let now_ts = crate::storage::learning::types::unix_now_secs();
+        for rec in idx.lookup_abbr_or_prefix(&tok_refs, 3, now_ts) {
+            let m_syls: Vec<String> = rec.pinyin_key.split(' ').map(ToOwned::to_owned).collect();
+            if rules.is_blocked(&m_syls, &rec.word) {
+                continue;
+            }
+            if seen.insert(rec.word.clone()) {
+                let learned_py = rec.pinyin_key.clone();
+                let learned_w = rec.word.clone();
+                candidates.push(ComposedCandidate {
+                    text: rec.word,
+                    comment: String::new(),
+                    preedit: rec.pinyin_key,
+                    start: seg_start,
+                    end: target_end,
+                    source: "otoha_lex".into(),
+                    underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: Some(learned_py),
+                    learned_word: Some(learned_w),
+                });
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_multi_path_short_lexicon(
     candidates: &mut Vec<ComposedCandidate>,
     seen: &mut HashSet<String>,
     final_paths: &[Vec<ParsedSyllable>],
     seg_start: usize,
     target_end: usize,
+    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
+    learning: Option<&LearningIndex>,
 ) {
-    // 多路径切分（如 fangan -> fang'an / fan'gan 或模糊音规范化路径）直出传统词库时，合并各路径精确词条并按词频排序
-    let mut multi_hits: Vec<(u32, String, String, usize)> = Vec::new();
+    // 多路径切分直出传统词库时，合并各路径精确词条（含小预算模糊音展开），仅已毕业词条可参与排序提升
+    let now_ts = crate::storage::learning::types::unix_now_secs();
+    type MultiHit = (f64, String, String, usize, Option<(String, String)>);
+    type ObsHit = (String, String, usize, (String, String));
+    let mut multi_hits: Vec<MultiHit> = Vec::new();
+    let mut hit_seen: HashSet<(String, String)> = HashSet::new();
+    let mut observing_hits: Vec<ObsHit> = Vec::new();
     for path in final_paths {
         if !(2..=4).contains(&path.len()) {
             continue;
@@ -79,16 +120,79 @@ fn append_multi_path_short_lexicon(
         let syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
         let preedit = syls.join(" ");
         let end_pos = path.last().map(|s| s.end).unwrap_or(target_end);
-        for e in lex.query_phrases(&ids, 20) {
+        let static_list = lex.query_phrases(&ids, 20);
+        let max_log = static_list
+            .iter()
+            .map(|e| (e.weight.max(1) as f64).ln())
+            .fold(0.0f64, f64::max);
+        let oov_base = (max_log - 1.0).max(1.0);
+        let active_list = learning
+            .map(|idx| idx.lookup_exact_active_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts))
+            .unwrap_or_default();
+        for (orig_rank, e) in static_list.into_iter().enumerate() {
             if rules.is_blocked(&syls, e.text) {
                 continue;
             }
-            multi_hits.push((e.weight, e.text.to_owned(), preedit.clone(), end_pos));
+            let mut score = (e.weight.max(1) as f64).ln();
+            let mut learned_meta: Option<(String, String)> = None;
+            if orig_rank >= crate::storage::learning::types::OLEX_COMMON_TOP_RANK
+                && let Some(rec) = active_list.iter().find(|r| r.word == e.text)
+            {
+                score = oov_base + (2.0 * rec.lexicon_score(now_ts)).min(5.5);
+                learned_meta = Some((rec.pinyin_key.clone(), rec.word.clone()));
+            }
+            hit_seen.insert((preedit.clone(), e.text.to_owned()));
+            multi_hits.push((
+                score,
+                e.text.to_owned(),
+                preedit.clone(),
+                end_pos,
+                learned_meta,
+            ));
+        }
+        for rec in active_list {
+            if rules.is_blocked(&syls, &rec.word)
+                || hit_seen.contains(&(preedit.clone(), rec.word.clone()))
+            {
+                continue;
+            }
+            let score = oov_base + (2.2 * rec.lexicon_score(now_ts)).min(6.0);
+            hit_seen.insert((preedit.clone(), rec.word.clone()));
+            multi_hits.push((
+                score,
+                rec.word.clone(),
+                preedit.clone(),
+                end_pos,
+                Some((rec.pinyin_key.clone(), rec.word.clone())),
+            ));
+        }
+        if let Some(idx) = learning {
+            for rec in idx
+                .lookup_exact_observing_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts)
+                .into_iter()
+                .take(2)
+            {
+                if !rules.is_blocked(&syls, &rec.word)
+                    && !hit_seen.contains(&(preedit.clone(), rec.word.clone()))
+                {
+                    observing_hits.push((
+                        rec.word.clone(),
+                        preedit.clone(),
+                        end_pos,
+                        (rec.pinyin_key.clone(), rec.word.clone()),
+                    ));
+                }
+            }
         }
     }
-    multi_hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-    for (_, text, preedit, end_pos) in multi_hits {
+    multi_hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut emitted = 0usize;
+    for (_, text, preedit, end_pos, learned_meta) in multi_hits {
         if seen.insert(text.clone()) {
+            let (lpy, lword) = match learned_meta {
+                Some((pk, lw)) => (Some(pk), Some(lw)),
+                None => (None, None),
+            };
             candidates.push(ComposedCandidate {
                 text,
                 comment: String::new(),
@@ -97,6 +201,44 @@ fn append_multi_path_short_lexicon(
                 end: end_pos,
                 source: "otoha_lex".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: lpy,
+                learned_word: lword,
+            });
+            emitted += 1;
+            if emitted == 1 {
+                for (obs_text, obs_pre, obs_end, (obs_py, obs_w)) in observing_hits.drain(..) {
+                    if seen.insert(obs_text.clone()) {
+                        candidates.push(ComposedCandidate {
+                            text: obs_text,
+                            comment: String::new(),
+                            preedit: obs_pre,
+                            start: seg_start,
+                            end: obs_end,
+                            source: "otoha_lex".into(),
+                            underline_bytes: 0,
+                            canonical_text: None,
+                            learned_pinyin_key: Some(obs_py),
+                            learned_word: Some(obs_w),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for (obs_text, obs_pre, obs_end, (obs_py, obs_w)) in observing_hits {
+        if seen.insert(obs_text.clone()) {
+            candidates.push(ComposedCandidate {
+                text: obs_text,
+                comment: String::new(),
+                preedit: obs_pre,
+                start: seg_start,
+                end: obs_end,
+                source: "otoha_lex".into(),
+                underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: Some(obs_py),
+                learned_word: Some(obs_w),
             });
         }
     }
@@ -147,6 +289,7 @@ pub(super) fn finalize_composed_outcome(
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
+    learning: Option<&LearningIndex>,
     out: &mut ComposeOutcome,
 ) {
     let mut seen = HashSet::new();
@@ -204,11 +347,49 @@ pub(super) fn finalize_composed_outcome(
                     end: first.end,
                     source: "otoha_emoji".into(),
                     underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
                 });
             }
         }
 
         let mut deferred_words: Vec<ComposedCandidate> = Vec::new();
+        // 精确输入 2..=6 字完整拼音时（含模糊音展开），若命中处于观察态的新词，温和排在神经首选之后（第 2 位）供用户确认毕业
+        let mut exact_observing: Vec<ComposedCandidate> = Vec::new();
+        if !decode.fallback_partial
+            && !parsed_restored
+            && req.cycle_index == 0
+            && (2..=6).contains(&decode.final_paths[0].len())
+            && let Some(idx) = learning
+        {
+            let now_ts = crate::storage::learning::types::unix_now_secs();
+            let syls: Vec<String> = decode.final_paths[0]
+                .iter()
+                .map(|s| s.pinyin.clone())
+                .collect();
+            let full_key = syls.join(" ");
+            for rec in idx
+                .lookup_exact_observing_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts)
+                .into_iter()
+                .take(2)
+            {
+                if !rules.is_blocked(&syls, &rec.word) {
+                    exact_observing.push(ComposedCandidate {
+                        text: rec.word.clone(),
+                        comment: String::new(),
+                        preedit: full_key.clone(),
+                        start: req.seg_start,
+                        end: decode.final_end,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: Some(rec.pinyin_key.clone()),
+                        learned_word: Some(rec.word.clone()),
+                    });
+                }
+            }
+        }
         for (idx, item) in neural_items.into_iter().enumerate() {
             if can_inject_abbr && item.source == "otoha_word" {
                 deferred_words.push(item);
@@ -218,6 +399,11 @@ pub(super) fn finalize_composed_outcome(
                 out.candidates.push(item);
             }
             if idx == 0 {
+                for obs in exact_observing.drain(..) {
+                    if seen.insert(obs.text.clone()) {
+                        out.candidates.push(obs);
+                    }
+                }
                 for ec in emoji_cands.drain(..) {
                     if seen.insert(ec.text.clone()) {
                         out.candidates.push(ec);
@@ -236,6 +422,7 @@ pub(super) fn finalize_composed_outcome(
                 fuzzy_opt,
                 lex,
                 rules,
+                learning,
             );
             for item in deferred_words {
                 if seen.insert(item.text.clone()) {
@@ -254,6 +441,7 @@ pub(super) fn finalize_composed_outcome(
             fuzzy_opt,
             lex,
             rules,
+            learning,
         );
     } else if bypass_neural_for_short
         && !parsed_restored
@@ -266,8 +454,10 @@ pub(super) fn finalize_composed_outcome(
             &decode.final_paths,
             req.seg_start,
             target_end,
+            fuzzy_opt,
             lex,
             rules,
+            learning,
         );
     }
 
@@ -282,6 +472,9 @@ pub(super) fn finalize_composed_outcome(
                 end: req.raw.len(),
                 source: "otoha_tool".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
     }
@@ -296,6 +489,7 @@ pub(super) fn finalize_composed_outcome(
         lex,
         rules,
         policy,
+        learning,
     );
 
     // 短词直出传统词库时保留轻量 Emoji 候选体验（插在首选词之后）
@@ -320,6 +514,9 @@ pub(super) fn finalize_composed_outcome(
                         end: first.end,
                         source: "otoha_emoji".into(),
                         underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
                     },
                 );
                 insert_at += 1;
@@ -336,6 +533,9 @@ pub(super) fn finalize_composed_outcome(
             end: target_end,
             source: "otoha_lex".into(),
             underline_bytes: 0,
+            canonical_text: None,
+            learned_pinyin_key: None,
+            learned_word: None,
         });
     }
 
@@ -367,5 +567,7 @@ pub(super) fn finalize_composed_outcome(
     out.display_preedit = Some(dp);
     out.prev_syllable_cut = Some(prev_cut);
 
+    // 在简繁转换前为包含已生效学习词的神经候选标注可遗忘元信息，确保繁体模式下仍携带规范简体词条键
+    annotate_neural_learned_candidates(&mut out.candidates, learning, lex, fuzzy_opt);
     apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
 }

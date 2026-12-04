@@ -35,6 +35,7 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     let socket = root.join("worker.sock");
     let config_path = root.join("config.json");
     let stats_path = root.join("stats.sqlite3");
+    let learning_path = root.join("user_learning.db");
     let phrases_path = root.join("user_phrases.json");
     let keymap_path = root.join("custom_double_pinyin.json");
     let models_dir = std::path::Path::new(&model)
@@ -50,6 +51,7 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     let child = Command::new(env!("CARGO_BIN_EXE_otoha-runtime"))
         .env("OTOHA_CONFIG_PATH", &config_path)
         .env("OTOHA_STATS_PATH", &stats_path)
+        .env("OTOHA_LEARNING_DB_PATH", &learning_path)
         .env("OTOHA_USER_PHRASES_PATH", &phrases_path)
         .env("OTOHA_CUSTOM_KEYMAP_PATH", &keymap_path)
         .env("OTOHA_MODELS_DIR", &models_dir)

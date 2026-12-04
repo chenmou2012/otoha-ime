@@ -100,6 +100,15 @@ pub struct ComposedCandidate {
     pub end: usize,
     pub source: String,
     pub underline_bytes: usize,
+    /// 繁体输出开启且繁简不同时携带的简体规范文本，供本地习惯学习归一使用；简体模式默认省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_text: Option<String>,
+    /// 若该候选来自或包含用户本地自学习词条，携带用于原地遗忘的规范拼音键；普通候选默认省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_pinyin_key: Option<String>,
+    /// 若该候选来自或包含用户本地自学习词条，携带用于原地遗忘的词条原文；普通候选默认省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_word: Option<String>,
 }
 
 /// 统一端到端组句响应。
@@ -162,6 +171,30 @@ pub struct CommitStatsEvent {
     pub hint_shown: bool,
 }
 
+/// 单次上屏中包含的一个确认片段（用于本地用户输入习惯学习，与零明文统计通道彻底隔离）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitLearnPiece {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_text: Option<String>,
+    pub preedit: String,
+    pub source: String,
+    #[serde(default)]
+    pub candidate_index: usize,
+}
+
+/// 本地用户输入习惯学习事件（仅在非隐私模式且启用习惯学习时由前端发送并由运行时处理）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitLearnEvent {
+    #[serde(default)]
+    pub session: u64,
+    pub pieces: Vec<CommitLearnPiece>,
+    #[serde(default)]
+    pub input_scheme: String,
+    #[serde(default)]
+    pub app: Option<String>,
+}
+
 /// 零明文按键中止事件（如用户按 Esc 清空未上屏输入时上报纯数字计数）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyTelemetryEvent {
@@ -195,6 +228,9 @@ pub enum Message {
     },
     CommitStats {
         event: CommitStatsEvent,
+    },
+    CommitLearn {
+        event: CommitLearnEvent,
     },
     KeyTelemetry {
         event: KeyTelemetryEvent,
@@ -244,6 +280,41 @@ pub enum Message {
         format: String,
     },
     ResetStats,
+    GetLearningStatus,
+    ListLearnedEntries {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+    },
+    ForgetLearnedEntry {
+        pinyin_key: String,
+        word: String,
+    },
+    ClearLearning {
+        #[serde(default)]
+        include_stats: bool,
+    },
+    /// 查询指定应用的初始中英文模式建议（按手动钉选 > 自动学习 > 默认中文决策，零磁盘 I/O）。
+    AppModeQuery {
+        app: String,
+    },
+    /// 上报一次按应用的中英文输入回合或刚切入应用时的强纠偏信号（单向零明文异步事件）。
+    AppModeEvent {
+        app: String,
+        mode: String,
+        #[serde(default)]
+        strong: bool,
+    },
+    /// 列出全部已观测或已手动钉选的应用初始中英文模式摘要。
+    ListAppModes,
+    /// 重置单个或全部应用的自动中英文模式学习统计（不删除手动钉选规则）。
+    ResetAppMode {
+        #[serde(default)]
+        app: Option<String>,
+    },
     Diagnostics,
     Shutdown,
 }

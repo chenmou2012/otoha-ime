@@ -24,6 +24,7 @@ use crate::{
     protocol::{ComposeRequest, ComposedCandidate},
     storage::{
         config::{RuntimeConfig, normalize_input_scheme},
+        learning::LearningIndex,
         user_phrases::UserPhraseStore,
     },
 };
@@ -58,12 +59,19 @@ pub fn run_compose(
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
     user_phrases: &UserPhraseStore,
+    learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
     sessions: &mut HashMap<u64, SessionComposeState>,
     received_at: Instant,
     is_cancelled: &impl Fn() -> bool,
 ) -> ComposeOutcome {
     let start = Instant::now();
+    // 严格门控：隐私模式、密码框或停用学习时彻底屏蔽习惯索引
+    let learning = if private || !cfg.learning_active() {
+        None
+    } else {
+        learning
+    };
     let abbr_enabled = cfg.abbr_pinyin_enabled && policy.enable_abbr_lattice;
     let partial_tail_enabled = cfg.partial_completion_enabled && policy.enable_partial_tail;
     let active_scheme = req
@@ -112,6 +120,9 @@ pub fn run_compose(
                 end: req.raw.len(),
                 source: "otoha_tool".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
         out.display_preedit = Some(req.raw.clone());
@@ -131,6 +142,9 @@ pub fn run_compose(
                 end: req.raw.len(),
                 source: "otoha_user".into(),
                 underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
             });
         }
     }
@@ -227,10 +241,12 @@ pub fn run_compose(
             target_end,
             partial_tail_enabled,
             fuzzy_opt,
+            model,
             lex,
             pinyin,
             rules,
             policy,
+            learning,
             session,
             lru,
             user_head,
@@ -252,6 +268,7 @@ pub fn run_compose(
         parsed_restored,
         cfg,
         lex,
+        learning,
     );
     let bypass_neural_for_short = cfg.should_use_classic_short_lexicon(plan.active_paths[0].len());
     let decode = run_neural_decoding(
@@ -267,6 +284,7 @@ pub fn run_compose(
         model,
         lex,
         pinyin,
+        learning,
         session,
         lru,
         received_at,
@@ -289,6 +307,7 @@ pub fn run_compose(
         lex,
         rules,
         policy,
+        learning,
         &mut out,
     );
     out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;

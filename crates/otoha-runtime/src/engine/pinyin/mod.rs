@@ -9,7 +9,10 @@ mod schemes;
 #[cfg(test)]
 mod tests;
 
-pub use fuzzy::{canonicalize_fuzzy_path, expand_fuzzy_syllables};
+pub use fuzzy::{
+    canonicalize_fuzzy_path, canonicalize_fuzzy_path_with_learning, exact_active_learned_mask,
+    expand_fuzzy_syllables,
+};
 pub use lattice::{find_single_split_index, path_signature};
 pub use schemes::{
     DoublePinyinDef, KeyCapMeta, SchemeMeta, ZeroInitialMode, builtin_double_pinyin_defs,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** 顶部全局横幅组合：后台版本不一致提醒、零模型首次引导与官方公告横幅。 */
-import { AlertTriangle, Download, RotateCw } from "lucide-vue-next";
+/** 顶部全局横幅组合：隐私模式横幅、后台版本不一致提醒、零模型首次引导与官方公告横幅。 */
+import { AlertTriangle, Download, EyeOff, RotateCw } from "lucide-vue-next";
 import AnnouncementBanner from "../ui/AnnouncementBanner.vue";
 import type { StatusPayload } from "../../types/runtime";
 import type {
@@ -10,6 +10,8 @@ import type {
 } from "../../types/updater";
 
 defineProps<{
+  privacyMode: boolean;
+  online: boolean;
   runtimeVersionMismatch: boolean;
   showZeroModelOnboarding: boolean;
   status: StatusPayload | null;
@@ -22,6 +24,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: "disable-privacy-mode"): void;
   (e: "restart-worker"): void;
   (e: "download-model", modelId: string): void;
   (e: "check-updates"): void;
@@ -33,6 +36,27 @@ const emit = defineEmits<{
 </script>
 
 <template>
+  <!-- 隐私模式（严格无痕 ZDR）全局提醒横幅 -->
+  <div
+    v-if="privacyMode"
+    class="flex flex-wrap items-center justify-between gap-3 border-b border-primary/40 bg-primary-bg px-4 py-2 text-xs text-text"
+  >
+    <div class="flex min-w-0 items-center gap-2">
+      <EyeOff class="h-4 w-4 shrink-0 text-primary" />
+      <span>
+        <strong class="font-semibold text-primary">隐私模式（严格无痕 ZDR）已开启</strong>：不读不写本地习惯库、暂停打字统计并绕过跨会话缓存；中文神经输入正常工作。
+      </span>
+    </div>
+    <button
+      type="button"
+      :disabled="!online || saving"
+      class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-primary/40 bg-bg-panel px-3 py-1 text-xs font-semibold text-primary hover:bg-bg-sunken disabled:opacity-45"
+      @click="emit('disable-privacy-mode')"
+    >
+      退出隐私模式
+    </button>
+  </div>
+
   <!-- 后台推理引擎版本与控制面板不一致提醒（常见于包管理器升级后未重启后台服务） -->
   <div
     v-if="runtimeVersionMismatch"

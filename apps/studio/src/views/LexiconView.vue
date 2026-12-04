@@ -1,19 +1,25 @@
 <script setup lang="ts">
-/** 词库与短语页：将用户自定义短语与快捷工具置顶，内置词库技术参数收纳进可展开折叠区。 */
-import { computed, reactive, ref } from "vue";
+/** 词库与短语页：提供自定义短语、自动学习词条管理、快捷工具与内置经典词库详情。 */
+import { computed, reactive, ref, watch } from "vue";
 import {
+  AlertTriangle,
   Check,
   Copy,
+  EyeOff,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
   X,
 } from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
+import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import type {
+  LearnedEntry,
+  LearningStatus,
   LexiconInfo,
   RuntimeConfig,
   ToolsConfig,
@@ -24,24 +30,109 @@ const props = defineProps<{
   config: RuntimeConfig | null;
   lexicon: LexiconInfo | null;
   phrases: UserPhrase[];
+  learningStatus?: LearningStatus | null;
+  learnedEntries: LearnedEntry[];
+  learnedTotal: number;
+  learnedPrivacyBlocked: boolean;
+  loadingLearned: boolean;
+  activeSection?: "phrases" | "learned";
   saving: boolean;
   online: boolean;
 }>();
 
 const emit = defineEmits<{
+  (e: "update:active-section", section: "phrases" | "learned"): void;
   (e: "update-tools", tools: ToolsConfig): void;
   (e: "save-phrases", phrases: UserPhrase[]): void;
   (e: "import-phrases", rawText: string, merge: boolean): void;
+  (e: "refresh-learned", query: string): void;
+  (e: "forget-learned", pinyinKey: string, word: string, query: string): void;
+  (e: "clear-learning", includeStats: boolean): void;
   (e: "notify", message: string): void;
 }>();
 
+const section = ref<"phrases" | "learned">(props.activeSection ?? "phrases");
+watch(
+  () => props.activeSection,
+  (next) => {
+    if (next) section.value = next;
+  },
+);
+
+const SECTION_OPTIONS: { value: "phrases" | "learned"; label: string }[] = [
+  { value: "phrases", label: "自定义短语" },
+  { value: "learned", label: "自动学习词条" },
+];
+
+function switchSection(next: "phrases" | "learned") {
+  section.value = next;
+  emit("update:active-section", next);
+  if (next === "learned") {
+    emit("refresh-learned", learnedQuery.value);
+  }
+}
+
 const searchQuery = ref("");
+const learnedQuery = ref("");
+let learnedSearchTimer: ReturnType<typeof setTimeout> | null = null;
+const clearModalOpen = ref(false);
+const clearIncludeStats = ref(false);
 const editingId = ref<string | null>(null);
 const showEditor = ref(false);
 const importModalOpen = ref(false);
 const importRawText = ref("");
 const importMerge = ref(true);
 const copiedBackup = ref(false);
+
+function triggerLearnedSearch() {
+  if (learnedSearchTimer) clearTimeout(learnedSearchTimer);
+  learnedSearchTimer = setTimeout(() => {
+    emit("refresh-learned", learnedQuery.value.trim());
+  }, 220);
+}
+
+function originLabel(origin: string): string {
+  switch (origin) {
+    case "oov_segment":
+    case "segment":
+      return "分段造词";
+    case "oov_correct":
+      return "纠错新词";
+    case "oov_pair":
+    case "pair":
+      return "凑对造词";
+    case "rare_lex":
+      return "冷门专名";
+    default:
+      return "个人新词";
+  }
+}
+
+function isEntryActive(entry: LearnedEntry): boolean {
+  return entry.stage === "active" || entry.explicit_count >= (entry.required_count || 2);
+}
+
+function formatDbSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function formatTimestamp(sec: number): string {
+  if (!sec || !Number.isFinite(sec)) return "—";
+  const d = new Date(sec * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function openClearModal() {
+  clearIncludeStats.value = false;
+  clearModalOpen.value = true;
+}
+
+function confirmClearLearning() {
+  emit("clear-learning", clearIncludeStats.value);
+  clearModalOpen.value = false;
+}
 
 const draft = reactive({
   code: "",
@@ -186,14 +277,169 @@ function submitImport() {
 
 <template>
   <div class="space-y-4">
-    <div class="border-b border-border pb-3">
-      <h1 class="text-[18px] font-bold tracking-tight text-text">词库与短语</h1>
-      <p class="mt-0.5 text-xs text-text-muted">
-        管理个人常用自定义短语与输入快捷工具，经典词库随模型自动加载
-      </p>
+    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-3">
+      <div>
+        <h1 class="text-[18px] font-bold tracking-tight text-text">词库与短语</h1>
+        <p class="mt-0.5 text-xs text-text-muted">
+          管理个人自定义短语、本地自动学习词条与输入快捷工具，经典词库随模型自动加载
+        </p>
+      </div>
+      <SegmentedControl
+        :model-value="section"
+        :options="SECTION_OPTIONS"
+        @update:model-value="(v) => switchSection(v)"
+      />
     </div>
 
+    <!-- 自动学习词条管理 -->
+    <section v-if="section === 'learned'" class="panel-surface overflow-hidden">
+      <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-[13px] font-semibold text-text">自动学习词条</h2>
+          <span v-if="!(learnedPrivacyBlocked || config?.privacy_mode)" class="mono-num text-xs text-text-muted">
+            <template v-if="learningStatus">
+              已生效 {{ learningStatus.active_count.toLocaleString() }} 条 · 待确认 {{ learningStatus.observing_count.toLocaleString() }} 条 · {{ formatDbSize(learningStatus.db_bytes) }}
+            </template>
+            <template v-else>
+              {{ learnedTotal.toLocaleString() }} 条词条
+            </template>
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+            <input
+              v-model="learnedQuery"
+              type="text"
+              :disabled="learnedPrivacyBlocked || Boolean(config?.privacy_mode)"
+              placeholder="按词条或拼音筛选…"
+              class="w-44 rounded-[6px] border border-border bg-bg-panel py-1 pl-7 pr-2.5 text-xs text-text placeholder:text-text-muted focus:border-primary disabled:opacity-45"
+              @input="triggerLearnedSearch"
+              @keydown.enter.prevent="emit('refresh-learned', learnedQuery.trim())"
+            />
+          </div>
+          <button
+            type="button"
+            :disabled="loadingLearned"
+            class="inline-flex items-center gap-1 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
+            @click="emit('refresh-learned', learnedQuery.trim())"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="loadingLearned ? 'animate-spin' : ''" />
+            刷新
+          </button>
+          <button
+            type="button"
+            :disabled="saving"
+            class="inline-flex items-center gap-1 rounded-[6px] border border-error/45 bg-error-bg px-2.5 py-1 text-xs font-semibold text-error hover:bg-error/15 disabled:opacity-45"
+            @click="openClearModal"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+            清空全部
+          </button>
+        </div>
+      </header>
+
+      <div
+        v-if="learnedPrivacyBlocked || config?.privacy_mode"
+        class="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center"
+      >
+        <EyeOff class="h-6 w-6 text-primary" />
+        <div class="text-xs font-semibold text-text">隐私模式（严格无痕 ZDR）已开启</div>
+        <div class="max-w-md text-xs text-text-muted">
+          当前不读取也不展示本地学习库内容；关闭隐私模式后即可浏览、遗忘单条词条或继续学习。如需彻底删除历史学习记录，仍可直接点击右上角「清空全部」。
+        </div>
+      </div>
+
+      <div v-else-if="loadingLearned && learnedEntries.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
+        正在读取自动学习词条…
+      </div>
+
+      <div v-else-if="learnedEntries.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
+        {{
+          learnedQuery.trim()
+            ? "未找到匹配的已学习词条"
+            : "当前暂无自动学习词条。仅当输入词库外新词（2 次确认）或冷门专名（3 次确认）纠正模型时才会自动记录，不收录单字与常见词。"
+        }}
+      </div>
+
+      <div v-else class="overflow-x-auto">
+        <table class="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr class="border-b border-border bg-bg-sunken/40 text-xs text-text-muted">
+              <th class="px-4 py-2 font-medium">词条</th>
+              <th class="px-4 py-2 font-medium">规范拼音</th>
+              <th class="px-3 py-2 font-medium">状态</th>
+              <th class="px-3 py-2 font-medium">来源</th>
+              <th class="px-3 py-2 text-right font-medium">确认 / 回退</th>
+              <th class="px-3 py-2 font-medium">更新时间</th>
+              <th class="px-4 py-2 text-right font-medium">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border-subtle">
+            <tr
+              v-for="entry in learnedEntries"
+              :key="`${entry.pinyin_key}::${entry.word}`"
+              class="hover:bg-bg-sunken/40"
+            >
+              <td class="px-4 py-2.5 font-semibold text-text">{{ entry.word }}</td>
+              <td class="mono-num px-4 py-2.5 text-primary">
+                <span>{{ entry.pinyin_key }}</span>
+                <span
+                  v-if="entry.abbr_key"
+                  class="ml-1.5 rounded-[4px] border border-border bg-bg-sunken px-1 py-0.5 text-[10px] text-text-muted"
+                >
+                  {{ entry.abbr_key }}
+                </span>
+              </td>
+              <td class="px-3 py-2.5">
+                <span
+                  v-if="isEntryActive(entry)"
+                  class="rounded-[4px] border border-primary/40 bg-primary-bg px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                >
+                  已生效
+                </span>
+                <span
+                  v-else
+                  title="观察态仅在精确输入该词拼音时显示在第 2 位，确认达标后自动融入整句；14 天未再用自动清理"
+                  class="mono-num rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[11px] text-text-muted"
+                >
+                  待确认 {{ entry.explicit_count }}/{{ entry.required_count || 2 }}
+                </span>
+              </td>
+              <td class="px-3 py-2.5">
+                <span class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[11px] text-text-secondary">
+                  {{ originLabel(entry.origin) }}
+                </span>
+              </td>
+              <td class="mono-num px-3 py-2.5 text-right text-text-secondary">
+                <span>{{ entry.explicit_count }}/{{ entry.required_count || 2 }}</span>
+                <span v-if="entry.reject_count > 0" class="ml-1.5 text-warning">
+                  (回退 {{ entry.reject_count }})
+                </span>
+              </td>
+              <td class="mono-num px-3 py-2.5 text-text-muted">
+                {{ formatTimestamp(entry.updated_at) }}
+              </td>
+              <td class="px-4 py-2.5 text-right">
+                <button
+                  type="button"
+                  title="遗忘该词条并阻止后续自动学回"
+                  :disabled="saving"
+                  class="inline-flex items-center gap-1 rounded-[4px] border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-error/50 hover:bg-error-bg hover:text-error disabled:opacity-45"
+                  @click="emit('forget-learned', entry.pinyin_key, entry.word, learnedQuery.trim())"
+                >
+                  <Trash2 class="h-3 w-3" />
+                  遗忘
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- 主角 1：用户自定义短语 -->
+    <template v-if="section === 'phrases'">
     <section class="panel-surface overflow-hidden">
       <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
         <div class="flex items-center gap-2">
@@ -432,6 +678,64 @@ function submitImport() {
         经典词库随 .omp 模型包一同加载，请先前往「模型管理」下载或导入模型。
       </div>
     </DisclosureSection>
+    </template>
+
+    <Teleport to="body">
+      <div
+        v-if="clearModalOpen"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        @click.self="clearModalOpen = false"
+      >
+        <div
+          class="flex w-full max-w-[480px] flex-col overflow-hidden rounded-[8px] border border-border-strong bg-bg-panel"
+          style="box-shadow: var(--shadow-modal)"
+        >
+          <header class="flex items-center justify-between border-b border-border bg-bg-sunken px-4 py-3">
+            <div class="flex items-center gap-2">
+              <AlertTriangle class="h-4 w-4 text-error" />
+              <h3 class="text-sm font-semibold text-text">确认清除全部个人学习记录</h3>
+            </div>
+            <button
+              type="button"
+              class="rounded-[4px] p-1 text-text-muted hover:text-text"
+              @click="clearModalOpen = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </header>
+          <div class="space-y-3 p-4 text-xs leading-relaxed text-text-secondary">
+            <p>
+              此操作将不可恢复地物理删除本机 <code class="font-mono text-text">user_learning.db</code>（含 WAL / SHM 附属文件）并清零内存与缓存。
+            </p>
+            <div class="rounded-[6px] border border-border bg-bg-sunken/70 px-3 py-2 text-text-muted">
+              您手动维护的自定义短语（<code class="font-mono">user_phrases.json</code>）将被完整保留。
+            </div>
+            <label class="flex cursor-pointer items-center gap-2 pt-1 text-xs text-text">
+              <input v-model="clearIncludeStats" type="checkbox" class="accent-primary" />
+              同时清空本地零明文打字统计（<code class="font-mono">stats.db</code>）
+            </label>
+          </div>
+          <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken px-4 py-2.5">
+            <button
+              type="button"
+              class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:text-text"
+              @click="clearModalOpen = false"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              :disabled="saving"
+              class="inline-flex items-center gap-1.5 rounded-[6px] bg-error px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:opacity-90 disabled:opacity-45"
+              @click="confirmClearLearning"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+              确认彻底清除
+            </button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
 
     <Teleport to="body">
       <div

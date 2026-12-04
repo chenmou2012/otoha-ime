@@ -20,8 +20,9 @@
    - 本仓库脚本、测试与打包流程不得硬编码 `outputs/`、`.venv/` 或其他研究仓私有路径；模型与动态库路径一律通过命令行参数或环境变量（如 `OTOHA_TEST_OMP_MODEL`、`ORT_DYLIB_PATH`）注入。
 4. **Windows 打包脚本编码约束**
    - `packaging/windows/{build-installer.ps1,build-weasel-otoha.ps1,otoha-setup.iss,uninstall.ps1}` 必须保留文件头 UTF-8 BOM（`\xef\xbb\xbf`），避免 en-US Windows 上 PowerShell 5.1 与 Inno Setup 6 解析中文出错。
-5. **零明文隐私原则**
-   - 绝不落盘任何用户输入的汉字、拼音或原始按键字符；本地统计库仅允许保存纯数值聚合计数。
+5. **最小化隐私存储与严格 ZDR 隐私模式原则**
+   - 日志、诊断输出、配置文件与本地统计库 `stats.db` 绝不落盘任何用户输入的汉字、拼音或原始按键字符（`stats.db` 仅保存纯数值聚合计数）。
+   - 本地用户输入习惯学习严格隔离在独立私有库 `user_learning.db`（`0600`）中，且仅作用于本机零网络进程；开启隐私模式（`privacy_mode = true`）后须由前端与运行时双重拦截，不读不写学习库、禁写统计库并清零绕过跨会话缓存（实现严格 ZDR）；清除学习记录时须物理删除主库与 `-wal`/`-shm`/`-journal` 并清零内存状态。
 6. **版本号变更审批红线**
    - **除非获得用户明确授权，否则严禁擅自增加或修改任何软件/规范版本号**（尤其是小版本号与次版本号，包括 `Cargo.toml`、`tauri.conf.json`、`package.json`、`CMakeLists.txt`、`PKGBUILD`、`otoha-setup.iss`、`otoha-addon.conf` 及 OMP 规范版本等）。开发与修复默认沿用当前版本号，待用户明确指示发版或升版时再统一调整。
 

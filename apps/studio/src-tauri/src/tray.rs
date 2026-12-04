@@ -69,6 +69,9 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
     let traditional = status
         .and_then(|s| s["traditional_chinese"].as_bool())
         .unwrap_or(false);
+    let privacy_mode = status
+        .and_then(|s| s["privacy_mode"].as_bool())
+        .unwrap_or(false);
     let active_scheme = status
         .and_then(|s| s["input_scheme"].as_str())
         .unwrap_or("full_pinyin");
@@ -81,6 +84,12 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         "状态：OtohaRuntime 离线".to_string()
     } else if !model_ready {
         format!("待机中 · 未安装模型包 · {}", scheme_display_name(active_scheme))
+    } else if privacy_mode {
+        format!(
+            "隐私无痕中（ZDR） · {} · {}",
+            scheme_display_name(active_scheme),
+            active_model
+        )
     } else if enabled {
         format!(
             "运行中 · {} · {}",
@@ -130,6 +139,14 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         .transpose()?;
 
     let sep1 = PredefinedMenuItem::separator(app)?;
+    let toggle_privacy = CheckMenuItem::with_id(
+        app,
+        "toggle_privacy",
+        "隐私模式（严格无痕 ZDR）",
+        online,
+        privacy_mode,
+        None::<&str>,
+    )?;
     let toggle_enabled = CheckMenuItem::with_id(
         app,
         "toggle_enabled",
@@ -221,6 +238,7 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
     }
     menu_items.extend_from_slice(&[
         &sep1,
+        &toggle_privacy,
         &toggle_enabled,
         &toggle_partial,
         &toggle_trad,
@@ -235,6 +253,11 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         "Otoha Studio · OtohaRuntime 离线".to_string()
     } else if !model_ready {
         "Otoha Studio · 待机中（未安装模型包）".to_string()
+    } else if privacy_mode {
+        format!(
+            "Otoha Studio · 隐私无痕中（ZDR） · {}",
+            scheme_display_name(active_scheme)
+        )
     } else if enabled {
         format!(
             "Otoha Studio · {} · {}",
@@ -287,6 +310,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             let _ = app.emit("otoha-open-tab", "updates");
         }
         "quit" => app.exit(0),
+        "toggle_privacy" => spawn_toggle_bool_config(app, "privacy_mode", false),
         "toggle_enabled" => spawn_toggle_bool_config(app, "enabled", true),
         "toggle_partial" => spawn_toggle_bool_config(app, "partial_completion_enabled", true),
         "toggle_trad" => spawn_toggle_bool_config(app, "traditional_chinese", false),

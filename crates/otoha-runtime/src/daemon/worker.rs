@@ -75,6 +75,9 @@ pub fn spawn_inference_worker(
                             end: req.seg_start + req.raw.len(),
                             source: "otoha_no_model".into(),
                             underline_bytes: 0,
+                            canonical_text: None,
+                            learned_pinyin_key: None,
+                            learned_word: None,
                         };
                         send_json(
                             &job.sink,
@@ -155,6 +158,11 @@ pub fn spawn_inference_worker(
                         continue;
                     };
 
+                    let learning_guard = if !job.private && cfg.learning_active() {
+                        shared.learning_store.read_index()
+                    } else {
+                        None
+                    };
                     let mut lru = shared.cache.lock().unwrap();
                     let mut sess_map = shared.compose_sessions.lock().unwrap();
                     let outcome = run_compose(
@@ -167,6 +175,7 @@ pub fn spawn_inference_worker(
                         &active_pack.rules,
                         &active_pack.policy,
                         &shared.user_phrases,
+                        learning_guard.as_deref(),
                         &mut lru,
                         &mut sess_map,
                         job.received_at,
@@ -174,6 +183,7 @@ pub fn spawn_inference_worker(
                     );
                     drop(sess_map);
                     drop(lru);
+                    drop(learning_guard);
                     drop(pack_guard);
 
                     if job.is_cancelled() {
@@ -181,9 +191,29 @@ pub fn spawn_inference_worker(
                         continue;
                     }
                     let elapsed_ms = job.received_at.elapsed().as_secs_f64() * 1000.0;
-                    let stats_enabled = cfg.stats_enabled;
+                    let stats_active = cfg.stats_active();
+                    let learning_active = cfg.learning_active();
                     let active_scheme = cfg.input_scheme.clone();
-                    // 优先向客户端回包，再在内存中聚合遥测数据。
+                    // 在发出回包前抽取会话初始展示首选（用于后续纠错驱动学习与首选犯错回退检测）
+                    let shown_top1 = if learning_active
+                        && !job.private
+                        && req.seg_start == 0
+                        && req.cycle_index == 0
+                        && !outcome.is_partial
+                        && let Some(first) = outcome.candidates.first()
+                        && !crate::storage::learning::types::is_non_learnable_source(&first.source)
+                    {
+                        let txt = first
+                            .canonical_text
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&first.text);
+                        crate::storage::learning::types::normalize_pinyin_syllables(&first.preedit)
+                            .map(|syls| (syls, txt.to_owned()))
+                    } else {
+                        None
+                    };
+                    // 优先向客户端回包，再在内存中记录展示基线与聚合遥测数据。
                     send_json(
                         &job.sink,
                         &ComposeResult {
@@ -206,7 +236,12 @@ pub fn spawn_inference_worker(
                             vocabulary_version: Some(meta.vocabulary_version),
                         },
                     );
-                    if outcome.ran_neural && stats_enabled && !job.private {
+                    if let Some((syls, text)) = shown_top1 {
+                        shared
+                            .learning_store
+                            .record_shown_top1(req.session, syls, text);
+                    }
+                    if outcome.ran_neural && stats_active && !job.private {
                         shared.stats_store.record_predict_ext(
                             &meta.model_id,
                             &active_scheme,
@@ -236,8 +271,9 @@ pub fn spawn_inference_worker(
                                        st: &mut u64,
                                        sp: &mut u64|
                      -> Result<Vec<Hypothesis>> {
-                        if !private
-                            && let Some(hit) = shared.cache.lock().unwrap().get(0, py, prefix)
+                        let no_cache = private || cfg.privacy_mode;
+                        if !no_cache
+                            && let Some(hit) = shared.cache.lock().unwrap().get(0, 0, py, prefix)
                         {
                             *any_hit = true;
                             return Ok(hit);
@@ -248,9 +284,9 @@ pub fn spawn_inference_worker(
                         })?;
                         *st += out.beam_steps_total;
                         *sp += out.beam_steps_pruned;
-                        if !private && !job.is_cancelled() {
+                        if !no_cache && !job.is_cancelled() {
                             shared.cache.lock().unwrap().insert(
-                                (0, py.to_vec(), prefix.map(ToOwned::to_owned)),
+                                (0, 0, py.to_vec(), prefix.map(ToOwned::to_owned)),
                                 out.hypotheses.clone(),
                             );
                         }
@@ -324,7 +360,7 @@ pub fn spawn_inference_worker(
                     let elapsed_ms = job.received_at.elapsed().as_secs_f64() * 1000.0;
                     let compute_ms = start.elapsed().as_secs_f64() * 1000.0;
                     let meta = loaded_meta.clone();
-                    let stats_enabled = cfg.stats_enabled;
+                    let stats_active = cfg.stats_active();
                     let (hypotheses, error, succeeded) = match predicted {
                         Ok(h) => (h, None, true),
                         Err(e) => (vec![], Some(e.to_string()), false),
@@ -350,7 +386,7 @@ pub fn spawn_inference_worker(
                             vocabulary_version: Some(meta.vocabulary_version),
                         },
                     );
-                    if succeeded && stats_enabled && !job.private {
+                    if succeeded && stats_active && !job.private {
                         shared.stats_store.record_predict_ext(
                             &meta.model_id,
                             req.scheme.as_deref().unwrap_or("full_pinyin"),

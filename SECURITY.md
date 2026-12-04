@@ -16,8 +16,10 @@
 1. 本机 IPC 隔离与鉴权
    - Linux：Unix Domain Socket 必须位于用户私有运行时目录、权限为 `0600`，并通过 `SO_PEERCRED` 校验对端 UID；进程启动时设置 `umask 077` 并禁用核心转储（`RLIMIT_CORE = 0`）。
    - Windows：命名管道按当前用户 SID 隔离，并由显式 SDDL DACL 限制仅 `SYSTEM` 与当前用户可连接。
-2. 核心引擎与图形界面不直接联网、不落盘键入明文
-   - 任何磁盘日志、配置文件或 SQLite 统计库都不能写入用户输入的汉字、拼音串或原始按键字符。
+2. 核心引擎与图形界面不直接联网、最小化隔离存储与隐私模式（ZDR）
+   - 任何磁盘日志、诊断输出、配置文件或本地统计库 `stats.db` 都不能写入用户输入的汉字、拼音串或原始按键字符。
+   - 用户输入习惯学习仅写入独立隔离的本机私有库 `user_learning.db`（`0600` 权限，不经网络传输），仅在模型纠错时记录词库外新词与极冷门专名（不收录单字、前 10 常见词或隐私直通应用内容，观察态 14 天未再用自动过期，连续犯错自动遗忘）；用户可随时单条遗忘或通过 Studio / `otohactl learning clear` 物理删除该库（含 `-wal` / `-shm` / `-journal`）并清零内存缓存。
+   - 开启**隐私模式（严格无痕 ZDR）**后，前端与运行时双重拦截：不读也不写 `user_learning.db`，暂停 `stats.db` 写入，清零并绕过跨会话缓存与上下文；在隐私模式下若仍向 `user_learning.db` 或 `stats.db` 发生读写，均视为安全漏洞。
    - `otoha-runtime` 推理守护进程、`otoha-studio` 图形控制面板以及 `fcitx5-otoha` / Windows Weasel / macOS 输入法前端不得包含 HTTP/TLS/OpenPGP 网络依赖，也不直接发起网络连接（CI 已对 `otoha-runtime` 与 `otoha-studio` 配置双重 `cargo tree` 审计）。
 3. 仅在独立控制面 `otohactl` 内按需联网
    - 更新检测、公告拉取、模型与安装包下载以及可选心跳都在永不接触用户输入流的独立控制面二进制 `otohactl` 中运行；首次使用未获得用户明确同意前，无论是手动调用还是系统定时任务触发 `otohactl update tick` 都不会发出任何网络请求。

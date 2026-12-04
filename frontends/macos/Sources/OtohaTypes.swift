@@ -36,6 +36,10 @@ struct LiveConfig {
     var toolsCalculator: Bool = true
     var toolsUnicode: Bool = true
     var statsEnabled: Bool = true
+    var learningEnabled: Bool = true
+    var privacyMode: Bool = false
+    var autoAppModeEnabled: Bool = true
+    var appModeOverrides: [String: String] = [:]
     var excludedApps: Set<String> = []
     /// 仅排除本地打字统计的应用集合（照常使用中文输入）。
     var statsExcludedApps: Set<String> = []
@@ -73,6 +77,20 @@ struct LiveConfig {
             if let v = tools["unicode"] as? Bool { toolsUnicode = v }
         }
         if let v = json["stats_enabled"] as? Bool { statsEnabled = v }
+        if let v = json["learning_enabled"] as? Bool { learningEnabled = v }
+        if let v = json["privacy_mode"] as? Bool { privacyMode = v }
+        if let v = json["auto_app_mode_enabled"] as? Bool { autoAppModeEnabled = v }
+        if let dict = json["app_mode_overrides"] as? [String: String] {
+            var next: [String: String] = [:]
+            for (k, v) in dict {
+                let app = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                let mode = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !app.isEmpty && (mode == "zh" || mode == "en") {
+                    next[app] = mode
+                }
+            }
+            appModeOverrides = next
+        }
         if let arr = json["excluded_apps"] as? [String] {
             excludedApps = Set(arr)
         }
@@ -91,17 +109,46 @@ struct LiveConfig {
 /// 后端组句返回的单条候选词。
 struct ComposedCandidate {
     let text: String
+    let canonicalText: String?
     let comment: String
     let preedit: String
     let source: String
     let start: Int
     let end: Int
     let underlineBytes: Int
+    let learnedPinyinKey: String?
+    let learnedWord: String?
+
+    init(
+        text: String,
+        canonicalText: String? = nil,
+        comment: String,
+        preedit: String,
+        source: String,
+        start: Int,
+        end: Int,
+        underlineBytes: Int,
+        learnedPinyinKey: String? = nil,
+        learnedWord: String? = nil
+    ) {
+        self.text = text
+        self.canonicalText = canonicalText
+        self.comment = comment
+        self.preedit = preedit
+        self.source = source
+        self.start = start
+        self.end = end
+        self.underlineBytes = underlineBytes
+        self.learnedPinyinKey = learnedPinyinKey
+        self.learnedWord = learnedWord
+    }
 }
 
-/// 前缀选词后已锁定的分段记录，供退格回退与来源归类使用。
+/// 前缀选词后已锁定的分段记录，供退格回退、来源归类与本地习惯学习使用。
 struct ConfirmedPiece {
     let text: String
+    let canonicalText: String?
+    let preedit: String
     let codeStart: Int
     let codeEnd: Int
     let source: String
@@ -111,6 +158,46 @@ struct ConfirmedPiece {
 /// 文本、标点、编码字符与方案名辅助函数。
 enum OtohaText {
     static let autoCommitCandidateKeys: Set<String> = [",", ".", ";", ":", "!", "?", "\\", "^"]
+    /// 按应用手动切换中英文后的状态保留时长（10 分钟 = 600 秒）。
+    static let manualAppModeRetentionSec: TimeInterval = 600.0
+    /// 切入应用后认定为强纠偏主动切换的时间窗口（5 秒）。
+    static let earlyAppModeSwitchWindowSec: TimeInterval = 5.0
+    /// 英文态下连续击键之间判定为新回合的静默间隔（1.5 秒）。
+    static let enTurnIdleGapSec: TimeInterval = 1.5
+    static let protocolColonSchemes: Set<String> = [
+        "http", "https", "ftp", "ftps", "ssh", "file",
+        "ws", "wss", "mailto", "magnet", "data", "localhost",
+    ]
+
+    /// 记录刚上屏或透传的极短 ASCII 尾部（最多 16 字节，仅用于识别 URL/主机协议冒号前缀）。
+    static func recordRecentAsciiTail(_ tail: inout String, committedAscii: String) {
+        guard !committedAscii.isEmpty else {
+            tail.removeAll()
+            return
+        }
+        for byte in committedAscii.utf8 {
+            if byte >= 0x80 {
+                tail.removeAll()
+                return
+            }
+            let isAlnum = (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+            if isAlnum || byte == 0x5F || byte == 0x2D {
+                let lower = (byte >= 0x41 && byte <= 0x5A) ? (byte + 32) : byte
+                tail.append(Character(UnicodeScalar(lower)))
+            } else {
+                tail.removeAll()
+            }
+        }
+        if tail.count > 16 {
+            tail = String(tail.suffix(16))
+        }
+    }
+
+    static func isProtocolColonPrefix(_ recentAsciiTail: String) -> Bool {
+        !recentAsciiTail.isEmpty && protocolColonSchemes.contains(recentAsciiTail)
+    }
 
     static func normalizeCycleKey(_ raw: String) -> String {
         switch raw.lowercased() {

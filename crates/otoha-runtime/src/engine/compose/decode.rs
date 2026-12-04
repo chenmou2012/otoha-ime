@@ -12,11 +12,15 @@ use crate::{
         lexicon::Lexicon,
         neural::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
         pinyin::{
-            ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path, expand_fuzzy_syllables,
+            ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path_with_learning,
+            exact_active_learned_mask, expand_fuzzy_syllables,
         },
     },
     protocol::{ComposeRequest, Hypothesis},
-    storage::config::{FuzzyPinyinConfig, RuntimeConfig},
+    storage::{
+        config::{FuzzyPinyinConfig, RuntimeConfig},
+        learning::LearningIndex,
+    },
 };
 use std::time::{Duration, Instant};
 
@@ -40,13 +44,14 @@ pub(super) fn prepare_decode_plan(
     parsed_restored: bool,
     cfg: &RuntimeConfig,
     lex: &Lexicon,
+    learning: Option<&LearningIndex>,
 ) -> DecodePlan {
     let mut use_prior_fusion = parsed_restored;
     if !parsed_restored
         && cfg.fuzzy_pinyin.is_active()
         && let Some(primary) = active_paths.first()
         && let Some((canon_path, prior_gain)) =
-            canonicalize_fuzzy_path(primary, &cfg.fuzzy_pinyin, lex)
+            canonicalize_fuzzy_path_with_learning(primary, &cfg.fuzzy_pinyin, lex, learning)
     {
         active_paths.insert(0, canon_path);
         prior_deltas = vec![0.0; active_paths.len()];
@@ -68,10 +73,11 @@ fn predict_cached_path(
     prefix: Option<&str>,
     budget: Duration,
     cfg: &RuntimeConfig,
-    private: bool,
+    no_cache: bool,
     fuzzy_mask: u64,
     model: &mut Model,
     lex: &Lexicon,
+    learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
     received_at: Instant,
     is_cancelled: &impl Fn() -> bool,
@@ -79,33 +85,45 @@ fn predict_cached_path(
 ) -> anyhow::Result<Vec<Hypothesis>> {
     let py_vec: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
     out.ran_neural = true;
-    if !private
-        && let Some(hit) = lru.get(fuzzy_mask, &py_vec, prefix)
-    {
-        return Ok(hit);
-    }
-    out.all_cache_hit = false;
     let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
+        let locked = exact_active_learned_mask(&py_vec, learning);
         Some(
             py_vec
                 .iter()
-                .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
+                .enumerate()
+                .map(|(i, s)| {
+                    if locked[i] {
+                        vec![s.clone()]
+                    } else {
+                        expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex)
+                    }
+                })
                 .collect(),
         )
     } else {
         None
     };
-    let res = model.predict_with_options(
+    let bias_plan = learning
+        .and_then(|idx| model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref()));
+    let bias_fp = bias_plan.as_ref().map(|p| p.fingerprint).unwrap_or(0);
+    if !no_cache
+        && let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, prefix)
+    {
+        return Ok(hit);
+    }
+    out.all_cache_hit = false;
+    let res = model.predict_with_bias(
         &py_vec,
         fuzzy_alts.as_deref(),
         prefix,
+        bias_plan.as_ref(),
         || is_cancelled() || received_at.elapsed() > budget,
     )?;
     out.beam_steps_total += res.beam_steps_total;
     out.beam_steps_pruned += res.beam_steps_pruned;
-    if !private && !is_cancelled() {
+    if !no_cache && !is_cancelled() {
         lru.insert(
-            (fuzzy_mask, py_vec, prefix.map(ToOwned::to_owned)),
+            (fuzzy_mask, bias_fp, py_vec, prefix.map(ToOwned::to_owned)),
             res.hypotheses.clone(),
         );
     }
@@ -120,11 +138,12 @@ fn decode_continuing_suffix(
     abbr_enabled: bool,
     fuzzy_opt: Option<&FuzzyPinyinConfig>,
     cfg: &RuntimeConfig,
-    private: bool,
+    no_cache: bool,
     fuzzy_mask: u64,
     model: &mut Model,
     lex: &Lexicon,
     pinyin: &PinyinEngine,
+    learning: Option<&LearningIndex>,
     session: &mut SessionComposeState,
     lru: &mut ComposeLruCache,
     received_at: Instant,
@@ -167,10 +186,11 @@ fn decode_continuing_suffix(
                 Some(&req.confirmed),
                 Duration::from_millis(120),
                 cfg,
-                private,
+                no_cache,
                 fuzzy_mask,
                 model,
                 lex,
+                learning,
                 lru,
                 received_at,
                 is_cancelled,
@@ -193,10 +213,11 @@ fn decode_continuing_suffix(
             None,
             Duration::from_millis(120),
             cfg,
-            private,
+            no_cache,
             fuzzy_mask,
             model,
             lex,
+            learning,
             lru,
             received_at,
             is_cancelled,
@@ -212,10 +233,11 @@ fn decode_continuing_suffix(
 fn decode_full_multipath(
     plan: &DecodePlan,
     cfg: &RuntimeConfig,
-    private: bool,
+    no_cache: bool,
     fuzzy_mask: u64,
     model: &mut Model,
     lex: &Lexicon,
+    learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
     received_at: Instant,
     is_cancelled: &impl Fn() -> bool,
@@ -227,10 +249,11 @@ fn decode_full_multipath(
         None,
         Duration::from_millis(120),
         cfg,
-        private,
+        no_cache,
         fuzzy_mask,
         model,
         lex,
+        learning,
         lru,
         received_at,
         is_cancelled,
@@ -272,10 +295,11 @@ fn decode_full_multipath(
             None,
             alt_budget,
             cfg,
-            private,
+            no_cache,
             fuzzy_mask,
             model,
             lex,
+            learning,
             lru,
             received_at,
             is_cancelled,
@@ -322,6 +346,7 @@ pub(super) fn run_neural_decoding(
     model: &mut Model,
     lex: &Lexicon,
     pinyin: &PinyinEngine,
+    learning: Option<&LearningIndex>,
     session: &mut SessionComposeState,
     lru: &mut ComposeLruCache,
     received_at: Instant,
@@ -329,7 +354,9 @@ pub(super) fn run_neural_decoding(
     out: &mut ComposeOutcome,
 ) -> DecodeResult {
     let fuzzy_mask = fuzzy_config_mask(cfg);
-    // 仅在启用神经引擎、未命中短词直出开关且非隐私上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新）。
+    // 开启全局隐私模式时彻底禁用跨会话 LRU 缓存（本句内会话状态在提交/清空时立刻 zeroize）
+    let no_cache = private || cfg.privacy_mode;
+    // 仅在启用神经引擎、未命中短词直出开关且非隐私直通上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新）。
     let cached_exact_hyps: Option<Vec<Hypothesis>> =
         if !private && cfg.enabled && !bypass_neural_for_short && (req.cycle_index > 0 || req.allow_hint)
         {
@@ -358,11 +385,12 @@ pub(super) fn run_neural_decoding(
             abbr_enabled,
             fuzzy_opt,
             cfg,
-            private,
+            no_cache,
             fuzzy_mask,
             model,
             lex,
             pinyin,
+            learning,
             session,
             lru,
             received_at,
@@ -373,10 +401,11 @@ pub(super) fn run_neural_decoding(
         decode_full_multipath(
             plan,
             cfg,
-            private,
+            no_cache,
             fuzzy_mask,
             model,
             lex,
+            learning,
             lru,
             received_at,
             is_cancelled,

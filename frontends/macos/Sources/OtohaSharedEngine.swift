@@ -26,6 +26,12 @@ final class OtohaSharedEngine {
     var pendingInputSourceSwitchTime: TimeInterval = 0
     weak var activeController: OtohaInputController?
 
+    struct ManualAppMode {
+        var asciiMode: Bool
+        var updatedUptime: TimeInterval
+    }
+    var manualAppModes: [String: ManualAppMode] = [:]
+
     private var nextWireId: UInt64 = 1
     private var nextRequestId: UInt64 = 1
 
@@ -75,6 +81,88 @@ final class OtohaSharedEngine {
         activeController?.privacySynced = false
     }
 
+    func applyConfig(json: [String: Any], version: UInt64?) {
+        let prevOverrides = config.appModeOverrides
+        config.apply(json: json)
+        if let ver = version {
+            configVersion = ver
+        }
+        if config.privacyMode {
+            manualAppModes.removeAll()
+        } else if prevOverrides != config.appModeOverrides {
+            for (app, mode) in config.appModeOverrides {
+                if prevOverrides[app] != mode {
+                    manualAppModes.removeValue(forKey: app)
+                }
+            }
+            for app in prevOverrides.keys where config.appModeOverrides[app] == nil {
+                manualAppModes.removeValue(forKey: app)
+            }
+        }
+    }
+
+    func recordManualAppMode(appId: String, asciiMode: Bool) {
+        guard !appId.isEmpty, !config.privacyMode else { return }
+        manualAppModes[appId] = ManualAppMode(
+            asciiMode: asciiMode,
+            updatedUptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+
+    func resolveInitialAsciiMode(appId: String) -> Bool? {
+        guard !appId.isEmpty else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !config.privacyMode, let manual = manualAppModes[appId] {
+            if now >= manual.updatedUptime
+                && now - manual.updatedUptime <= OtohaText.manualAppModeRetentionSec
+            {
+                return manual.asciiMode
+            }
+            manualAppModes.removeValue(forKey: appId)
+        }
+        if let ov = config.appModeOverrides[appId] {
+            return ov == "en"
+        }
+        if let tail = appId.split(separator: ".").last {
+            if let ov = config.appModeOverrides[String(tail).lowercased()] {
+                return ov == "en"
+            }
+        }
+        if !config.privacyMode && config.autoAppModeEnabled && ipc.isConnected {
+            if let reply = ipc.roundtrip(["type": "app_mode_query", "app": appId], timeoutMs: 20) {
+                if let mode = reply["mode"] as? String {
+                    if mode == "en" { return true }
+                    if mode == "zh" { return false }
+                }
+            } else {
+                onDisconnect()
+            }
+        }
+        return nil
+    }
+
+    func reportAppModeEvent(appId: String, sensitive: Bool, isEn: Bool, strong: Bool) {
+        guard !appId.isEmpty, !sensitive, !config.privacyMode, config.autoAppModeEnabled else {
+            return
+        }
+        if config.excludedApps.contains(appId) { return }
+        if let tail = appId.split(separator: ".").last,
+           config.excludedApps.contains(String(tail).lowercased())
+        {
+            return
+        }
+        guard ipc.isConnected else { return }
+        let msg: [String: Any] = [
+            "type": "app_mode_event",
+            "app": appId,
+            "mode": isEn ? "en" : "zh",
+            "strong": strong,
+        ]
+        if !ipc.sendOnly(msg) {
+            onDisconnect()
+        }
+    }
+
     func ensureSynced(forcePoll: Bool) -> Bool {
         if !ipc.isConnected {
             onDisconnect()
@@ -87,13 +175,16 @@ final class OtohaSharedEngine {
                 onDisconnect()
                 return false
             }
-            if let cfgObj = reply["config"] as? [String: Any] {
-                config.apply(json: cfgObj)
-            }
+            var parsedVer: UInt64?
             if let ver = reply["config_version"] as? UInt64 {
-                configVersion = ver
+                parsedVer = ver
             } else if let ver = reply["config_version"] as? Int {
-                configVersion = UInt64(max(0, ver))
+                parsedVer = UInt64(max(0, ver))
+            }
+            if let cfgObj = reply["config"] as? [String: Any] {
+                applyConfig(json: cfgObj, version: parsedVer)
+            } else if let ver = parsedVer {
+                configVersion = ver
             }
             connectedSynced = true
             lastConfigPollTime = now

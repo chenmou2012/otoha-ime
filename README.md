@@ -41,7 +41,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 - 遇到同音整句歧义时，停手后会在第 1 候选末尾显示 `⇥` 轻提示；按 `Tab` 可在 5 路（多路径切分时更多）整句候选中原地切换，并在末尾标出 `{k}/{n} · 旧→新` 差异注释。
 - 神经权重与经典词库打包为单个 `.omp` 模型文件，在 Otoha Studio 的「模型管理」中可直接下载、导入、热切换与回滚。
 - Linux 端是独立的 Fcitx5 原生插件，不修改 `fcitx5-rime`；Windows 端使用独立的 COM GUID、服务名、注册表键与用户目录，可与官方小狼毫同时安装。Studio 默认按需启动，关闭窗口即退出释放内存（亦可在偏好设置中开启托盘驻留），不会中断打字或后台定时更新。
-- 推理守护进程 `otoha-runtime`、输入法前端以及图形面板 `otoha-studio` 均不含直接网络依赖，也不落盘键入明文。联网更新检测、公告拉取、模型下载与可选匿名统计仅在独立的控制面二进制 `otohactl` 中按需运行，且首次使用前必须经用户明确同意。细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
+- 推理守护进程 `otoha-runtime`、输入法前端以及图形面板 `otoha-studio` 均不含直接网络依赖，绝不上传任何键入内容。日常本地习惯学习独立隔离于本机私有库 `user_learning.db`（`0600`），日志与 `stats.db` 保持零明文；开启**隐私模式（严格无痕 ZDR）**后中文输入正常但完全不读不写习惯库与统计并绕过缓存，且随时可通过 Studio 或 `otohactl learning clear` 物理清除全部个人学习记录。联网更新检测、公告拉取、模型下载与可选匿名统计仅在独立的控制面二进制 `otohactl` 中按需运行，且首次使用前必须经用户明确同意。细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
 
 <p align="center">
   <img src="docs/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理界面实拍" width="820" />

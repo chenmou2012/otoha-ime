@@ -369,6 +369,18 @@ pub struct RuntimeConfig {
     pub tools_enabled: ToolsConfig,
     #[serde(default = "default_true")]
     pub stats_enabled: bool,
+    /// 是否启用本地用户输入习惯学习（仅保存于本机私有库，绝不联网；开启隐私模式时自动暂停读写）
+    #[serde(default = "default_true")]
+    pub learning_enabled: bool,
+    /// 全局隐私模式（严格无痕 ZDR）：开启后照常提供中文输入，但不读不写学习库、不写统计、清空并绕过跨会话缓存
+    #[serde(default)]
+    pub privacy_mode: bool,
+    /// 是否按应用自动学习初始中英文模式（仅记录零明文纯数值倾向，开启隐私模式时自动暂停读写）
+    #[serde(default = "default_true")]
+    pub auto_app_mode_enabled: bool,
+    /// 按应用手动钉选初始中英文模式（`app_id -> "zh" | "en"`，优先级高于自动学习且不被清除学习记录删除）
+    #[serde(default)]
+    pub app_mode_overrides: BTreeMap<String, String>,
     /// 隐私直通应用列表（如密码管理器）：在这些应用内完全跳过输入法引擎、直接透传英文且零统计。
     #[serde(default)]
     pub excluded_apps: Vec<String>,
@@ -419,6 +431,10 @@ impl Default for RuntimeConfig {
             candidate_underline: true,
             tools_enabled: ToolsConfig::default(),
             stats_enabled: true,
+            learning_enabled: true,
+            privacy_mode: false,
+            auto_app_mode_enabled: true,
+            app_mode_overrides: BTreeMap::new(),
             excluded_apps: Vec::new(),
             stats_excluded_apps: Vec::new(),
             scheme_uses_semicolon: false,
@@ -500,6 +516,22 @@ impl RuntimeConfig {
             .filter(|s| !s.is_empty() && s.len() <= 128)
             .collect();
         self.stats_excluded_apps = stats_dedup.into_iter().collect();
+        let cleaned_overrides: BTreeMap<String, String> = self
+            .app_mode_overrides
+            .iter()
+            .filter_map(|(k, v)| {
+                let app = k.trim();
+                let mode = v.trim().to_ascii_lowercase();
+                if app.is_empty() || app.len() > 128 {
+                    return None;
+                }
+                match mode.as_str() {
+                    "zh" | "en" => Some((app.to_owned(), mode)),
+                    _ => None,
+                }
+            })
+            .collect();
+        self.app_mode_overrides = cleaned_overrides;
         self.classic_short_lexicon_max_chars = self.classic_short_lexicon_max_chars.clamp(1, 4);
         self.updater.sanitize();
     }
@@ -584,6 +616,18 @@ impl RuntimeConfig {
         if let Some(v) = patch.stats_enabled {
             self.stats_enabled = v;
         }
+        if let Some(v) = patch.learning_enabled {
+            self.learning_enabled = v;
+        }
+        if let Some(v) = patch.privacy_mode {
+            self.privacy_mode = v;
+        }
+        if let Some(v) = patch.auto_app_mode_enabled {
+            self.auto_app_mode_enabled = v;
+        }
+        if let Some(v) = patch.app_mode_overrides {
+            self.app_mode_overrides = v;
+        }
         if let Some(v) = patch.excluded_apps {
             self.excluded_apps = v;
         }
@@ -600,6 +644,29 @@ impl RuntimeConfig {
             self.updater.apply_patch(u);
         }
         self.sanitize();
+    }
+
+    /// 判断当前是否允许读写本地用户输入习惯（开启全局隐私模式时强制停用）。
+    pub fn learning_active(&self) -> bool {
+        self.learning_enabled && !self.privacy_mode
+    }
+
+    /// 判断当前是否允许读写按应用自动中英文模式学习统计（开启全局隐私模式时强制停用）。
+    pub fn auto_app_mode_active(&self) -> bool {
+        self.auto_app_mode_enabled && !self.privacy_mode
+    }
+
+    /// 读取指定应用的手动钉选初始模式（`"zh"` 或 `"en"`）。
+    pub fn app_mode_override(&self, app: &str) -> Option<&str> {
+        if app.is_empty() {
+            return None;
+        }
+        self.app_mode_overrides.get(app).map(String::as_str)
+    }
+
+    /// 判断当前是否允许写入本地零明文打字统计（开启全局隐私模式时强制停用）。
+    pub fn stats_active(&self) -> bool {
+        self.stats_enabled && !self.privacy_mode
     }
 
     /// 判断应用是否属于「隐私直通应用」（完全禁用输入法与统计）。
@@ -677,6 +744,14 @@ pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_app_mode_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_mode_overrides: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excluded_apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats_excluded_apps: Option<Vec<String>>,
@@ -688,6 +763,66 @@ pub struct ConfigPatch {
     pub updater: Option<UpdaterConfigPatch>,
 }
 
+
+fn default_required_count() -> u64 {
+    2
+}
+
+/// 单条自动学习词条摘要（供 Studio 与 `otohactl learning list` 展示与管理）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LearnedEntry {
+    pub pinyin_key: String,
+    pub word: String,
+    pub abbr_key: String,
+    pub explicit_count: u64,
+    pub default_count: u64,
+    #[serde(default = "default_required_count")]
+    pub required_count: u64,
+    #[serde(default)]
+    pub reject_count: u64,
+    #[serde(default)]
+    pub consecutive_rejects: u64,
+    /// 当前生效阶段：`observing`（待二次/三次确认）或 `active`（已毕业参与整句融合）。
+    #[serde(default)]
+    pub stage: String,
+    pub origin: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 单条按应用初始中英文模式学习与手动钉选摘要（供 Studio 与 `otohactl` 展示管理，零明文）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppModeEntry {
+    pub app: String,
+    pub zh_score: f64,
+    pub en_score: f64,
+    pub en_ratio: f64,
+    /// 自动学习倾向：`"en"`、`"zh"` 或 `"neutral"`（样本不足）。
+    pub learned_mode: String,
+    /// 用户手动钉选覆盖：`"zh"`、`"en"` 或 `None`（跟随自动）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_mode: Option<String>,
+    /// 综合生效初始模式：`"zh"` 或 `"en"`。
+    pub effective_mode: String,
+    pub updated_at: i64,
+}
+
+/// 用户习惯学习与全局隐私模式状态摘要。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LearningStatus {
+    pub learning_enabled: bool,
+    pub privacy_mode: bool,
+    pub db_exists: bool,
+    pub db_bytes: u64,
+    pub phrase_count: u64,
+    #[serde(default)]
+    pub active_count: u64,
+    #[serde(default)]
+    pub observing_count: u64,
+    pub bigram_count: u64,
+    pub tombstone_count: u64,
+    pub db_path: String,
+}
 
 /// 单条用户自定义短语配置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -938,6 +1073,44 @@ mod tests {
             cfg.updater.custom_endpoint.as_deref(),
             Some("https://mirror.keep.example")
         );
+    }
+
+    #[test]
+    fn learning_and_privacy_mode_defaults_and_gates() {
+        let mut cfg = RuntimeConfig::default();
+        assert!(cfg.learning_enabled);
+        assert!(!cfg.privacy_mode);
+        assert!(cfg.learning_active());
+        assert!(cfg.stats_active());
+
+        // 兼容旧版未含学习与隐私字段的配置文件
+        let legacy: RuntimeConfig = serde_json::from_str("{}").unwrap();
+        assert!(legacy.learning_enabled);
+        assert!(!legacy.privacy_mode);
+        assert!(legacy.learning_active());
+
+        // 开启隐私模式同时压制习惯学习与本地统计，但不篡改原开关值
+        let p_on: ConfigPatch = serde_json::from_str(r#"{"privacy_mode":true}"#).unwrap();
+        cfg.apply_patch(p_on);
+        assert!(cfg.privacy_mode);
+        assert!(cfg.learning_enabled);
+        assert!(cfg.stats_enabled);
+        assert!(!cfg.learning_active());
+        assert!(!cfg.stats_active());
+
+        // 关闭隐私模式后自动恢复原有学习与统计状态
+        let p_off: ConfigPatch = serde_json::from_str(r#"{"privacy_mode":false}"#).unwrap();
+        cfg.apply_patch(p_off);
+        assert!(!cfg.privacy_mode);
+        assert!(cfg.learning_active());
+        assert!(cfg.stats_active());
+
+        // 仅关闭学习时不影响本地零明文统计
+        let p_learn_off: ConfigPatch =
+            serde_json::from_str(r#"{"learning_enabled":false}"#).unwrap();
+        cfg.apply_patch(p_learn_off);
+        assert!(!cfg.learning_active());
+        assert!(cfg.stats_active());
     }
 }
 

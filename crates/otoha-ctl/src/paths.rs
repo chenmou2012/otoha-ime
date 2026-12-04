@@ -111,3 +111,44 @@ pub fn locks_dir_for(state_path: &std::path::Path) -> PathBuf {
         _ => default_state_dir().join("locks"),
     }
 }
+
+/// 返回用户私有数据目录（Linux / macOS `$XDG_DATA_HOME/otoha`，Windows `%LOCALAPPDATA%\Otoha`）。
+pub fn default_data_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("otoha");
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".local/share/otoha")
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var("LOCALAPPDATA")
+            .or_else(|_| std::env::var("APPDATA"))
+            .unwrap_or_else(|_| ".".into());
+        PathBuf::from(local).join("Otoha")
+    }
+}
+
+/// 返回默认 `user_learning.db` 路径（与 `otoha-runtime` 保持一致）。
+pub fn default_learning_db_path() -> PathBuf {
+    if let Ok(p) = std::env::var("OTOHA_LEARNING_DB_PATH")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p.trim());
+    }
+    default_data_dir().join("user_learning.db")
+}
+
+/// 返回默认 `stats.db` 路径（与 `otoha-runtime` 保持一致）。
+pub fn default_stats_db_path() -> PathBuf {
+    if let Ok(p) = std::env::var("OTOHA_STATS_PATH")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p.trim());
+    }
+    default_data_dir().join("stats.db")
+}

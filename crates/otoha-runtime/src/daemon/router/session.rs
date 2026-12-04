@@ -9,8 +9,8 @@ use crate::{
         reply_writer,
     },
     protocol::{
-        CommitStatsEvent, ComposeRequest, ComposeResult, KeyTelemetryEvent, PredictRequest,
-        PredictResult, VERSION,
+        CommitLearnEvent, CommitStatsEvent, ComposeRequest, ComposeResult, KeyTelemetryEvent,
+        PredictRequest, PredictResult, VERSION,
     },
 };
 use std::{
@@ -143,7 +143,7 @@ pub(super) fn handle_commit_stats(
         .as_deref()
         .is_some_and(|a| cfg.is_stats_excluded(a));
     shared.clear_session_compose(event.session);
-    if cfg.stats_enabled && !session_private && !app_stats_excluded && event.chars <= 256 {
+    if cfg.stats_active() && !session_private && !app_stats_excluded && event.chars <= 256 {
         if event.input_scheme.is_empty() || event.input_scheme == "otoha" {
             event.input_scheme = cfg.input_scheme.clone();
         } else {
@@ -152,6 +152,27 @@ pub(super) fn handle_commit_stats(
         let meta = shared.snapshot_meta();
         shared.stats_store.record_commit_event(&meta.model_id, &event);
     }
+}
+
+pub(super) fn handle_commit_learn(
+    event: CommitLearnEvent,
+    shared: &RuntimeState,
+    sessions: &HashMap<u64, bool>,
+) {
+    let (_, cfg) = shared.config_store.snapshot();
+    let session_private = *sessions.get(&event.session).unwrap_or(&false);
+    let app_excluded = event.app.as_deref().is_some_and(|a| cfg.is_excluded(a));
+    shared.clear_session_compose(event.session);
+    if !cfg.learning_active() || session_private || app_excluded {
+        shared.learning_store.clear_session_context(event.session);
+        return;
+    }
+    let pack_guard = shared.active_pack.read().unwrap();
+    let lex_ref = pack_guard.as_ref().map(|p| p.lexicon.as_ref());
+    let fuzzy_ref = cfg.fuzzy_pinyin.is_active().then_some(&cfg.fuzzy_pinyin);
+    shared
+        .learning_store
+        .record_commit(&event, lex_ref, fuzzy_ref);
 }
 
 pub(super) fn handle_key_telemetry(
@@ -165,7 +186,7 @@ pub(super) fn handle_key_telemetry(
         .app
         .as_deref()
         .is_some_and(|a| cfg.is_stats_excluded(a));
-    if cfg.stats_enabled && !session_private && !app_stats_excluded {
+    if cfg.stats_active() && !session_private && !app_stats_excluded {
         let scheme = if event.input_scheme.is_empty() || event.input_scheme == "otoha" {
             cfg.input_scheme.clone()
         } else {
@@ -196,6 +217,7 @@ pub(super) fn handle_privacy(
         // 先取消在途推理再清缓存，避免清缓存时被正在持锁的推理任务阻塞。
         cancel_client_job(shared, last_job_cancel);
         shared.clear_all_caches();
+        shared.learning_store.clear_session_context(session);
     }
 }
 

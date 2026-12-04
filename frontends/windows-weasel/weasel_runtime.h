@@ -16,6 +16,7 @@
 #include <rime/service.h>
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -24,6 +25,38 @@
 namespace otoha::weasel {
 
 using J = nlohmann::json;
+
+/// 携带规范拼音、简体原文与自学习遗忘键的 Rime 候选子类，跨多段组句供本地习惯学习与原地遗忘使用且不干扰预编辑展示。
+class OtohaCandidate final : public rime::SimpleCandidate {
+ public:
+  OtohaCandidate(const std::string& type, size_t start, size_t end, const std::string& text,
+                 const std::string& comment, std::string canonical_preedit,
+                 std::string canonical_text, std::string learned_pinyin_key = "",
+                 std::string learned_word = "")
+      : rime::SimpleCandidate(type, start, end, text, comment),
+        canonical_preedit_(std::move(canonical_preedit)),
+        canonical_text_(std::move(canonical_text)),
+        learned_pinyin_key_(std::move(learned_pinyin_key)),
+        learned_word_(std::move(learned_word)) {}
+
+  ~OtohaCandidate() override {
+    otoha::zeroize_string(canonical_preedit_);
+    otoha::zeroize_string(canonical_text_);
+    otoha::zeroize_string(learned_pinyin_key_);
+    otoha::zeroize_string(learned_word_);
+  }
+
+  const std::string& canonical_preedit() const { return canonical_preedit_; }
+  const std::string& canonical_text() const { return canonical_text_; }
+  const std::string& learned_pinyin_key() const { return learned_pinyin_key_; }
+  const std::string& learned_word() const { return learned_word_; }
+
+ private:
+  std::string canonical_preedit_;
+  std::string canonical_text_;
+  std::string learned_pinyin_key_;
+  std::string learned_word_;
+};
 
 struct RenderedItem {
   std::string text;
@@ -36,11 +69,23 @@ struct ContextState {
   uint64_t wire_id = 0;
   uint64_t last_touched_us = 0;
   rime::connection commit_conn;
+  rime::connection option_conn;
   bool sensitive = false;
   bool privacy_synced = false;
   bool last_sensitive = false;
   bool last_excluded = false;
   bool last_key_was_digit = false;
+  otoha::QuoteState quotes;
+  std::string recent_ascii_tail;
+
+  // 按应用自动学习初始中英文态的会话跟踪字段（零明文）
+  std::string active_app;
+  uint64_t app_activated_us = 0;
+  bool app_had_input = false;
+  int pending_early_switch = 0;
+  uint32_t en_turn_chars = 0;
+  uint64_t en_turn_last_us = 0;
+  bool suppress_mode_observer = false;
 
   // 当前候选渲染缓存（供下划线查询、按音节退格与 Tab 整句轮换复用）
   std::vector<RenderedItem> last_items;
@@ -91,11 +136,21 @@ struct GlobalRuntime {
   otoha::LiveConfig cfg;
   std::unordered_map<uintptr_t, ContextState> contexts;
 
+  struct ManualAppMode {
+    bool ascii_mode = false;
+    uint64_t updated_us = 0;
+  };
+  std::unordered_map<std::string, ManualAppMode> manual_app_modes;
+
   void apply_config_json(const J& c, uint64_t ver);
   void on_disconnect();
   bool ensure_synced(bool force_poll = false);
   void sync_privacy(ContextState& st, bool sensitive, bool excluded);
   void notify_session_clear(uint64_t wire_id);
+  void report_app_mode_event(const std::string& app, bool sensitive, bool is_en, bool strong);
+  void flush_en_turn_if_pending(ContextState& st);
+  void apply_app_initial_mode(rime::Context* ctx, ContextState& st);
+  void handle_focus_out(ContextState& st);
   void erase_context(rime::Context* ctx);
   void prune_stale_contexts(uint64_t now_us, uintptr_t keep_key);
 };

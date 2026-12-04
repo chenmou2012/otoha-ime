@@ -470,6 +470,17 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
     };
     let service_status = service::query_service_status_with_online(runtime_online);
     let telemetry_preview = updater.preview_telemetry_payload(&active_model_id);
+    let learning = status
+        .as_ref()
+        .and_then(|s| s.get("learning").cloned())
+        .unwrap_or_else(|| {
+            let st = crate::learning_bridge::get_learning_status(
+                endpoint,
+                updater.config_path(),
+                &crate::paths::default_learning_db_path(),
+            );
+            serde_json::to_value(st).unwrap_or(Value::Null)
+        });
 
     json!({
         "ok": true,
@@ -481,6 +492,7 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
         "service": service_status,
         "updater": updater_snap,
         "telemetry_preview": telemetry_preview,
+        "learning": learning,
     })
 }
 

@@ -63,6 +63,14 @@ export interface RuntimeConfig {
   candidate_underline: boolean;
   tools_enabled: ToolsConfig;
   stats_enabled: boolean;
+  /** 是否启用本地用户输入习惯学习（仅存本机私有库，绝不联网）。 */
+  learning_enabled: boolean;
+  /** 全局隐私模式（严格无痕 ZDR）：不读不写学习库、禁写统计、清空并绕过跨会话缓存。 */
+  privacy_mode: boolean;
+  /** 是否按应用自动记忆初始中英文模式（零明文纯数值倾向，隐私模式下自动暂停读写）。 */
+  auto_app_mode_enabled: boolean;
+  /** 按应用手动固定的初始中英文模式（app_id -> "zh" | "en"）。 */
+  app_mode_overrides: Record<string, "zh" | "en">;
   excluded_apps: string[];
   /** 仅排除本地打字统计的应用列表（照常使用中文输入）。 */
   stats_excluded_apps: string[];
@@ -92,6 +100,10 @@ export interface StatusPayload {
   traditional_chinese: boolean;
   config_version: number;
   stats_enabled: boolean;
+  learning_enabled?: boolean;
+  privacy_mode?: boolean;
+  auto_app_mode_enabled?: boolean;
+  learning?: LearningStatus | null;
   partial_completion_enabled: boolean;
   abbr_pinyin_enabled: boolean;
   sentence_cycle_key: "tab" | "grave" | "off";
@@ -154,6 +166,45 @@ export interface UserPhrase {
   weight: number;
   scheme_filter: string;
   enabled: boolean;
+}
+
+export interface LearnedEntry {
+  pinyin_key: string;
+  word: string;
+  abbr_key: string;
+  explicit_count: number;
+  default_count: number;
+  required_count: number;
+  reject_count: number;
+  consecutive_rejects: number;
+  stage: "active" | "observing" | string;
+  origin: "oov_segment" | "oov_correct" | "oov_pair" | "rare_lex" | string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AppModeEntry {
+  app: string;
+  zh_score: number;
+  en_score: number;
+  en_ratio: number;
+  learned_mode: "en" | "zh" | "neutral" | string;
+  override_mode?: "en" | "zh" | null;
+  effective_mode: "en" | "zh" | string;
+  updated_at: number;
+}
+
+export interface LearningStatus {
+  learning_enabled: boolean;
+  privacy_mode: boolean;
+  db_exists: boolean;
+  db_bytes: number;
+  phrase_count: number;
+  active_count: number;
+  observing_count: number;
+  bigram_count: number;
+  tombstone_count: number;
+  db_path: string;
 }
 
 export type StatsRange = "today" | "7d" | "30d" | "all";

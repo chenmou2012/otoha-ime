@@ -71,13 +71,16 @@ extension OtohaInputController {
             return
         }
 
-        if let cfgObj = res["config"] as? [String: Any] {
-            shared.config.apply(json: cfgObj)
-        }
+        var parsedVer: UInt64?
         if let ver = res["config_version"] as? UInt64 {
-            shared.configVersion = ver
+            parsedVer = ver
         } else if let ver = res["config_version"] as? Int {
-            shared.configVersion = UInt64(max(0, ver))
+            parsedVer = UInt64(max(0, ver))
+        }
+        if let cfgObj = res["config"] as? [String: Any] {
+            shared.applyConfig(json: cfgObj, version: parsedVer)
+        } else if let ver = parsedVer {
+            shared.configVersion = ver
         }
 
         if let err = res["error"] as? String, !err.isEmpty {
@@ -107,12 +110,15 @@ extension OtohaInputController {
                 guard let text = item["text"] as? String, !text.isEmpty else { continue }
                 candidates.append(ComposedCandidate(
                     text: text,
+                    canonicalText: item["canonical_text"] as? String,
                     comment: (item["comment"] as? String) ?? "",
                     preedit: (item["preedit"] as? String) ?? tail,
                     source: (item["source"] as? String) ?? "otoha_lex",
                     start: (item["start"] as? Int) ?? segStart,
                     end: (item["end"] as? Int) ?? raw.utf8.count,
-                    underlineBytes: (item["underline_bytes"] as? Int) ?? 0
+                    underlineBytes: (item["underline_bytes"] as? Int) ?? 0,
+                    learnedPinyinKey: item["learned_pinyin_key"] as? String,
+                    learnedWord: item["learned_word"] as? String
                 ))
             }
         }
@@ -148,6 +154,8 @@ extension OtohaInputController {
         if picked.end < raw.utf8.count && trailingPunct.isEmpty {
             confirmedPieces.append(ConfirmedPiece(
                 text: picked.text,
+                canonicalText: picked.canonicalText,
+                preedit: picked.preedit,
                 codeStart: picked.start,
                 codeEnd: picked.end,
                 source: picked.source,
@@ -196,6 +204,7 @@ extension OtohaInputController {
             candidateIndex: globalIndex,
             trailingPunct: trailingPunct,
             punctAutoCommit: punctAutoCommit,
+            picked: picked,
             client: client
         )
     }
@@ -206,16 +215,59 @@ extension OtohaInputController {
         candidateIndex: Int,
         trailingPunct: String,
         punctAutoCommit: Bool,
+        picked: ComposedCandidate,
         client: (any IMKTextInput)?
     ) {
         let finalCommit = text + trailingPunct
         let appId = clientBundleId(client)
-        let blocked = isSensitiveInput() || isExcludedApp(appId) || isStatsExcludedApp(appId)
+        let basePrivate = isSensitiveInput() || shared.config.privacyMode || isExcludedApp(appId)
+        let statsBlocked = basePrivate || isStatsExcludedApp(appId)
         let charsCount = text.count
         let shouldRecord = !text.isEmpty
             && (OtohaText.hasAnyHanzi(text) || primarySource == "otoha_user" || primarySource == "otoha_tool")
 
-        if !blocked && shared.config.statsEnabled && shouldRecord && shared.ipc.isConnected {
+        var notifiedBackend = false
+        if !basePrivate && shared.config.learningEnabled && !text.isEmpty && shared.ipc.isConnected {
+            var pieces: [[String: Any]] = []
+            pieces.reserveCapacity(confirmedPieces.count + 1)
+            for piece in confirmedPieces {
+                var obj: [String: Any] = [
+                    "text": piece.text,
+                    "preedit": piece.preedit,
+                    "source": piece.source,
+                    "candidate_index": piece.candidateIndex,
+                ]
+                if let ct = piece.canonicalText, !ct.isEmpty {
+                    obj["canonical_text"] = ct
+                }
+                pieces.append(obj)
+            }
+            var lastObj: [String: Any] = [
+                "text": picked.text,
+                "preedit": picked.preedit,
+                "source": picked.source,
+                "candidate_index": candidateIndex,
+            ]
+            if let ct = picked.canonicalText, !ct.isEmpty {
+                lastObj["canonical_text"] = ct
+            }
+            pieces.append(lastObj)
+            var learnEv: [String: Any] = [
+                "session": wireId,
+                "pieces": pieces,
+                "input_scheme": shared.config.inputScheme,
+            ]
+            if !appId.isEmpty {
+                learnEv["app"] = appId
+            }
+            if !shared.ipc.sendOnly(["type": "commit_learn", "event": learnEv]) {
+                shared.onDisconnect()
+            } else {
+                notifiedBackend = true
+            }
+        }
+
+        if !statsBlocked && shared.config.statsEnabled && shouldRecord && shared.ipc.isConnected {
             var ev: [String: Any] = [
                 "session": wireId,
                 "chars": charsCount,
@@ -236,17 +288,30 @@ extension OtohaInputController {
             }
             if !shared.ipc.sendOnly(["type": "commit_stats", "event": ev]) {
                 shared.onDisconnect()
+            } else {
+                notifiedBackend = true
             }
-            clearSession(client: client, sendClear: false)
-        } else {
-            clearSession(client: client, sendClear: true)
         }
 
+        if !text.isEmpty && OtohaText.hasAnyHanzi(text) {
+            let strongZh = (pendingEarlySwitch == -1)
+            pendingEarlySwitch = 0
+            appHadInput = true
+            shared.reportAppModeEvent(
+                appId: activeAppId,
+                sensitive: isSensitiveInput(),
+                isEn: false,
+                strong: strongZh
+            )
+        }
+
+        clearSession(client: client, sendClear: !notifiedBackend)
         insertCommitted(finalCommit, client: client)
     }
 
     func reportAbortTelemetry(appId: String) {
-        let blocked = isSensitiveInput() || isExcludedApp(appId) || isStatsExcludedApp(appId)
+        let blocked = isSensitiveInput() || shared.config.privacyMode
+            || isExcludedApp(appId) || isStatsExcludedApp(appId)
         guard !blocked && shared.config.statsEnabled && shared.ipc.isConnected else { return }
         var ev: [String: Any] = [
             "session": wireId,
@@ -261,6 +326,42 @@ extension OtohaInputController {
         if !shared.ipc.sendOnly(["type": "key_telemetry", "event": ev]) {
             shared.onDisconnect()
         }
+    }
+
+    /// 对当前高亮候选执行原地遗忘（仅当候选带有自学习词条标记时生效，绝不误删系统词库词）。
+    @discardableResult
+    func forgetHighlightedCandidate(client: (any IMKTextInput)?) -> Bool {
+        guard !readonlyNotice, highlightedIndex >= 0, highlightedIndex < candidates.count else {
+            return false
+        }
+        let item = candidates[highlightedIndex]
+        guard let pyKey = item.learnedPinyinKey, !pyKey.isEmpty,
+              let word = item.learnedWord, !word.isEmpty
+        else {
+            return false
+        }
+        let appId = clientBundleId(client)
+        guard !isSensitiveInput(), !shared.config.privacyMode, !isExcludedApp(appId) else {
+            return false
+        }
+        guard shared.ensureSynced(forcePoll: false) else {
+            return false
+        }
+        let msg: [String: Any] = [
+            "type": "forget_learned_entry",
+            "pinyin_key": pyKey,
+            "word": word,
+        ]
+        guard let res = shared.ipc.roundtrip(msg, timeoutMs: 400) else {
+            shared.onDisconnect()
+            return false
+        }
+        if (res["ok"] as? Bool) == true {
+            cycleIndex = 0
+            composeAndRender(client: client, isCycleOrHint: false)
+            return true
+        }
+        return false
     }
 
     func showNotice(label: String, comment: String, client: (any IMKTextInput)?) {

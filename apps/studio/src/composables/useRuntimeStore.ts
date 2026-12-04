@@ -4,9 +4,12 @@ import { api, type StudioSnapshotPayload } from "./useApi";
 import { SCHEME_LABELS } from "./navigation";
 import type { ServiceStatusSnapshot } from "../types/dashboard";
 import type {
+  AppModeEntry,
   DiagnosticsReport,
   DoublePinyinDef,
   FuzzyPinyinConfig,
+  LearnedEntry,
+  LearningStatus,
   ModelInfo,
   RuntimeConfig,
   SchemeMeta,
@@ -24,6 +27,13 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   const schemes = ref<SchemeMeta[]>([]);
   const customKeymap = ref<DoublePinyinDef | null>(null);
   const phrases = ref<UserPhrase[]>([]);
+  const learningStatus = ref<LearningStatus | null>(null);
+  const learnedEntries = ref<LearnedEntry[]>([]);
+  const learnedTotal = ref(0);
+  const learnedPrivacyBlocked = ref(false);
+  const loadingLearned = ref(false);
+  const appModes = ref<AppModeEntry[]>([]);
+  const loadingAppModes = ref(false);
   const models = ref<ModelInfo[]>([]);
   const activeModelId = ref("");
   const statsRange = ref<StatsRange>("7d");
@@ -63,6 +73,11 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     }
     if (snap.service) {
       serviceStatus.value = snap.service;
+    }
+    if (snap.learning !== undefined) {
+      learningStatus.value = snap.learning ?? null;
+    } else if (snap.status?.learning !== undefined) {
+      learningStatus.value = snap.status.learning ?? null;
     }
   }
 
@@ -116,6 +131,133 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) phrases.value = res.phrases ?? [];
     } catch {
       // 忽略瞬时失败
+    }
+  }
+
+  async function refreshLearnedEntries(query = "", limit = 100, offset = 0) {
+    loadingLearned.value = true;
+    try {
+      const res = await api.listLearnedEntries(query, limit, offset);
+      if (res.ok) {
+        learnedPrivacyBlocked.value = Boolean(res.privacy_mode);
+        learnedTotal.value = res.total ?? 0;
+        learnedEntries.value = res.entries ?? [];
+      }
+      const st = await api.getLearningStatus();
+      if (st.ok) {
+        learningStatus.value = st.status;
+      }
+    } catch {
+      // 忽略瞬时失败
+    } finally {
+      loadingLearned.value = false;
+    }
+  }
+
+  async function handleForgetLearnedEntry(
+    pinyinKey: string,
+    word: string,
+    currentQuery = "",
+  ) {
+    saving.value = true;
+    try {
+      const res = await api.forgetLearnedEntry(pinyinKey, word);
+      if (res.ok) {
+        await refreshLearnedEntries(currentQuery);
+        await refreshCore();
+        notify(`已遗忘词条「${word}」，后续不会自动学回`);
+      } else {
+        notify(res.error || "遗忘词条失败");
+      }
+    } catch (e) {
+      notify(`遗忘词条失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleClearLearningData(includeStats: boolean) {
+    saving.value = true;
+    try {
+      const res = await api.clearLearningData(includeStats);
+      if (res.ok) {
+        learnedEntries.value = [];
+        learnedTotal.value = 0;
+        await refreshCore();
+        await refreshLearnedEntries();
+        await refreshAppModes();
+        if (includeStats) {
+          await refreshStats();
+        }
+        notify(
+          includeStats
+            ? "已物理清除全部自动学习记录与本地打字统计（保留手动短语）"
+            : "已物理清除全部自动学习记录（保留手动短语）",
+        );
+      } else {
+        notify(res.error || "清除学习记录失败");
+      }
+    } catch (e) {
+      notify(`清除学习记录失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function refreshAppModes() {
+    loadingAppModes.value = true;
+    try {
+      const res = await api.listAppModes();
+      if (res.ok) {
+        appModes.value = res.entries ?? [];
+      }
+    } catch {
+      // 忽略瞬时失败
+    } finally {
+      loadingAppModes.value = false;
+    }
+  }
+
+  async function handleSetAppModeOverride(targetApp: string, mode: "auto" | "zh" | "en") {
+    const clean = targetApp.trim();
+    if (!clean) return;
+    saving.value = true;
+    try {
+      const res = await api.setAppModeOverride(clean, mode);
+      if (res.ok) {
+        if (res.config) config.value = res.config;
+        await refreshAppModes();
+        await refreshCore();
+        const label = mode === "en" ? "固定初始英文" : mode === "zh" ? "固定初始中文" : "恢复自动学习";
+        notify(`已将 ${clean} 设为${label}`);
+      } else {
+        notify(res.error || "更新应用初始中英文偏好失败");
+      }
+    } catch (e) {
+      notify(`更新应用初始中英文偏好失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleResetAppMode(targetApp?: string) {
+    saving.value = true;
+    try {
+      const res = await api.resetAppMode(targetApp);
+      if (res.ok) {
+        await refreshAppModes();
+        notify(
+          targetApp
+            ? `已重置 ${targetApp} 的自动学习中英文统计`
+            : "已重置全部应用的自动学习中英文统计（手动固定项已保留）",
+        );
+      } else {
+        notify(res.error || "重置应用统计失败");
+      }
+    } catch (e) {
+      notify(`重置应用统计失败：${String(e)}`);
+    } finally {
+      saving.value = false;
     }
   }
 
@@ -343,6 +485,13 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     schemes,
     customKeymap,
     phrases,
+    learningStatus,
+    learnedEntries,
+    learnedTotal,
+    learnedPrivacyBlocked,
+    loadingLearned,
+    appModes,
+    loadingAppModes,
     models,
     activeModelId,
     statsRange,
@@ -362,6 +511,12 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     refreshSchemes,
     loadCustomKeymap,
     refreshPhrases,
+    refreshLearnedEntries,
+    handleForgetLearnedEntry,
+    handleClearLearningData,
+    refreshAppModes,
+    handleSetAppModeOverride,
+    handleResetAppMode,
     refreshModels,
     refreshDiagnostics,
     refreshAll,

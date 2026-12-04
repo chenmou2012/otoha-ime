@@ -3,7 +3,16 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{ParsedSyllable, split_initial_final};
-use crate::{engine::lexicon::Lexicon, storage::config::FuzzyPinyinConfig};
+use crate::{
+    engine::lexicon::Lexicon,
+    storage::{
+        config::FuzzyPinyinConfig,
+        learning::{
+            LearningIndex,
+            types::{MAX_LEARNED_WORD_CHARS, MIN_LEARNED_WORD_CHARS, unix_now_secs},
+        },
+    },
+};
 
 /// 单个音节发生模糊音替换时的对数先验惩罚（优先保留与用户原始键入一致的同频词条，
 /// 仅当模糊等价词组在词库中显著更常见时才纠偏至规范音节路径）。
@@ -129,14 +138,70 @@ pub fn canonicalize_fuzzy_path(
     fuzzy: &FuzzyPinyinConfig,
     lex: &Lexicon,
 ) -> Option<(Vec<ParsedSyllable>, f32)> {
+    canonicalize_fuzzy_path_with_learning(path, fuzzy, lex, None)
+}
+
+/// 标记完整音节序列中哪些位置被「原样精确命中的已毕业自学习词条」覆盖，
+/// 供前端 Viterbi 规范化与解码端模糊音并集表共用，防止高频模糊词劫持用户显式精确敲出的已学专名。
+pub fn exact_active_learned_mask(
+    syls: &[String],
+    learning: Option<&LearningIndex>,
+) -> Vec<bool> {
+    let n = syls.len();
+    let mut locked = vec![false; n];
+    let Some(idx) = learning else {
+        return locked;
+    };
+    if idx.is_empty() || n < MIN_LEARNED_WORD_CHARS {
+        return locked;
+    }
+    let now_ts = unix_now_secs();
+    let max_span = n.min(MAX_LEARNED_WORD_CHARS);
+    let mut key_buf = String::with_capacity(48);
+    for start in 0..n {
+        let limit = (n - start).min(max_span);
+        for len in MIN_LEARNED_WORD_CHARS..=limit {
+            key_buf.clear();
+            for (off, s) in syls[start..start + len].iter().enumerate() {
+                if off > 0 {
+                    key_buf.push(' ');
+                }
+                key_buf.push_str(s);
+            }
+            if !idx.lookup_exact_active(&key_buf, now_ts).is_empty() {
+                for slot in &mut locked[start..start + len] {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    locked
+}
+
+/// 带已生效自学习词条保护的模糊音路径 Viterbi 规范化：
+/// 当用户原样键入的跨度精确命中已毕业的自学习词条（如 `yin yu → 音羽`）时，锁定该跨度原音节，
+/// 防止静态词库高频模糊词（如 `ying yu → 英语`）在编码器前端劫持用户已学专名。
+pub fn canonicalize_fuzzy_path_with_learning(
+    path: &[ParsedSyllable],
+    fuzzy: &FuzzyPinyinConfig,
+    lex: &Lexicon,
+    learning: Option<&LearningIndex>,
+) -> Option<(Vec<ParsedSyllable>, f32)> {
     let n = path.len();
     if !fuzzy.is_active() || !(2..=64).contains(&n) {
         return None;
     }
 
+    let raw_syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
+    let locked = exact_active_learned_mask(&raw_syls, learning);
+
     let mut alts: Vec<Vec<(u16, bool)>> = Vec::with_capacity(n);
     let mut has_any_alt = false;
-    for syl in path {
+    for (pos, syl) in path.iter().enumerate() {
+        if locked[pos] {
+            alts.push(vec![(syl.lex_id, true)]);
+            continue;
+        }
         let expanded = expand_fuzzy_syllables(&syl.pinyin, fuzzy, lex);
         let mut group: Vec<(u16, bool)> = Vec::with_capacity(expanded.len().min(MAX_FUZZY_ALTS_PER_POS));
         group.push((syl.lex_id, true));
