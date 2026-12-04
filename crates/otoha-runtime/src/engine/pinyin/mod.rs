@@ -6,6 +6,7 @@
 mod fuzzy;
 mod lattice;
 mod schemes;
+mod typo;
 #[cfg(test)]
 mod tests;
 
@@ -626,11 +627,33 @@ impl PinyinEngine {
             }
         }
 
-        // 优先级 3：全拼简码与简全混拼两级词图还音（严格不影响双拼方案）
-        if abbr_enabled && !self.is_double_pinyin(scheme) {
-            if let Some((paths, raw_tokens, path_prior_deltas)) =
+        // 优先级 3：全拼简码与简全混拼两级词图还音 + 全拼高频笔误 1-edit 容错回退（严格不影响双拼方案）
+        // 规则：先试词图还音，若失败或 1-edit 笔误容错产出严格更少的完整音节数（如 `zhognwen` 4段->2音节），
+        // 则采用 1-edit 纠错；同音节数时优先保留合法简拼（如 `jtian` -> `jin tian` 不被 `ji tan` 抢占）。
+        if !self.is_double_pinyin(scheme) {
+            let restored = if abbr_enabled {
                 self.restore_full_pinyin_paths(raw, base, max_paths, fuzzy, lex)
-            {
+            } else {
+                None
+            };
+            let typo_paths = self.try_typo_1edit_paths(raw, base, max_paths, lex);
+            if let Some(tp) = typo_paths {
+                let typo_beats_restored = match &restored {
+                    None => true,
+                    Some((rp, _, _)) => tp[0].len() < rp[0].len(),
+                };
+                if typo_beats_restored {
+                    return ParseResult {
+                        paths: tp,
+                        partial: false,
+                        partial_end: base + raw.len(),
+                        restored: false,
+                        raw_tokens: Vec::new(),
+                        path_prior_deltas: Vec::new(),
+                    };
+                }
+            }
+            if let Some((paths, raw_tokens, path_prior_deltas)) = restored {
                 return ParseResult {
                     paths,
                     partial: false,
@@ -640,23 +663,25 @@ impl PinyinEngine {
                     path_prior_deltas,
                 };
             }
-            // 末尾误敲非法字符（如 `nhaov`）时向前回退至多 4 字节尝试最长可还音前缀，避免候选栏闪烁
-            let min_split = raw.len().saturating_sub(4).max(2);
-            for split in (min_split..raw.len()).rev() {
-                if !raw.is_char_boundary(split) {
-                    continue;
-                }
-                if let Some((paths, raw_tokens, path_prior_deltas)) =
-                    self.restore_full_pinyin_paths(&raw[..split], base, max_paths, fuzzy, lex)
-                {
-                    return ParseResult {
-                        paths,
-                        partial: true,
-                        partial_end: base + split,
-                        restored: true,
-                        raw_tokens,
-                        path_prior_deltas,
-                    };
+            if abbr_enabled {
+                // 末尾误敲非法字符（如 `nhaov`）时向前回退至多 4 字节尝试最长可还音前缀，避免候选栏闪烁
+                let min_split = raw.len().saturating_sub(4).max(2);
+                for split in (min_split..raw.len()).rev() {
+                    if !raw.is_char_boundary(split) {
+                        continue;
+                    }
+                    if let Some((paths, raw_tokens, path_prior_deltas)) =
+                        self.restore_full_pinyin_paths(&raw[..split], base, max_paths, fuzzy, lex)
+                    {
+                        return ParseResult {
+                            paths,
+                            partial: true,
+                            partial_end: base + split,
+                            restored: true,
+                            raw_tokens,
+                            path_prior_deltas,
+                        };
+                    }
                 }
             }
         }

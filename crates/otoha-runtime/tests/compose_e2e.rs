@@ -380,10 +380,13 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     assert_eq!(r5["candidates"][0]["text"], "我愛寫代碼");
     let _ = call(json!({"type": "update_config", "patch": {"traditional_chinese": false}}));
 
-    // 6. 自定义短语与计算器工具
+    // 6. 自定义短语（含多行与动态占位符）、计算器工具、离线符号联想、1-edit 笔误容错与句中中英混输
     let _ = call(json!({
         "type": "save_user_phrases",
-        "phrases": [{"id":"p1","code":"otohadev","text":"音羽研发组","weight":200,"scheme_filter":"","enabled":true}]
+        "phrases": [
+            {"id":"p1","code":"otohadev","text":"音羽研发组","weight":200,"scheme_filter":"","enabled":true},
+            {"id":"p2","code":"sigdyn","text":"音羽团队\n日期：$date\n预算：$$99","weight":200,"scheme_filter":"","enabled":true}
+        ]
     }));
     let r6 = call(json!({
         "type": "compose", "version": 1, "session": 1, "request": 6,
@@ -393,6 +396,16 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     assert_eq!(r6["candidates"][0]["text"], "音羽研发组");
     assert_eq!(r6["candidates"][0]["source"], "otoha_user");
 
+    let r6_dyn = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 601,
+        "raw": "sigdyn", "seg_start": 0, "confirmed": "", "full_raw": "sigdyn",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    let dyn_text = r6_dyn["candidates"][0]["text"].as_str().unwrap();
+    assert!(dyn_text.starts_with("音羽团队\n日期："));
+    assert!(dyn_text.contains("\n预算：$99"));
+    assert!(!dyn_text.contains("$date"));
+
     let r7 = call(json!({
         "type": "compose", "version": 1, "session": 1, "request": 7,
         "raw": "=128*64", "seg_start": 0, "confirmed": "", "full_raw": "=128*64",
@@ -400,6 +413,60 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     }));
     assert_eq!(r7["candidates"][0]["text"], "8192");
     assert_eq!(r7["candidates"][0]["source"], "otoha_tool");
+
+    // 6.2 离线符号联想（始终排在中文首选之后）
+    let r_sym = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 701,
+        "raw": "jiantou", "seg_start": 0, "confirmed": "", "full_raw": "jiantou",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_sym["candidates"][0]["text"], "箭头");
+    let sym_list: Vec<&str> = r_sym["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    assert!(
+        sym_list.contains(&"→"),
+        "输入 jiantou 应在中文首选之后附带箭头符号候选：{sym_list:?}"
+    );
+
+    // 6.3 全拼 1-edit 笔误容错（换位 `zhognwen`、重复击键 `zhonngwen`）
+    let r_typo1 = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 702,
+        "raw": "zhognwen", "seg_start": 0, "confirmed": "", "full_raw": "zhognwen",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_typo1["candidates"][0]["text"], "中文");
+    let r_typo2 = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 703,
+        "raw": "zhonngwen", "seg_start": 0, "confirmed": "", "full_raw": "zhonngwen",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_typo2["candidates"][0]["text"], "中文");
+
+    // 6.4 句中中英混输自动直通与显式隔音引号混输
+    let r_mix1 = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 704,
+        "raw": "woyongrustxiedaima", "seg_start": 0, "confirmed": "", "full_raw": "woyongrustxiedaima",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_mix1["candidates"][0]["text"], "我用Rust写代码");
+    let mix1_texts: Vec<&str> = r_mix1["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    assert!(mix1_texts.contains(&"我用 Rust 写代码"));
+
+    let r_mix2 = call(json!({
+        "type": "compose", "version": 1, "session": 1, "request": 705,
+        "raw": "woxihuan'otoha'shurufa", "seg_start": 0, "confirmed": "", "full_raw": "woxihuan'otoha'shurufa",
+        "cycle_index": 0, "allow_hint": false, "client_config_version": 0
+    }));
+    assert_eq!(r_mix2["candidates"][0]["text"], "我喜欢Otoha输入法");
 
     // 7. 方案列表、环境体检与统计导出（含自适应剪枝步数遥测）
     let schemes = call(json!({"type": "list_schemes"}));

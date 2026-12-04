@@ -7,6 +7,7 @@
 mod assemble;
 mod cache;
 mod decode;
+mod mixed;
 mod partial;
 mod preedit;
 mod ranker;
@@ -19,7 +20,12 @@ use partial::{compose_empty_paths, compose_partial_tail, compose_single_syllable
 use preedit::format_preedit_display;
 
 use crate::{
-    engine::{lexicon::Lexicon, neural::Model, pinyin::PinyinEngine, tools::evaluate_tools},
+    engine::{
+        lexicon::Lexicon,
+        neural::Model,
+        pinyin::PinyinEngine,
+        tools::{evaluate_tools, expand_phrase_template},
+    },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate},
     storage::{
@@ -135,7 +141,7 @@ pub fn run_compose(
     if req.seg_start == 0 {
         for up in user_phrases.lookup(&req.raw, &active_scheme) {
             user_head.push(ComposedCandidate {
-                text: up.text,
+                text: expand_phrase_template(&up.text),
                 comment: String::new(),
                 preedit: req.raw.clone(),
                 start: 0,
@@ -162,6 +168,30 @@ pub fn run_compose(
         lex,
     );
     let is_double_pinyin = pinyin.is_double_pinyin(&active_scheme);
+
+    // 3.5 句中中英混输自动直通：仅在标准完整全拼切分未直接命中时尝试（零纯中文路径开销）
+    if (parsed.paths.is_empty() || parsed.partial || parsed.restored)
+        && mixed::try_compose_mixed_zh_en(
+            req,
+            cfg,
+            is_double_pinyin,
+            private,
+            model,
+            lex,
+            pinyin,
+            rules,
+            learning,
+            lru,
+            &user_head,
+            &tool_cands,
+            received_at,
+            is_cancelled,
+            &mut out,
+        )
+    {
+        out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
+        return out;
+    }
 
     // 尚未构成完整音节且未命中还音时，返回前缀单字、工具/短语及原串候选
     if parsed.paths.is_empty() {

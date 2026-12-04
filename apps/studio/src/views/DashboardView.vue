@@ -6,11 +6,13 @@ import {
   Move,
   RefreshCw,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
 } from "lucide-vue-next";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import WidgetShell from "../components/dashboard/WidgetShell.vue";
 import DashboardCustomizer from "../components/dashboard/DashboardCustomizer.vue";
+import ShareCardModal from "../components/dashboard/ShareCardModal.vue";
 import SpeedKpiWidget from "../components/dashboard/SpeedKpiWidget.vue";
 import EfficiencyKpiWidget from "../components/dashboard/EfficiencyKpiWidget.vue";
 import NeuralKpiWidget from "../components/dashboard/NeuralKpiWidget.vue";
@@ -36,6 +38,7 @@ defineProps<{
   loading: boolean;
   statsEnabled: boolean;
   online: boolean;
+  runtimeVersion?: string;
 }>();
 
 const emit = defineEmits<{
@@ -59,6 +62,7 @@ const {
 
 const editMode = ref(false);
 const customizerOpen = ref(false);
+const shareCardOpen = ref(false);
 const draggingId = ref<WidgetId | null>(null);
 const dragOverId = ref<WidgetId | null>(null);
 
@@ -178,6 +182,16 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
           <Check v-if="editMode" class="h-3.5 w-3.5" />
           <Move v-else class="h-3.5 w-3.5" />
           {{ editMode ? "完成排序" : "排序" }}
+        </button>
+
+        <button
+          type="button"
+          :disabled="!online || !report"
+          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-text-on-color disabled:cursor-not-allowed disabled:opacity-45"
+          @click="shareCardOpen = true"
+        >
+          <Share2 class="h-3.5 w-3.5" />
+          生成分享图
         </button>
 
         <button
@@ -341,6 +355,7 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
           v-else-if="item.id === 'milestone_export'"
           :overview="report.overview"
           @export="(fmt) => emit('export', fmt)"
+          @share-card="shareCardOpen = true"
           @reset="emit('reset')"
         />
       </WidgetShell>
@@ -353,6 +368,15 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
       @toggle="setWidgetEnabled"
       @set-span="setWidgetSpan"
       @preset="applyPreset"
+    />
+
+    <ShareCardModal
+      :open="shareCardOpen"
+      :report="report"
+      :range="range"
+      :runtime-version="runtimeVersion ?? ''"
+      @close="shareCardOpen = false"
+      @update:range="(r) => emit('update:range', r)"
     />
   </div>
 </template>

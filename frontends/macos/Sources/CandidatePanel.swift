@@ -65,12 +65,40 @@ final class CandidatePanelController {
         }
     }
 
+    /// 选择最匹配目标光标矩形的屏幕（优先相交屏幕，其次按中心点距离取最近屏幕，兼容多显示器边缘与负坐标）。
+    private static func bestScreen(for anchorRect: NSRect) -> NSScreen? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return NSScreen.main }
+        if anchorRect != .zero {
+            let probe = NSRect(
+                x: anchorRect.minX,
+                y: anchorRect.minY,
+                width: max(anchorRect.width, 1),
+                height: max(anchorRect.height, 1)
+            )
+            if let hit = screens.first(where: { $0.frame.intersects(probe) }) {
+                return hit
+            }
+            let cx = probe.midX
+            let cy = probe.midY
+            return screens.min(by: { a, b in
+                let da = hypot(
+                    max(a.frame.minX - cx, max(0, cx - a.frame.maxX)),
+                    max(a.frame.minY - cy, max(0, cy - a.frame.maxY))
+                )
+                let db = hypot(
+                    max(b.frame.minX - cx, max(0, cx - b.frame.maxX)),
+                    max(b.frame.minY - cy, max(0, cy - b.frame.maxY))
+                )
+                return da < db
+            })
+        }
+        return NSScreen.main ?? screens.first
+    }
+
     /// 根据宿主光标矩形与所在屏幕边界计算候选窗最佳位置，避免溢出屏幕边缘。
     private func computeOrigin(panelSize: NSSize, anchorRect: NSRect) -> NSPoint {
-        let screens = NSScreen.screens
-        let targetScreen = screens.first(where: { $0.frame.contains(anchorRect.origin) })
-            ?? NSScreen.main
-            ?? screens.first
+        let targetScreen = Self.bestScreen(for: anchorRect)
         let visible = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let gap: CGFloat = 6
@@ -140,6 +168,15 @@ private final class CandidateContentView: NSView {
     private var isDarkMode: Bool {
         let match = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         return match == .darkAqua
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let snap = snapshot {
+            _ = update(snapshot: snap)
+        } else {
+            needsDisplay = true
+        }
     }
 
     // 极光青蓝主题色板（与 Otoha Studio 及 Fcitx5 主题保持一致）
@@ -530,9 +567,33 @@ final class ModeToastController {
         badgeView.configure(label: label, isChinese: isChinese)
         let size = badgeView.frame.size
         let screens = NSScreen.screens
-        let screen = screens.first(where: { $0.frame.contains(anchorRect.origin) })
-            ?? NSScreen.main
-            ?? screens.first
+        let probe = NSRect(
+            x: anchorRect.minX,
+            y: anchorRect.minY,
+            width: max(anchorRect.width, 1),
+            height: max(anchorRect.height, 1)
+        )
+        let screen: NSScreen?
+        if anchorRect != .zero {
+            screen = screens.first(where: { $0.frame.intersects(probe) })
+                ?? screens.min(by: { a, b in
+                    let da = hypot(
+                        max(a.frame.minX - probe.midX, max(0, probe.midX - a.frame.maxX)),
+                        max(a.frame.minY - probe.midY, max(0, probe.midY - a.frame.maxY))
+                    )
+                    let db = hypot(
+                        max(b.frame.minX - probe.midX, max(0, probe.midX - b.frame.maxX)),
+                        max(b.frame.minY - probe.midY, max(0, probe.midY - b.frame.maxY))
+                    )
+                    return da < db
+                })
+                ?? NSScreen.main
+                ?? screens.first
+        } else {
+            screen = screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+                ?? NSScreen.main
+                ?? screens.first
+        }
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         var x: CGFloat
@@ -589,6 +650,11 @@ private final class ModeToastView: NSView {
 
     private var isDarkMode: Bool {
         effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     func configure(label: String, isChinese: Bool) {

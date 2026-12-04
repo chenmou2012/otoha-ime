@@ -25,6 +25,13 @@ use std::{
 
 const DEFAULT_BEAM_WIDTH: usize = 5;
 
+/// 解码端选用非原始音节合法汉字（模糊音替换字）时的常规信道对数先验惩罚（nats）。
+pub const BEAM_FUZZY_SUBST_PENALTY: f32 = 1.5;
+
+/// 位置覆盖了「用户精确键入的已毕业自学习词条」时，解码端模糊音替换的软先验惩罚（nats）：
+/// 既保护精确已学专名不被高频模糊词轻易劫持，又不硬封死强语境下的模糊音纠错通路。
+pub const BEAM_FUZZY_LEARNED_SPAN_PENALTY: f32 = 3.2;
+
 pub(super) fn configured_beam_width() -> usize {
     std::env::var("OTOHA_BEAM_WIDTH")
         .ok()
@@ -100,14 +107,15 @@ impl Model {
         prefix: Option<&str>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<PredictOutput> {
-        self.predict_with_bias(py, fuzzy_alts, prefix, None, cancelled)
+        self.predict_with_bias(py, fuzzy_alts, None, prefix, None, cancelled)
     }
 
-    /// 完整推理入口（支持可选用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
+    /// 完整推理入口（支持可选按位置模糊音软先验惩罚与用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
     pub fn predict_with_bias(
         &mut self,
         py: &[String],
         fuzzy_alts: Option<&[Vec<String>]>,
+        fuzzy_penalties: Option<&[f32]>,
         prefix: Option<&str>,
         bias: Option<&BeamBiasPlan>,
         mut cancelled: impl FnMut() -> bool,
@@ -149,9 +157,6 @@ impl Model {
             );
             self.scratch.ids.push(id);
         }
-
-        // 解码端选用非原始音节合法汉字（模糊音替换字）时的信道对数先验惩罚（与前端 Viterbi 保持一致）。
-        const BEAM_FUZZY_SUBST_PENALTY: f32 = 1.5;
 
         // 若启用模糊音且部分位置存在等价音节，提前构造该位置的 `(汉字ID, 是否为模糊替换字)` 并集表。
         type FuzzyUnionTable = Vec<Option<Vec<(usize, bool)>>>;
@@ -371,6 +376,9 @@ impl Model {
                     }
                     let z = sum_exp.ln() + max_v;
                     let base = parent_score - z;
+                    let step_fuzzy_pen = fuzzy_penalties
+                        .and_then(|p| p.get(step).copied())
+                        .unwrap_or(BEAM_FUZZY_SUBST_PENALTY);
                     if let Some(fcands) = fuzzy_step {
                         if let Some(plan) = bias {
                             let parent_hist = &histories[parent];
@@ -379,11 +387,7 @@ impl Model {
                                 fcands.iter().zip(&self.scratch.cand_logits)
                             {
                                 let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
-                                let pen = if is_fuzzy_subst {
-                                    BEAM_FUZZY_SUBST_PENALTY
-                                } else {
-                                    0.0
-                                };
+                                let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
                                 self.scratch
                                     .next_cands
                                     .push((base + v + delta - pen, parent, t));
@@ -392,11 +396,7 @@ impl Model {
                             for (&(t, is_fuzzy_subst), &v) in
                                 fcands.iter().zip(&self.scratch.cand_logits)
                             {
-                                let pen = if is_fuzzy_subst {
-                                    BEAM_FUZZY_SUBST_PENALTY
-                                } else {
-                                    0.0
-                                };
+                                let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
                                 self.scratch.next_cands.push((base + v - pen, parent, t));
                             }
                         }

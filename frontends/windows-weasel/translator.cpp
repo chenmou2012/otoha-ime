@@ -212,6 +212,7 @@ class OtohaTranslator : public rime::Translator {
         if (!is_cycle_refresh) {
           st.hint_revealed = hint_ok && (hint_delay == 0);
           ++st.hint_generation;
+          st.hint_armed_at_us = now_us();
         }
         if (st.hint_revealed) st.saw_hint_shown = true;
       } else {

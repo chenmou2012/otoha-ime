@@ -186,6 +186,142 @@ pub fn evaluate_tools(raw: &str, cfg: &ToolsConfig) -> Vec<ToolCandidate> {
     Vec::new()
 }
 
+/// 离线内置常用符号、数学运算符、希腊字母、货币与 Emoji/颜文字联想表。
+/// 作为 `.olex` 内置 Emoji 表的补充，按中文首选词触发并始终排在中文首选之后。
+pub fn lookup_builtin_symbols(word: &str) -> &'static [&'static str] {
+    match word {
+        "箭头" => &["→", "←", "↑", "↓", "↔"],
+        "右箭头" | "向右" => &["→", "➜", "⇒"],
+        "左箭头" | "向左" => &["←", "⇐"],
+        "上箭头" | "向上" => &["↑", "⇑"],
+        "下箭头" | "向下" => &["↓", "⇓"],
+        "双向箭头" => &["↔", "⇔"],
+        "对号" | "对勾" | "勾" => &["✓", "✔", "✅"],
+        "错号" | "叉号" | "叉" => &["✗", "✘", "❌"],
+        "星星" | "五角星" => &["★", "☆", "⭐"],
+        "爱心" | "心形" => &["♥", "❤️"],
+        "乘号" => &["×", "·"],
+        "除号" => &["÷"],
+        "不等于" => &["≠"],
+        "大于等于" => &["≥"],
+        "小于等于" => &["≤"],
+        "约等于" => &["≈"],
+        "正负" | "正负号" => &["±"],
+        "无穷" | "无穷大" => &["∞"],
+        "根号" => &["√"],
+        "求和" => &["∑"],
+        "积分" => &["∫"],
+        "因为" => &["∵"],
+        "所以" => &["∴"],
+        "度" | "度数" => &["°"],
+        "摄氏度" => &["℃"],
+        "华氏度" => &["℉"],
+        "千分号" => &["‰"],
+        "人民币" => &["¥", "￥"],
+        "美元" => &["$"],
+        "欧元" => &["€"],
+        "英镑" => &["£"],
+        "版权" => &["©"],
+        "商标" => &["™"],
+        "注册" => &["®"],
+        "段落" => &["§"],
+        "阿尔法" => &["α"],
+        "贝塔" => &["β"],
+        "伽马" => &["γ"],
+        "德尔塔" => &["Δ", "δ"],
+        "西格玛" => &["Σ", "σ"],
+        "欧米伽" => &["Ω", "ω"],
+        "派" => &["π"],
+        "拉姆达" => &["λ"],
+        "缪" => &["μ"],
+        "开心" | "笑脸" => &["😊", "😄"],
+        "笑哭" => &["😂"],
+        "点赞" | "棒" => &["👍"],
+        "鼓掌" => &["👏"],
+        "加油" => &["💪"],
+        "感谢" | "谢谢" => &["🙏"],
+        "无奈" => &["🤷", "¯\\_(ツ)_/¯"],
+        "火" | "热门" => &["🔥"],
+        "灵感" | "灯泡" => &["💡"],
+        "警告" | "注意" => &["⚠️"],
+        "火箭" | "发布" => &["🚀"],
+        _ => &[],
+    }
+}
+
+/// 展开自定义短语中的动态日期/时间/UUID 占位符（不含 `$` 时零拷贝直接返回）。
+///
+/// 支持占位符：`$date`、`$zhdate`、`$time`、`$hm`、`$datetime`、`$week`、
+/// `$year`、`$month`、`$day`、`$ts`、`$uuid`，以及 `$$` 转义为字面量 `$`。
+pub fn expand_phrase_template(template: &str) -> String {
+    if !template.contains('$') {
+        return template.to_owned();
+    }
+    let now = Local::now();
+    let weekday_zh = match now.weekday() {
+        chrono::Weekday::Mon => "星期一",
+        chrono::Weekday::Tue => "星期二",
+        chrono::Weekday::Wed => "星期三",
+        chrono::Weekday::Thu => "星期四",
+        chrono::Weekday::Fri => "星期五",
+        chrono::Weekday::Sat => "星期六",
+        chrono::Weekday::Sun => "星期日",
+    };
+
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let rest = &template[i + 1..];
+            if rest.starts_with('$') {
+                out.push('$');
+                i += 2;
+                continue;
+            }
+            // 按前缀长度从长到短匹配，避免 `$datetime` 被 `$date` 截断
+            let matched: Option<(&str, String)> = if rest.starts_with("datetime") {
+                Some(("datetime", now.format("%Y-%m-%d %H:%M:%S").to_string()))
+            } else if rest.starts_with("zhdate") {
+                Some(("zhdate", now.format("%Y年%m月%d日").to_string()))
+            } else if rest.starts_with("month") {
+                Some(("month", now.format("%m").to_string()))
+            } else if rest.starts_with("date") {
+                Some(("date", now.format("%Y-%m-%d").to_string()))
+            } else if rest.starts_with("time") {
+                Some(("time", now.format("%H:%M:%S").to_string()))
+            } else if rest.starts_with("week") {
+                Some(("week", weekday_zh.to_owned()))
+            } else if rest.starts_with("year") {
+                Some(("year", now.format("%Y").to_string()))
+            } else if rest.starts_with("uuid") {
+                Some(("uuid", uuid::Uuid::new_v4().to_string()))
+            } else if rest.starts_with("day") {
+                Some(("day", now.format("%d").to_string()))
+            } else if rest.starts_with("hm") {
+                Some(("hm", now.format("%H:%M").to_string()))
+            } else if rest.starts_with("ts") {
+                Some(("ts", now.timestamp().to_string()))
+            } else {
+                None
+            };
+            if let Some((kw, val)) = matched {
+                // 若关键字后紧跟 ASCII 字母/下划线，则视作普通标识符（如 `$date_v2`）不误替换
+                let after = rest.as_bytes().get(kw.len()).copied();
+                if !after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    out.push_str(&val);
+                    i += 1 + kw.len();
+                    continue;
+                }
+            }
+        }
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn format_number(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
         format!("{}", v.round() as i64)
@@ -352,5 +488,16 @@ mod tests {
         assert!(!evaluate_tools("date", &cfg).is_empty());
         assert!(!evaluate_tools("uuid", &cfg).is_empty());
         assert_eq!(evaluate_tools("u+4e2d", &cfg)[0].text, "中");
+
+        // 符号与动态短语模板回归
+        assert!(lookup_builtin_symbols("箭头").contains(&"→"));
+        assert!(lookup_builtin_symbols("不等于").contains(&"≠"));
+        assert!(lookup_builtin_symbols("阿尔法").contains(&"α"));
+        assert_eq!(expand_phrase_template("纯静态文本"), "纯静态文本");
+        let expanded = expand_phrase_template("日期:$date\n时间:$hm\n价格:$$100\n保留:$date_raw");
+        assert!(expanded.contains("价格:$100"));
+        assert!(expanded.contains("保留:$date_raw"));
+        assert!(!expanded.contains("日期:$date"));
+        assert!(expanded.contains('\n'));
     }
 }

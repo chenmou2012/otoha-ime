@@ -12,7 +12,11 @@ use super::{
     },
 };
 use crate::{
-    engine::{lexicon::Lexicon, pinyin::ParsedSyllable, tools::ToolCandidate},
+    engine::{
+        lexicon::Lexicon,
+        pinyin::ParsedSyllable,
+        tools::{ToolCandidate, lookup_builtin_symbols},
+    },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
     storage::{
@@ -329,7 +333,7 @@ pub(super) fn finalize_composed_outcome(
         out.top1_margin = margin;
         out.is_partial = decode.fallback_partial;
 
-        // 对常规完整输入的短词（<= 4 字）若开启 Emoji 且命中映射，紧随首选整句附带轻量 Emoji 候选
+        // 对常规完整输入的短词（<= 4 字）若开启 Emoji 且命中映射，紧随首选整句附带轻量 Emoji/符号候选
         let mut emoji_cands = Vec::new();
         if cfg.tools_enabled.emoji
             && !decode.fallback_partial
@@ -338,19 +342,29 @@ pub(super) fn finalize_composed_outcome(
             && let Some(first) = neural_items.first()
             && first.text.chars().count() <= 4
         {
-            for em in lex.lookup_emoji(&first.text).into_iter().take(2) {
-                emoji_cands.push(ComposedCandidate {
-                    text: em.to_owned(),
-                    comment: first.text.clone(),
-                    preedit: first.preedit.clone(),
-                    start: first.start,
-                    end: first.end,
-                    source: "otoha_emoji".into(),
-                    underline_bytes: 0,
-                    canonical_text: None,
-                    learned_pinyin_key: None,
-                    learned_word: None,
-                });
+            let mut em_seen: HashSet<&str> = HashSet::new();
+            for em in lex
+                .lookup_emoji(&first.text)
+                .into_iter()
+                .chain(lookup_builtin_symbols(&first.text).iter().copied())
+            {
+                if em_seen.insert(em) {
+                    emoji_cands.push(ComposedCandidate {
+                        text: em.to_owned(),
+                        comment: first.text.clone(),
+                        preedit: first.preedit.clone(),
+                        start: first.start,
+                        end: first.end,
+                        source: "otoha_emoji".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    });
+                    if emoji_cands.len() >= 3 {
+                        break;
+                    }
+                }
             }
         }
 
@@ -502,7 +516,12 @@ pub(super) fn finalize_composed_outcome(
         && first.text.chars().count() <= 4
     {
         let mut insert_at = 1usize;
-        for em in lex.lookup_emoji(&first.text).into_iter().take(2) {
+        let mut added = 0usize;
+        for em in lex
+            .lookup_emoji(&first.text)
+            .into_iter()
+            .chain(lookup_builtin_symbols(&first.text).iter().copied())
+        {
             if seen.insert(em.to_owned()) {
                 out.candidates.insert(
                     insert_at,
@@ -520,6 +539,10 @@ pub(super) fn finalize_composed_outcome(
                     },
                 );
                 insert_at += 1;
+                added += 1;
+                if added >= 3 {
+                    break;
+                }
             }
         }
     }

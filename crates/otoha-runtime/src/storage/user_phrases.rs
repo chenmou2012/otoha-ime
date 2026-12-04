@@ -44,12 +44,12 @@ fn sanitize_phrases(mut list: Vec<UserPhrase>) -> Vec<UserPhrase> {
     for mut p in list.drain(..) {
         p.id = p.id.trim().to_owned();
         p.code = p.code.trim().to_ascii_lowercase();
-        p.text = p.text.trim().to_owned();
+        p.text = p.text.replace("\r\n", "\n").trim().to_owned();
         p.scheme_filter = p.scheme_filter.trim().to_ascii_lowercase();
         if p.scheme_filter == "all" {
             p.scheme_filter.clear();
         }
-        if p.code.is_empty() || p.code.len() > 32 || p.text.is_empty() || p.text.len() > 256 {
+        if p.code.is_empty() || p.code.len() > 32 || p.text.is_empty() || p.text.len() > 1024 {
             continue;
         }
         if !p
@@ -179,7 +179,7 @@ impl UserPhraseStore {
                     out.push(UserPhrase {
                         id: format!("imp-{}", line_no + 1),
                         code,
-                        text: text.to_owned(),
+                        text: unescape_multiline_text(text),
                         weight,
                         scheme_filter: String::new(),
                         enabled: true,
@@ -193,7 +193,7 @@ impl UserPhraseStore {
                 out.push(UserPhrase {
                     id: format!("imp-{}", line_no + 1),
                     code: code_part.trim().to_ascii_lowercase(),
-                    text: rhs.trim().to_owned(),
+                    text: unescape_multiline_text(rhs.trim()),
                     weight,
                     scheme_filter: String::new(),
                     enabled: true,
@@ -202,6 +202,32 @@ impl UserPhraseStore {
         }
         sanitize_phrases(out)
     }
+}
+
+/// 将单行导入文本中的 `\n` / `\t` 转义序列还原为真实多行与制表符（`\\` 保留为单个反斜杠）。
+fn unescape_multiline_text(raw: &str) -> String {
+    if !raw.contains('\\') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -241,9 +267,11 @@ mod tests {
             "flypy@otoha.local"
         );
 
-        let imported =
-            UserPhraseStore::parse_import_text("音羽输入法\totoha\t500\nmyaddr,1=北京市海淀区\n");
+        let imported = UserPhraseStore::parse_import_text(
+            "音羽输入法\totoha\t500\nmyaddr,1=北京市海淀区\\n$date\n",
+        );
         assert_eq!(imported.len(), 2);
+        assert_eq!(imported[0].text, "北京市海淀区\n$date");
         let _ = fs::remove_dir_all(&dir);
     }
 

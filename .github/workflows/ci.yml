@@ -29,6 +29,8 @@ jobs:
             exit 1
           fi
           echo "OK: otoha-runtime 保持 100% 物理零网络依赖"
+      - name: Run release consistency & zero-network audit
+        run: ./tools/check-release-consistency.sh --check-zero-net
       - name: Run unit & integration tests (protocol, runtime, ctl)
         run: cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
       - name: Run clippy (protocol, runtime, ctl)
@@ -146,8 +148,63 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked --workspace
+      - name: Verify weasel-otoha.patch applies cleanly to rime/weasel 0.17.4
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --depth 1 --branch 0.17.4 https://github.com/rime/weasel.git "$env:RUNNER_TEMP\weasel-check"
+          git -C "$env:RUNNER_TEMP\weasel-check" apply --check "$env:GITHUB_WORKSPACE\packaging\windows\weasel-otoha.patch"
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\weasel-check"
       - name: Run full workspace Clippy on Windows
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --locked --all-targets --workspace -- -D warnings
+
+  macos-compile-and-imk-test:
+    name: macOS Runtime, Swift IMK Build & IPC Smoke Test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-ci-debug
+      - name: Run Rust tests & clippy on macOS
+        run: |
+          cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
+          cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
+      - name: Build otoha-runtime binary for Swift IPC smoke test
+        run: cargo build --locked -p otoha-runtime
+      - name: Compile Swift InputMethodKit frontend
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          swiftc \
+            -swift-version 5 \
+            -sdk "$SDK_PATH" \
+            -framework Cocoa \
+            -framework InputMethodKit \
+            -framework Carbon \
+            frontends/macos/Sources/OtohaTypes.swift \
+            frontends/macos/Sources/OtohaIPC.swift \
+            frontends/macos/Sources/CandidatePanel.swift \
+            frontends/macos/Sources/OtohaSharedEngine.swift \
+            frontends/macos/Sources/OtohaInputController.swift \
+            frontends/macos/Sources/OtohaKeyHandler.swift \
+            frontends/macos/Sources/OtohaPanelAndTelemetry.swift \
+            frontends/macos/Sources/main.swift \
+            -o "$RUNNER_TEMP/Otoha-macOS-CI"
+      - name: Compile & run macOS Swift IPC smoke test
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          swiftc \
+            -swift-version 5 \
+            -sdk "$SDK_PATH" \
+            -framework Cocoa \
+            frontends/macos/Sources/OtohaTypes.swift \
+            frontends/macos/Sources/OtohaIPC.swift \
+            frontends/macos/Tests/ipc_smoke_test.swift \
+            -o "$RUNNER_TEMP/otoha-swift-smoke"
+          "$RUNNER_TEMP/otoha-swift-smoke" --runtime target/debug/otoha-runtime

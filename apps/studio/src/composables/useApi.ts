@@ -153,4 +153,11 @@ export const api = {
     call<UpdaterStateSnapshot>("dismiss_announcement", { id }),
   openExternalUrl: (url: string) =>
     call<{ ok: boolean }>("open_external_url", { url }),
+  saveShareCardFile: (filename: string, bytes: number[]) =>
+    call<{ ok: boolean; path: string; dir: string }>("save_share_card_file", {
+      filename,
+      bytes,
+    }),
+  openShareCardDir: () =>
+    call<{ ok: boolean; dir: string }>("open_share_card_dir"),
 };

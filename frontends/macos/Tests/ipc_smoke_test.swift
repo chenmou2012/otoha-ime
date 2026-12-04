@@ -71,6 +71,9 @@ struct OtohaMacOSSmokeTest {
         assertTrue(cfgCheck.statsExcludedApps.contains("wechat"), "仅排除统计应用解码")
         assertTrue(cfgCheck.classicShortLexiconEnabled, "短词传统词库开关解码")
         assertEqual(cfgCheck.classicShortLexiconMaxChars, 3, "短词字数阈值解码")
+        assertTrue(OtohaText.appIdMatches("com.apple.Terminal", rule: "Terminal"), "Bundle ID 末段匹配")
+        assertTrue(OtohaText.appIdMatches("WindowsTerminal.exe", rule: "windowsterminal"), ".exe 归一化匹配")
+        assertTrue(!OtohaText.appIdMatches("com.apple.Notes", rule: "Terminal"), "非匹配应用返回 false")
 
         // 2. 端到端 IPC 冒烟测试（由命令行传入 --runtime <path> 时执行）
         let args = CommandLine.arguments

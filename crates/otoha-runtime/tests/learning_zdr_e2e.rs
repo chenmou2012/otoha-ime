@@ -680,6 +680,30 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
     assert_eq!(neural_tagged["candidates"][0]["learned_pinyin_key"], "yin yu");
     assert_eq!(neural_tagged["candidates"][0]["learned_word"], "音羽");
 
+    // 7d-2. 软模糊音先验校验：即使已学精确词「音羽」，强语境 `woxueyinyu` 下「我学英语」仍不被解码端硬锁死，可在首位或 Tab 备选出现
+    let strong_fuzzy_ctx = cli.compose(7, 63, "woxueyinyu");
+    let strong_fuzzy_alt = cli.call(json!({
+        "type": "compose",
+        "version": 1,
+        "session": 7,
+        "request": 64,
+        "raw": "woxueyinyu",
+        "full_raw": "woxueyinyu",
+        "seg_start": 0,
+        "confirmed": "",
+        "cycle_index": 1
+    }));
+    let strong_top1 = strong_fuzzy_ctx["candidates"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    let strong_alt1 = strong_fuzzy_alt["candidates"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        strong_top1 == "我学英语" || strong_alt1 == "我学英语",
+        "软模糊音先验下 woxueyinyu 应允许「我学英语」出现（首位={strong_top1}, Tab备选={strong_alt1}）"
+    );
+
     // 7e. 切换小鹤双拼（flypy）：3 键未完尾段 `yby`（yin + y 声母）应提前续写出已毕业「音羽」
     let _ = cli.call(json!({
         "type": "update_config",

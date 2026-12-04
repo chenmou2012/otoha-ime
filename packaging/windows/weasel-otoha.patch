@@ -1,15 +1,22 @@
 diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
-index 3f4e59d..d184bfb 100644
+index 3f4e59d..9a00bed 100644
 --- a/RimeWithWeasel/RimeWithWeasel.cpp
 +++ b/RimeWithWeasel/RimeWithWeasel.cpp
-@@ -41,12 +41,47 @@ int expand_ibus_modifier(int m) {
+@@ -41,12 +41,94 @@ int expand_ibus_modifier(int m) {
    return (m & 0xff) | ((m & 0xff00) << 16);
  }
  
-+// 动态解析内嵌在 rime.dll 中的 Otoha C ABI 导出（神经下划线、失焦清理与页大小安全同步）
++// 动态解析内嵌在 rime.dll 中的 Otoha C ABI 导出（神经下划线、失焦清理、页大小、只读拦截、隐私态、布局热更新与停手轻提示）
 +using OtohaPageUnderlinesFn = size_t (*)(uintptr_t, size_t, size_t, size_t*);
 +using OtohaFocusOutFn = void (*)(uintptr_t);
 +using OtohaSyncPageSizeFn = void (*)(uintptr_t);
++using OtohaIsReadonlyNoticeFn = int (*)(uintptr_t);
++using OtohaSetSensitiveFn = void (*)(uintptr_t, int);
++using OtohaQueryLayoutVerticalFn = int (*)(uintptr_t);
++using OtohaRevealHintFn = int (*)(uintptr_t, uint64_t);
++
++constexpr DWORD OTOHA_CLIENT_CAP_SENSITIVE = 0x80000000u;
++constexpr int OTOHA_HINT_POLL_MASK = 0x8000;
 +
 +static OtohaPageUnderlinesFn GetOtohaUnderlinesFn() {
 +  static OtohaPageUnderlinesFn fn = []() -> OtohaPageUnderlinesFn {
@@ -41,6 +48,46 @@ index 3f4e59d..d184bfb 100644
 +  return fn;
 +}
 +
++static OtohaIsReadonlyNoticeFn GetOtohaIsReadonlyNoticeFn() {
++  static OtohaIsReadonlyNoticeFn fn = []() -> OtohaIsReadonlyNoticeFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaIsReadonlyNoticeFn>(
++                     ::GetProcAddress(mod, "otoha_rime_is_readonly_notice"))
++               : nullptr;
++  }();
++  return fn;
++}
++
++static OtohaSetSensitiveFn GetOtohaSetSensitiveFn() {
++  static OtohaSetSensitiveFn fn = []() -> OtohaSetSensitiveFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaSetSensitiveFn>(
++                     ::GetProcAddress(mod, "otoha_rime_set_sensitive"))
++               : nullptr;
++  }();
++  return fn;
++}
++
++static OtohaQueryLayoutVerticalFn GetOtohaQueryLayoutVerticalFn() {
++  static OtohaQueryLayoutVerticalFn fn = []() -> OtohaQueryLayoutVerticalFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaQueryLayoutVerticalFn>(
++                     ::GetProcAddress(mod, "otoha_rime_query_layout_vertical"))
++               : nullptr;
++  }();
++  return fn;
++}
++
++static OtohaRevealHintFn GetOtohaRevealHintFn() {
++  static OtohaRevealHintFn fn = []() -> OtohaRevealHintFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaRevealHintFn>(
++                     ::GetProcAddress(mod, "otoha_rime_reveal_hint"))
++               : nullptr;
++  }();
++  return fn;
++}
++
  static void CleanOldLogs() {
    char ymd[12] = {0};
    time_t now = time(NULL);
@@ -51,7 +98,7 @@ index 3f4e59d..d184bfb 100644
    std::string dir = WeaselLogPath().string();
    if (!fs::exists(fs::path(dir)))
      return;
-@@ -137,7 +172,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -137,7 +219,7 @@ void RimeWithWeaselHandler::_Setup() {
    weasel_traits.distribution_name = distribution_name.c_str();
    weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
    weasel_traits.distribution_version = WEASEL_VERSION;
@@ -60,28 +107,85 @@ index 3f4e59d..d184bfb 100644
    std::string log_dir = WeaselLogPath().u8string();
    weasel_traits.log_dir = log_dir.c_str();
    rime_api->setup(&weasel_traits);
-@@ -311,6 +346,12 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+@@ -311,6 +393,35 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
    if (m_disabled)
      return FALSE;
    RimeSessionId session_id = to_session_id(ipc_id);
-+  // 必须在 process_key 外部同步 page_size，避免 ApplySchema 在处理器迭代期间销毁 OtohaProcessor。
++  // 停手 `⇥` 轻提示定时器轮询哨兵：不送入键盘处理器，仅在待揭示时刷新候选并返回
++  if (session_id && keyEvent.keycode == 0 && keyEvent.mask == OTOHA_HINT_POLL_MASK) {
++    if (auto fn = GetOtohaRevealHintFn(); fn && fn(static_cast<uintptr_t>(session_id), 0)) {
++      _Respond(ipc_id, eat);
++      _UpdateUI(ipc_id);
++      return TRUE;
++    }
++    return FALSE;
++  }
++  // 必须在 process_key 外部同步 page_size 与候选栏横竖排布局，避免 ApplySchema 销毁 OtohaProcessor
 +  if (session_id && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
 +    if (auto fn = GetOtohaSyncPageSizeFn()) {
 +      fn(static_cast<uintptr_t>(session_id));
++    }
++    if (auto lfn = GetOtohaQueryLayoutVerticalFn()) {
++      int vertical = lfn(static_cast<uintptr_t>(session_id));
++      if (vertical == 0 || vertical == 1) {
++        SessionStatus& ss = get_session_status(ipc_id);
++        UIStyle::LayoutType desired =
++            vertical ? UIStyle::LAYOUT_VERTICAL : UIStyle::LAYOUT_HORIZONTAL;
++        if (ss.style.layout_type != desired) {
++          ss.style.layout_type = desired;
++          if (m_ui)
++            m_ui->style().layout_type = desired;
++          ss.__synced = false;
++        }
++      }
 +    }
 +  }
    Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                         expand_ibus_modifier(keyEvent.mask));
    // vim_mode when keydown only
-@@ -390,12 +431,26 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+@@ -358,7 +469,14 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
+              << ", index = " << index;
+   if (m_disabled)
+     return;
+-  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
++  RimeSessionId session_id = to_session_id(ipc_id);
++  // 离线或无模型只读提示态下拦截鼠标点选候选，防止提示文案误上屏
++  if (session_id) {
++    if (auto fn = GetOtohaIsReadonlyNoticeFn(); fn && fn(static_cast<uintptr_t>(session_id))) {
++      return;
++    }
++  }
++  rime_api->select_candidate_on_current_page(session_id, index);
+ }
+ 
+ bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
+@@ -390,12 +508,44 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
               << ", client_caps = " << client_caps;
    if (m_disabled)
      return;
 +  if (ipc_id) {
-+    if (auto fn = GetOtohaSyncPageSizeFn()) {
-+      auto it = m_session_status_map.find(ipc_id);
-+      if (it != m_session_status_map.end() && it->second.session_id)
-+        fn(static_cast<uintptr_t>(it->second.session_id));
++    auto it = m_session_status_map.find(ipc_id);
++    if (it != m_session_status_map.end() && it->second.session_id) {
++      const uintptr_t sid = static_cast<uintptr_t>(it->second.session_id);
++      if (auto sfn = GetOtohaSetSensitiveFn()) {
++        sfn(sid, (client_caps & OTOHA_CLIENT_CAP_SENSITIVE) != 0 ? 1 : 0);
++      }
++      if (auto fn = GetOtohaSyncPageSizeFn()) {
++        fn(sid);
++      }
++      if (auto lfn = GetOtohaQueryLayoutVerticalFn()) {
++        int vertical = lfn(sid);
++        if (vertical == 0 || vertical == 1) {
++          UIStyle::LayoutType desired =
++              vertical ? UIStyle::LAYOUT_VERTICAL : UIStyle::LAYOUT_HORIZONTAL;
++          if (it->second.style.layout_type != desired) {
++            it->second.style.layout_type = desired;
++            if (m_ui)
++              m_ui->style().layout_type = desired;
++            it->second.__synced = false;
++          }
++        }
++      }
 +    }
 +  }
    _UpdateUI(ipc_id);
@@ -100,7 +204,7 @@ index 3f4e59d..d184bfb 100644
    if (m_ui)
      m_ui->Hide();
    m_active_session = 0;
-@@ -496,7 +551,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
+@@ -496,7 +646,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
  }
  
  void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
@@ -110,7 +214,7 @@ index 3f4e59d..d184bfb 100644
    cinfo.candies.resize(ctx.menu.num_candidates);
    cinfo.comments.resize(ctx.menu.num_candidates);
    cinfo.labels.resize(ctx.menu.num_candidates);
-@@ -515,6 +571,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
+@@ -515,6 +666,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
        cinfo.labels[i].str = std::to_wstring((i + 1) % 10);
      }
    }
@@ -133,7 +237,7 @@ index 3f4e59d..d184bfb 100644
    cinfo.highlighted = ctx.menu.highlighted_candidate_index;
    cinfo.currentPage = ctx.menu.page_no;
    cinfo.is_last_page = ctx.menu.is_last_page;
-@@ -555,7 +627,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -555,7 +722,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
  }
  
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -142,7 +246,7 @@ index 3f4e59d..d184bfb 100644
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -738,14 +810,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -738,14 +905,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -160,7 +264,7 @@ index 3f4e59d..d184bfb 100644
      }
    } else if (m_message_type == "schema") {
      tips = /*L"【" + */ status.schema_name /* + L"】"*/;
-@@ -866,7 +938,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -866,7 +1033,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
            break;
          case UIStyle::PREVIEW_ALL:
            CandidateInfo cinfo;
@@ -169,7 +273,7 @@ index 3f4e59d..d184bfb 100644
            std::string topush = std::string("ctx.preedit=") +
                                 escape_string<char>(ctx.composition.preedit) +
                                 "  [";
-@@ -910,7 +982,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -910,7 +1077,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
        CandidateInfo cinfo;
        std::wstringstream ss;
        boost::archive::text_woarchive oa(ss);
@@ -178,7 +282,7 @@ index 3f4e59d..d184bfb 100644
  
        oa << cinfo;
  
-@@ -1471,7 +1543,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
+@@ -1471,7 +1638,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
      }
      if (ctx.menu.num_candidates) {
        CandidateInfo& cinfo(weasel_context.cinfo);
@@ -313,6 +417,23 @@ index 61823d4..f98b72a 100644
 +      os.cp(path.join(target:targetdir(), "OtohaWeaselDeployer.pdb"), "$(projectdir)/output")
      end
    end)
+diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
+index 26122ad..94da682 100644
+--- a/WeaselIPC/WeaselClientImpl.cpp
++++ b/WeaselIPC/WeaselClientImpl.cpp
+@@ -130,7 +130,11 @@ void ClientImpl::UpdateInputPosition(RECT const& rc) {
+ }
+ 
+ void ClientImpl::FocusIn() {
+-  DWORD client_caps = 0; /* TODO */
++  DWORD client_caps = 0;
++  HWND focused = ::GetFocus();
++  if (focused && (::GetWindowLongW(focused, GWL_STYLE) & ES_PASSWORD) != 0) {
++    client_caps |= 0x80000000u;
++  }
+   _SendMessage(WEASEL_IPC_FOCUS_IN, client_caps, session_id);
+ }
+ 
 diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
 index 11225c4..5c081da 100644
 --- a/WeaselIPCServer/WeaselServerImpl.cpp
@@ -773,6 +894,222 @@ index c5d28b9..d9f9369 100644
 +    0x1a83,
 +    0x4e52,
 +    {0x9d, 0x06, 0x8b, 0x3c, 0x7f, 0x2e, 0x4a, 0x91}};
+diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
+index c885ddd..bccba97 100644
+--- a/WeaselTSF/KeyEventSink.cpp
++++ b/WeaselTSF/KeyEventSink.cpp
+@@ -1,9 +1,156 @@
+ #include "stdafx.h"
+ #include "WeaselIPC.h"
+ #include "WeaselTSF.h"
++#include <InputScope.h>
+ #include <KeyEvent.h>
+ #include "CandidateList.h"
+ 
++namespace {
++// TSF GUID_PROP_INPUTSCOPE 标准常量（避免额外链接依赖）
++static const GUID kGuidPropInputScope = {
++    0x1713dd5a,
++    0x68e7,
++    0x4a5b,
++    {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
++
++class CPasswordCheckEditSession : public ITfEditSession {
++ public:
++  explicit CPasswordCheckEditSession(ITfContext* pContext)
++      : _cRef(1), _pContext(pContext), _isPassword(false) {}
++
++  STDMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override {
++    if (!ppvObj) return E_INVALIDARG;
++    *ppvObj = nullptr;
++    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
++      *ppvObj = static_cast<ITfEditSession*>(this);
++      AddRef();
++      return S_OK;
++    }
++    return E_NOINTERFACE;
++  }
++  STDMETHODIMP_(ULONG) AddRef() override { return ++_cRef; }
++  STDMETHODIMP_(ULONG) Release() override {
++    LONG r = --_cRef;
++    if (r == 0) delete this;
++    return r;
++  }
++
++  STDMETHODIMP DoEditSession(TfEditCookie ec) override {
++    if (!_pContext) return S_OK;
++    com_ptr<ITfProperty> prop;
++    if (FAILED(_pContext->GetProperty(kGuidPropInputScope, &prop)) || !prop) {
++      return S_OK;
++    }
++    TF_SELECTION sel = {};
++    ULONG fetched = 0;
++    if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
++        fetched == 0 || !sel.range) {
++      return S_OK;
++    }
++    VARIANT var;
++    ::VariantInit(&var);
++    if (SUCCEEDED(prop->GetValue(ec, sel.range, &var)) && var.vt == VT_UNKNOWN && var.punkVal) {
++      com_ptr<ITfInputScope> scope;
++      if (SUCCEEDED(var.punkVal->QueryInterface(__uuidof(ITfInputScope),
++                                                reinterpret_cast<void**>(&scope))) &&
++          scope) {
++        InputScope* scopes = nullptr;
++        UINT count = 0;
++        if (SUCCEEDED(scope->GetInputScopes(&scopes, &count)) && scopes) {
++          for (UINT i = 0; i < count; ++i) {
++            if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD) {
++              _isPassword = true;
++              break;
++            }
++          }
++          ::CoTaskMemFree(scopes);
++        }
++      }
++    }
++    ::VariantClear(&var);
++    sel.range->Release();
++    return S_OK;
++  }
++
++  bool is_password() const { return _isPassword; }
++
++ private:
++  LONG _cRef;
++  com_ptr<ITfContext> _pContext;
++  bool _isPassword;
++};
++
++static std::map<UINT_PTR, WeaselTSF*> g_otohaHintTimers;
++
++static VOID CALLBACK OtohaHintTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD) {
++  auto it = g_otohaHintTimers.find(idEvent);
++  if (it == g_otohaHintTimers.end()) {
++    ::KillTimer(NULL, idEvent);
++    return;
++  }
++  WeaselTSF* self = it->second;
++  g_otohaHintTimers.erase(it);
++  ::KillTimer(NULL, idEvent);
++  if (self) {
++    self->_OnHintTimer();
++  }
++}
++}  // namespace
++
++bool WeaselTSF::_IsPasswordInput(ITfContext* pContext) {
++  HWND focused = ::GetFocus();
++  if (focused && (::GetWindowLongW(focused, GWL_STYLE) & ES_PASSWORD) != 0) {
++    return true;
++  }
++  if (!pContext) {
++    return false;
++  }
++  com_ptr<CPasswordCheckEditSession> session;
++  session.Attach(new CPasswordCheckEditSession(pContext));
++  HRESULT hrSession = E_FAIL;
++  if (SUCCEEDED(pContext->RequestEditSession(_tfClientId, session,
++                                             TF_ES_SYNC | TF_ES_READ, &hrSession)) &&
++      SUCCEEDED(hrSession)) {
++    return session->is_password();
++  }
++  return false;
++}
++
++void WeaselTSF::_CancelHintTimer() {
++  if (_hintTimerId != 0) {
++    g_otohaHintTimers.erase(_hintTimerId);
++    ::KillTimer(NULL, _hintTimerId);
++    _hintTimerId = 0;
++  }
++  _hintContext = nullptr;
++}
++
++void WeaselTSF::_ScheduleHintTimer(ITfContext* pContext) {
++  _CancelHintTimer();
++  if (!_status.composing || !pContext) {
++    return;
++  }
++  UINT_PTR id = ::SetTimer(NULL, 0, 420, OtohaHintTimerProc);
++  if (id != 0) {
++    _hintTimerId = id;
++    _hintContext = pContext;
++    g_otohaHintTimers[id] = this;
++  }
++}
++
++void WeaselTSF::_OnHintTimer() {
++  _hintTimerId = 0;
++  com_ptr<ITfContext> ctx = _hintContext;
++  _hintContext = nullptr;
++  if (!_status.composing || !ctx || !_EnsureServerConnected()) {
++    return;
++  }
++  weasel::KeyEvent poll_ev(0, 0x8000);
++  if (m_client.ProcessKeyEvent(poll_ev)) {
++    _UpdateComposition(ctx);
++  }
++}
++
+ static weasel::KeyEvent prevKeyEvent;
+ static BOOL prevfEaten = FALSE;
+ static int keyCountToSimulate = 0;
+@@ -66,6 +213,7 @@ STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
+   if (fForeground)
+     m_client.FocusIn();
+   else {
++    _CancelHintTimer();
+     m_client.FocusOut();
+     _AbortComposition();
+   }
+@@ -88,14 +236,23 @@ STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
+                                 LPARAM lParam,
+                                 BOOL* pfEaten) {
+   _fTestKeyUpPending = FALSE;
++  if (_IsPasswordInput(pContext)) {
++    _CancelHintTimer();
++    _AbortComposition();
++    *pfEaten = FALSE;
++    return S_OK;
++  }
+   if (_fTestKeyDownPending) {
+     *pfEaten = TRUE;
+     return S_OK;
+   }
++  _CancelHintTimer();
+   _ProcessKeyEvent(wParam, lParam, pfEaten);
+   _UpdateComposition(pContext);
+-  if (*pfEaten)
++  if (*pfEaten) {
+     _fTestKeyDownPending = TRUE;
++    _ScheduleHintTimer(pContext);
++  }
+   return S_OK;
+ }
+ 
+@@ -104,12 +261,21 @@ STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
+                             LPARAM lParam,
+                             BOOL* pfEaten) {
+   _fTestKeyUpPending = FALSE;
++  if (_IsPasswordInput(pContext)) {
++    _CancelHintTimer();
++    _AbortComposition();
++    *pfEaten = FALSE;
++    return S_OK;
++  }
+   if (_fTestKeyDownPending) {
+     _fTestKeyDownPending = FALSE;
+     *pfEaten = TRUE;
+   } else {
++    _CancelHintTimer();
+     _ProcessKeyEvent(wParam, lParam, pfEaten);
+     _UpdateComposition(pContext);
++    if (*pfEaten)
++      _ScheduleHintTimer(pContext);
+   }
+   return S_OK;
+ }
 diff --git a/WeaselTSF/LanguageBar.cpp b/WeaselTSF/LanguageBar.cpp
 index a03b615..ca28d4f 100644
 --- a/WeaselTSF/LanguageBar.cpp
@@ -826,10 +1163,27 @@ index 69dccc5..6b9b2ee 100644
          memcpy(achFileName, wrapperPath, MAX_PATH);
        }
 diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
-index 590d3b8..28563ad 100644
+index 590d3b8..bdb0ad8 100644
 --- a/WeaselTSF/WeaselTSF.cpp
 +++ b/WeaselTSF/WeaselTSF.cpp
-@@ -239,7 +239,7 @@ bool WeaselTSF::_EnsureServerConnected() {
+@@ -95,6 +95,7 @@ STDAPI WeaselTSF::Activate(ITfThreadMgr* pThreadMgr, TfClientId tfClientId) {
+ }
+ 
+ STDAPI WeaselTSF::Deactivate() {
++  _CancelHintTimer();
+   m_client.EndSession();
+ 
+   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
+@@ -170,7 +171,7 @@ ExitError:
+ 
+ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+   std::wstring _ToggleImeOnOpenClose{};
+-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
++  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Otoha\\Weasel",
+                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
+   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+   if (m_client.Echo()) {
+@@ -239,7 +240,7 @@ bool WeaselTSF::_EnsureServerConnected() {
      _Reconnect();
      retry++;
      if (retry >= 6) {
@@ -838,6 +1192,28 @@ index 590d3b8..28563ad 100644
        if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS) {
          std::wstring dir = _GetRootDir();
          std::thread th([dir, this]() {
+diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
+index 696d3cc..81214bd 100644
+--- a/WeaselTSF/WeaselTSF.h
++++ b/WeaselTSF/WeaselTSF.h
+@@ -170,6 +170,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+   BOOL _InitKeyEventSink();
+   void _UninitKeyEventSink();
+   void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
++  bool _IsPasswordInput(ITfContext* pContext);
++  void _ScheduleHintTimer(ITfContext* pContext);
++  void _CancelHintTimer();
++  void _OnHintTimer();
+ 
+   BOOL _InitPreservedKey();
+   void _UninitPreservedKey();
+@@ -233,4 +237,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+   BOOL _async_edit = false;
+   BOOL _committed = false;
+   BOOL _isToOpenClose = false;
++  UINT_PTR _hintTimerId = 0;
++  com_ptr<ITfContext> _hintContext;
+ };
 diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
 index 3257ea6..9a120f2 100644
 --- a/WeaselTSF/WeaselTSF.vcxproj

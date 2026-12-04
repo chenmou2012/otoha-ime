@@ -491,14 +491,7 @@ pub(super) fn compose_partial_tail(
                             Some(
                                 py_vec
                                     .iter()
-                                    .enumerate()
-                                    .map(|(i, s)| {
-                                        if locked[i] {
-                                            vec![s.clone()]
-                                        } else {
-                                            expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex)
-                                        }
-                                    })
+                                    .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
                                     .collect(),
                             )
                         } else {

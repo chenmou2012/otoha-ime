@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /** 累计活跃里程碑、零明文隐私状态与脱敏 JSON / CSV 导出操作条。 */
 import { ref } from "vue";
-import { Check, Download, Trash2 } from "lucide-vue-next";
+import { Check, Download, Share2, Trash2 } from "lucide-vue-next";
 import type { StatsOverview } from "../../types/runtime";
 
 defineProps<{ overview: StatsOverview }>();
 
 const emit = defineEmits<{
   (e: "export", format: "json" | "csv"): void;
+  (e: "share-card"): void;
   (e: "reset"): void;
 }>();
 
@@ -55,6 +56,14 @@ function handleReset() {
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-[3px] border border-primary/50 bg-primary-bg px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary hover:text-text-on-color"
+        @click="emit('share-card')"
+      >
+        <Share2 class="h-3 w-3" />
+        分享卡片
+      </button>
       <button
         type="button"
         class="inline-flex items-center gap-1.5 rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1 text-xs text-text hover:border-primary hover:text-primary"

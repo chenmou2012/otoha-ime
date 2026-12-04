@@ -11,7 +11,7 @@ pub use crate::package::manifest::{
     EncoderEngramSpec as EncoderEngram, EngramSpec as Engram, ModelConfig as Config,
     OmpManifest as Manifest,
 };
-pub use beam::Model;
+pub use beam::{BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY, Model};
 pub use engram::{
     ALT_EQUAL_LEN_TIEBREAK, EXTRA_SYLLABLE_PENALTY, MULTIPATH_PRIMARY_SCORE_THRESHOLD, hashes,
     merge_multi_path_hypotheses,

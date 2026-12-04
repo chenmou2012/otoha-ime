@@ -117,6 +117,112 @@ OTOHA_RIME_EXPORT void otoha_rime_sync_page_size(uintptr_t id) noexcept {
   }
 }
 
+/// 轻量 C ABI 导出：检查当前页是否存在离线/无模型只读提示项，供 Weasel 鼠标点选拦截使用。
+OTOHA_RIME_EXPORT int otoha_rime_is_readonly_notice(uintptr_t id) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session || !is_otoha_schema(session->schema())) return 0;
+    auto* ctx = session->context();
+    if (!ctx || !ctx->HasMenu()) return 0;
+    if (auto sel = ctx->GetSelectedCandidate()) {
+      const std::string t = rime::Candidate::GetGenuineCandidate(sel)->type();
+      if (otoha::is_readonly_notice_type(t)) return 1;
+    }
+    const auto& seg = ctx->composition().back();
+    if (seg.menu) {
+      if (auto c0 = seg.menu->GetCandidateAt(0)) {
+        const std::string t = rime::Candidate::GetGenuineCandidate(c0)->type();
+        if (otoha::is_readonly_notice_type(t)) return 1;
+      }
+    }
+    return 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+/// 轻量 C ABI 导出：同步 TSF 密码框/敏感控件状态至会话属性与 OtohaRuntime 隐私门控。
+OTOHA_RIME_EXPORT void otoha_rime_set_sensitive(uintptr_t id, int sensitive) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session) return;
+    auto* ctx = session->context();
+    if (!ctx) return;
+    auto& st = get_context_state(ctx, nullptr);
+    const bool is_sens = (sensitive != 0);
+    st.sensitive = is_sens;
+    ctx->set_property("otoha_sensitive", is_sens ? "1" : "0");
+    if (is_sens) {
+      g_rt.sync_privacy(st, true, false);
+      st.quotes.reset();
+      st.en_turn_chars = 0;
+      st.en_turn_last_us = 0;
+      st.pending_early_switch = 0;
+      st.active_app.clear();
+      st.clear_all();
+    }
+  } catch (...) {
+  }
+}
+
+/// 轻量 C ABI 导出：查询当前 Otoha 候选栏方向配置（1=vertical，0=horizontal，-1=非 Otoha 方案）。
+OTOHA_RIME_EXPORT int otoha_rime_query_layout_vertical(uintptr_t id) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session || !is_otoha_schema(session->schema())) return -1;
+    (void)g_rt.ensure_synced(false);
+    return (g_rt.cfg.candidate_nav_mode == "vertical") ? 1 : 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+/// 轻量 C ABI 导出：供 Weasel 停手定时器揭示低分差 `⇥` 轻提示（`generation == 0` 时按已过延迟判断）。
+OTOHA_RIME_EXPORT int otoha_rime_reveal_hint(uintptr_t id, uint64_t generation) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session || !is_otoha_schema(session->schema())) return 0;
+    auto* ctx = session->context();
+    if (!ctx || ctx->input().empty() || ctx->caret_pos() != ctx->input().size() ||
+        ctx->composition().empty()) {
+      return 0;
+    }
+    auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
+    if (it == g_rt.contexts.end()) return 0;
+    auto& st = it->second;
+    if (!st.hint_eligible || st.hint_revealed || st.hint_delay_ms <= 0 || st.cycle_index != 0) {
+      return 0;
+    }
+    if (generation != 0 && st.hint_generation != generation) return 0;
+    if (generation == 0 && st.hint_armed_at_us > 0) {
+      const int64_t elapsed_ms = (now_us() - st.hint_armed_at_us) / 1000;
+      if (elapsed_ms + 40 < static_cast<int64_t>(st.hint_delay_ms)) return 0;
+    }
+    const auto& last_seg = ctx->composition().back();
+    if (last_seg.end != ctx->input().size() || last_seg.HasTag("punct")) return 0;
+    std::string confirmed;
+    for (const auto& s : ctx->composition()) {
+      if (s.end <= last_seg.start) {
+        if (auto c = s.GetSelectedCandidate()) confirmed += c->text();
+      }
+    }
+    if (!st.matches_cycle(ctx->input(), last_seg.start, confirmed)) return 0;
+    st.hint_revealed = true;
+    st.saw_hint_shown = true;
+    st.cycle_refresh_pending = true;
+    if (ctx->RefreshNonConfirmedComposition()) return 1;
+    st.hint_revealed = false;
+    st.cycle_refresh_pending = false;
+    return 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
 OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message) noexcept {
   static thread_local std::string reply;
   try {

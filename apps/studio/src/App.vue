@@ -474,6 +474,7 @@ onBeforeUnmount(() => {
             :loading="runtime.loadingStats.value"
             :stats-enabled="runtime.config.value?.stats_enabled ?? true"
             :online="runtime.online.value"
+            :runtime-version="runtime.status.value?.runtime_version ?? ''"
             @update:range="runtime.handleRangeChange"
             @refresh="runtime.refreshStats"
             @enable-stats="runtime.patchConfig({ stats_enabled: true }, '已恢复零明文统计采集')"

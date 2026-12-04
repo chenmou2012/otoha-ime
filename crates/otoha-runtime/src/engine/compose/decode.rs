@@ -10,7 +10,10 @@ use super::{
 use crate::{
     engine::{
         lexicon::Lexicon,
-        neural::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
+        neural::{
+            BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY,
+            MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses,
+        },
         pinyin::{
             ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path_with_learning,
             exact_active_learned_mask, expand_fuzzy_syllables,
@@ -68,7 +71,7 @@ pub(super) fn prepare_decode_plan(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn predict_cached_path(
+pub(super) fn predict_cached_path(
     syls: &[ParsedSyllable],
     prefix: Option<&str>,
     budget: Duration,
@@ -86,29 +89,29 @@ fn predict_cached_path(
     let py_vec: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
     out.ran_neural = true;
     let mut lock_fp = 0u64;
-    let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
-        let locked = exact_active_learned_mask(&py_vec, learning);
-        for (i, &is_locked) in locked.iter().enumerate() {
-            if is_locked && i < 64 {
-                lock_fp |= 1u64 << i;
+    let (fuzzy_alts, fuzzy_penalties): (Option<Vec<Vec<String>>>, Option<Vec<f32>>) =
+        if cfg.fuzzy_pinyin.is_active() {
+            let locked = exact_active_learned_mask(&py_vec, learning);
+            let mut penalties = Vec::with_capacity(py_vec.len());
+            for (i, &is_locked) in locked.iter().enumerate() {
+                if is_locked && i < 64 {
+                    lock_fp |= 1u64 << i;
+                }
+                penalties.push(if is_locked {
+                    BEAM_FUZZY_LEARNED_SPAN_PENALTY
+                } else {
+                    BEAM_FUZZY_SUBST_PENALTY
+                });
             }
-        }
-        Some(
-            py_vec
+            // 解码端保留完整模糊音候选用字并按位置施加软先验惩罚，不再硬锁死强语境模糊纠错
+            let alts = py_vec
                 .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    if locked[i] {
-                        vec![s.clone()]
-                    } else {
-                        expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex)
-                    }
-                })
-                .collect(),
-        )
-    } else {
-        None
-    };
+                .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
+                .collect();
+            (Some(alts), Some(penalties))
+        } else {
+            (None, None)
+        };
     let bias_plan = learning
         .and_then(|idx| model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref()));
     let bias_fp = bias_plan
@@ -125,6 +128,7 @@ fn predict_cached_path(
     let res = model.predict_with_bias(
         &py_vec,
         fuzzy_alts.as_deref(),
+        fuzzy_penalties.as_deref(),
         prefix,
         bias_plan.as_ref(),
         || is_cancelled() || received_at.elapsed() > budget,

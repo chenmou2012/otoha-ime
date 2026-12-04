@@ -109,6 +109,7 @@ struct ContextState {
   bool hint_revealed = false;
   int hint_delay_ms = 400;
   uint64_t hint_generation = 0;
+  int64_t hint_armed_at_us = 0;
 
   // 本轮上屏周期的纯数字按键遥测（不记录明文按键字符）
   uint64_t keystrokes = 0;

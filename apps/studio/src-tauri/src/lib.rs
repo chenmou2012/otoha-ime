@@ -90,6 +90,8 @@ pub fn run() {
             commands::launch_windows_uninstaller,
             commands::dismiss_announcement,
             commands::open_external_url,
+            commands::save_share_card_file,
+            commands::open_share_card_dir,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Otoha Studio 桌面应用失败");
