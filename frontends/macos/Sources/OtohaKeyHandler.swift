@@ -57,7 +57,10 @@ extension OtohaInputController {
                     }
                     recentAsciiTail.removeAll()
                 } else if keyCode == 51 { // Backspace
-                    if enTurnChars > 0 { enTurnChars -= 1 }
+                    if enTurnChars > 0 {
+                        enTurnChars -= 1
+                        if enTurnChars == 0 { enTurnLastTime = 0 }
+                    }
                     recentAsciiTail.removeAll()
                 } else if chars.count == 1, let ch = chars.first, ch.isASCII,
                           let ascii = ch.asciiValue, ascii >= 0x21 && ascii < 0x7F
@@ -82,6 +85,8 @@ extension OtohaInputController {
         if mods == [.control] && (keyCode == 47 || charsIgnoring == ".") {
             shared.asciiPunct.toggle()
             lastKeyWasDigit = false
+            resetQuotes()
+            recentAsciiTail.removeAll()
             let anchor = queryAnchorRect(client: client)
             shared.modeToast.show(
                 label: shared.asciiPunct ? "." : "。",
@@ -94,10 +99,11 @@ extension OtohaInputController {
         let isBackspace = (keyCode == 51)
         let isForwardDelete = (keyCode == 117)
         let isWordBackspace = !raw.isEmpty && isBackspace && (mods == [.control] || mods == [.option])
-        // 原地遗忘自学习候选快捷键：Control+ForwardDelete、Shift+ForwardDelete 或 Shift+Backspace
-        let isForgetCandidateKey = !raw.isEmpty
-            && ((isForwardDelete && (mods == [.control] || mods == [.shift]))
-                || (isBackspace && mods == [.shift]))
+        // 原地遗忘自学习候选快捷键：Control+ForwardDelete、Shift+ForwardDelete、Control+Shift+ForwardDelete 或 Shift+Backspace
+        let isForwardDeleteForget = !raw.isEmpty && isForwardDelete
+            && (mods == [.control] || mods == [.shift] || mods == [.control, .shift])
+        let isShiftBackspaceForget = !raw.isEmpty && isBackspace && mods == [.shift]
+        let isForgetCandidateKey = isForwardDeleteForget || isShiftBackspaceForget
 
         // 存在 Command / Control / Option 快捷键时（除组句期按音节退格与原地遗忘外）直接透传给宿主应用
         if !mods.intersection([.command, .control, .option]).isEmpty && !isWordBackspace && !isForgetCandidateKey {
@@ -178,8 +184,20 @@ extension OtohaInputController {
             return true
         }
 
-        if isForgetCandidateKey {
+        if isForwardDeleteForget {
             _ = forgetHighlightedCandidate(client: client)
+            return true
+        }
+        if isShiftBackspaceForget {
+            // 仅当当前高亮候选为自学习词条时原地遗忘，否则平滑退化为普通退格
+            if !readonlyNotice, highlightedIndex >= 0, highlightedIndex < candidates.count,
+               let pyKey = candidates[highlightedIndex].learnedPinyinKey, !pyKey.isEmpty,
+               let word = candidates[highlightedIndex].learnedWord, !word.isEmpty
+            {
+                _ = forgetHighlightedCandidate(client: client)
+                return true
+            }
+            handleBackspace(wordDelete: false, client: client)
             return true
         }
 
@@ -220,9 +238,15 @@ extension OtohaInputController {
         let horiz = shared.config.candidateNavMode != "vertical"
         if !horiz {
             let clampedSegStart = min(segStart, raw.utf8.count)
-            let cur = min(max(cursor, clampedSegStart), raw.utf8.count)
+            var minCursor = clampedSegStart
+            if clampedSegStart == 0 && raw.hasPrefix("=") {
+                minCursor = 1
+            } else if clampedSegStart == 0 && (raw.hasPrefix("u+") || raw.hasPrefix("U+")) {
+                minCursor = 2
+            }
+            let cur = min(max(cursor, minCursor), raw.utf8.count)
             if keyCode == 123 { // Left
-                if cur > clampedSegStart {
+                if cur > minCursor {
                     cursor = cur - 1
                     renderPanel(client: client)
                 }
@@ -236,8 +260,8 @@ extension OtohaInputController {
                 return true
             }
             if keyCode == 115 { // Home
-                if cur != clampedSegStart {
-                    cursor = clampedSegStart
+                if cur != minCursor {
+                    cursor = minCursor
                     renderPanel(client: client)
                 }
                 return true
@@ -423,6 +447,7 @@ extension OtohaInputController {
                 }
                 selectCandidate(at: highlightedIndex, client: client, trailingPunct: String(ch), punctAutoCommit: false)
                 lastKeyWasDigit = (ch >= "0" && ch <= "9")
+                OtohaText.recordRecentAsciiTail(&recentAsciiTail, committedAscii: String(ch))
                 return true
             }
         }

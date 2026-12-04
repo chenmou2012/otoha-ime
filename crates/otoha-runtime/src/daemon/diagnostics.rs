@@ -309,11 +309,11 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
                 )
             } else {
                 format!(
-                    "零明文统计 {} · 自动学习{}（{} 词 / {} 上下文）· 自定义短语 {} 条",
+                    "零明文统计 {} · 自动学习{}（已生效 {} / 观察中 {}）· 自定义短语 {} 条",
                     if stats_ok { "就绪" } else { "待首次写入" },
                     if learning_status.learning_enabled { "开启" } else { "已停用" },
-                    learning_status.phrase_count,
-                    learning_status.bigram_count,
+                    learning_status.active_count,
+                    learning_status.observing_count,
                     phrase_count
                 )
             },

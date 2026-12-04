@@ -2,6 +2,8 @@
 //
 // 许可证：GPL-3.0-or-later
 
+#include "client_core.h"
+#include "ipc_client.h"
 #include "preedit_utils.h"
 
 #include <cassert>
@@ -76,6 +78,27 @@ int main() {
     const std::string mixed = "A中😀";  // 1 + 3 + 4 = 8 字节，UTF-16 为 1 + 1 + 2 = 4 码元
     assert(otoha::utf8_prefix_to_utf16_len(mixed, mixed.size()) == 4);
     assert(otoha::utf8_prefix_to_utf16_len(mixed, 4) == 2);
+    // 落在多字节字符中间时向下回退到完整边界，不虚增码元计数
+    assert(otoha::utf8_prefix_to_utf16_len(mixed, 2) == 1);
+    assert(otoha::utf8_prefix_to_utf16_len(mixed, 5) == 2);
+  }
+
+  // 5. 跨平台应用标识归一化匹配与零化擦除
+  {
+    assert(otoha::app_id_matches("alacritty", "Alacritty.exe"));
+    assert(otoha::app_id_matches("WindowsTerminal.exe", "windowsterminal"));
+    assert(otoha::app_id_matches("Terminal", "com.apple.Terminal"));
+    assert(!otoha::app_id_matches("code", "xcode"));
+    otoha::LiveConfig cfg;
+    cfg.excluded_apps.insert("KeePassXC");
+    cfg.app_mode_overrides["Terminal"] = "en";
+    assert(cfg.is_app_excluded("keepassxc.exe"));
+    assert(cfg.is_app_excluded("org.keepassxc.KeePassXC"));
+    assert(cfg.lookup_app_mode_override("com.apple.Terminal") == "en");
+
+    std::string secret = "yin yu secret payload";
+    otoha::zeroize_string(secret);
+    assert(secret.empty());
   }
 
   std::cout << "test_common_utils passed\n";

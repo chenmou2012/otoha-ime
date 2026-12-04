@@ -52,7 +52,7 @@ pub async fn list_models() -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn switch_model(app: AppHandle, model_id: String) -> Result<Value, String> {
-    let res = ctl_ok(&["model", "switch", &model_id], None).await?;
+    let res = ctl_ok(&["model", "switch", "--", &model_id], None).await?;
     let _ = app.emit("otoha-updater-changed", ());
     sync_tray_async(&app).await;
     Ok(res)
@@ -60,7 +60,7 @@ pub async fn switch_model(app: AppHandle, model_id: String) -> Result<Value, Str
 
 #[tauri::command]
 pub async fn import_model(app: AppHandle, source_path: String) -> Result<Value, String> {
-    let res = ctl_ok(&["model", "import", &source_path], None).await?;
+    let res = ctl_ok(&["model", "import", "--", &source_path], None).await?;
     let _ = app.emit("otoha-updater-changed", ());
     sync_tray_async(&app).await;
     Ok(res)
@@ -158,7 +158,7 @@ pub async fn forget_learned_entry(
     pinyin_key: String,
     word: String,
 ) -> Result<Value, String> {
-    let res = ctl_ok(&["learning", "forget", &pinyin_key, &word], None).await?;
+    let res = ctl_ok(&["learning", "forget", "--", &pinyin_key, &word], None).await?;
     sync_tray_async(&app).await;
     Ok(res)
 }
@@ -187,7 +187,7 @@ pub async fn set_app_mode_override(
     target_app: String,
     mode: String,
 ) -> Result<Value, String> {
-    let res = ctl_ok(&["learning", "app-modes", "set", &target_app, &mode], None).await?;
+    let res = ctl_ok(&["learning", "app-modes", "set", "--", &target_app, &mode], None).await?;
     sync_tray_async(&app).await;
     let _ = app.emit("otoha-state-changed", ());
     Ok(res)
@@ -196,7 +196,7 @@ pub async fn set_app_mode_override(
 #[tauri::command]
 pub async fn reset_app_mode(app: AppHandle, target_app: Option<String>) -> Result<Value, String> {
     let res = if let Some(name) = target_app.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        ctl_ok(&["learning", "app-modes", "reset", name], None).await?
+        ctl_ok(&["learning", "app-modes", "reset", "--", name], None).await?
     } else {
         ctl_ok(&["learning", "app-modes", "reset"], None).await?
     };

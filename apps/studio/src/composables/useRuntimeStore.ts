@@ -134,23 +134,30 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     }
   }
 
+  let learnedReqSeq = 0;
+
   async function refreshLearnedEntries(query = "", limit = 100, offset = 0) {
+    const seq = ++learnedReqSeq;
     loadingLearned.value = true;
     try {
       const res = await api.listLearnedEntries(query, limit, offset);
+      if (seq !== learnedReqSeq) return;
       if (res.ok) {
         learnedPrivacyBlocked.value = Boolean(res.privacy_mode);
         learnedTotal.value = res.total ?? 0;
         learnedEntries.value = res.entries ?? [];
       }
       const st = await api.getLearningStatus();
+      if (seq !== learnedReqSeq) return;
       if (st.ok) {
         learningStatus.value = st.status;
       }
     } catch {
       // 忽略瞬时失败
     } finally {
-      loadingLearned.value = false;
+      if (seq === learnedReqSeq) {
+        loadingLearned.value = false;
+      }
     }
   }
 
@@ -306,13 +313,20 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   }
 
   async function patchConfig(patch: Partial<RuntimeConfig>, toastText?: string) {
-    if (!online.value) return;
     saving.value = true;
     try {
       const res = await api.updateConfig(patch);
       if (res.ok) {
         config.value = res.config;
         await refreshCore();
+        if (
+          patch.privacy_mode !== undefined ||
+          patch.learning_enabled !== undefined ||
+          patch.auto_app_mode_enabled !== undefined ||
+          patch.app_mode_overrides !== undefined
+        ) {
+          await Promise.all([refreshLearnedEntries(), refreshAppModes()]);
+        }
         if (toastText) notify(toastText);
       } else {
         notify(res.error || "配置更新失败");

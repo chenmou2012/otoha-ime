@@ -106,6 +106,28 @@ fn reject_symlink_or_non_file(path: &Path) -> Result<()> {
     }
 }
 
+/// 解析父目录真实路径并保留末级文件名原样，兼容 `$HOME` / `/tmp` 等合法祖先目录符号链接，
+/// 同时让 `SQLITE_OPEN_NOFOLLOW` 严格拦截末级数据库文件本身为符号链接的情况。
+fn resolve_safe_sqlite_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let Some(file_name) = path.file_name() else {
+            bail!("数据库路径缺少文件名: {}", path.display());
+        };
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canon_parent = fs::canonicalize(parent)
+            .with_context(|| format!("解析数据库父目录真实路径失败: {}", parent.display()))?;
+        Ok(canon_parent.join(file_name))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(path.to_path_buf())
+    }
+}
+
 fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -171,15 +193,19 @@ pub fn open_rw_database(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    reject_symlink_or_non_file(path)?;
+    let safe_path = resolve_safe_sqlite_path(path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in DB_SIDECAR_SUFFIXES {
+        reject_symlink_or_non_file(&sidecar_path(&safe_path, suffix))?;
+    }
     let conn = Connection::open_with_flags(
-        path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .with_context(|| format!("无法打开习惯学习数据库 {}", path.display()))?;
-    let _ = crate::storage::set_private_file_permissions(path);
+    .with_context(|| format!("无法打开习惯学习数据库 {}", safe_path.display()))?;
+    let _ = crate::storage::set_private_file_permissions(&safe_path);
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -189,7 +215,7 @@ pub fn open_rw_database(path: &Path) -> Result<Connection> {
     conn.execute_batch(SCHEMA_SQL)?;
     migrate_schema_and_cleanup(&conn)?;
     for suffix in DB_SIDECAR_SUFFIXES {
-        let sc = sidecar_path(path, suffix);
+        let sc = sidecar_path(&safe_path, suffix);
         if sc.exists() {
             let _ = crate::storage::set_private_file_permissions(&sc);
         }
@@ -205,8 +231,13 @@ pub fn open_existing_ro(path: &Path) -> Result<Option<Connection>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     }
+    let safe_path = resolve_safe_sqlite_path(path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in DB_SIDECAR_SUFFIXES {
+        reject_symlink_or_non_file(&sidecar_path(&safe_path, suffix))?;
+    }
     let conn = Connection::open_with_flags(
-        path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.execute_batch("PRAGMA busy_timeout = 1000;")?;
@@ -219,8 +250,9 @@ pub fn quarantine_if_corrupt(path: &Path) -> Result<Option<PathBuf>> {
         Ok(meta) if meta.file_type().is_file() => {}
         _ => return Ok(None),
     }
+    let safe_path = resolve_safe_sqlite_path(path)?;
     let probe = Connection::open_with_flags(
-        path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .and_then(|conn| {
@@ -320,6 +352,14 @@ pub fn load_index_from_conn(conn: &Connection) -> Result<LearningIndex> {
         Ok(exists != 0)
     };
 
+    if table_exists("forgotten_tombstones")? {
+        let mut stmt = conn.prepare("SELECT pinyin_key, word FROM forgotten_tombstones")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            index.tombstones.insert((row.get(0)?, row.get(1)?));
+        }
+    }
+
     if table_exists("learned_phrases")? {
         let has_v2 = has_column(conn, "learned_phrases", "required_count")?
             && has_column(conn, "learned_phrases", "reject_count")?
@@ -333,9 +373,14 @@ pub fn load_index_from_conn(conn: &Connection) -> Result<LearningIndex> {
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
+                let pinyin_key: String = row.get(0)?;
+                let word: String = row.get(1)?;
+                if index.tombstones.contains(&(pinyin_key.clone(), word.clone())) {
+                    continue;
+                }
                 let rec = LearnedPhraseRecord {
-                    pinyin_key: row.get(0)?,
-                    word: row.get(1)?,
+                    pinyin_key,
+                    word,
                     abbr_key: row.get(2)?,
                     explicit_count: row.get::<_, i64>(3)?.max(0) as u64,
                     default_count: row.get::<_, i64>(4)?.max(0) as u64,
@@ -358,9 +403,14 @@ pub fn load_index_from_conn(conn: &Connection) -> Result<LearningIndex> {
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
+                let pinyin_key: String = row.get(0)?;
+                let word: String = row.get(1)?;
+                if index.tombstones.contains(&(pinyin_key.clone(), word.clone())) {
+                    continue;
+                }
                 let rec = LearnedPhraseRecord {
-                    pinyin_key: row.get(0)?,
-                    word: row.get(1)?,
+                    pinyin_key,
+                    word,
                     abbr_key: row.get(2)?,
                     explicit_count: row.get::<_, i64>(3)?.max(0) as u64,
                     default_count: row.get::<_, i64>(4)?.max(0) as u64,
@@ -373,14 +423,6 @@ pub fn load_index_from_conn(conn: &Connection) -> Result<LearningIndex> {
                 };
                 index.insert_record(rec, now_ts);
             }
-        }
-    }
-
-    if table_exists("forgotten_tombstones")? {
-        let mut stmt = conn.prepare("SELECT pinyin_key, word FROM forgotten_tombstones")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            index.tombstones.insert((row.get(0)?, row.get(1)?));
         }
     }
 
@@ -410,10 +452,22 @@ pub fn load_index_from_conn(conn: &Connection) -> Result<LearningIndex> {
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
+            let raw_zh = row.get::<_, f64>(1)?;
+            let raw_en = row.get::<_, f64>(2)?;
+            let zh_score = if raw_zh.is_finite() {
+                raw_zh.clamp(0.0, 200.0)
+            } else {
+                0.0
+            };
+            let en_score = if raw_en.is_finite() {
+                raw_en.clamp(0.0, 200.0)
+            } else {
+                0.0
+            };
             let rec = AppModeRecord {
                 app: row.get(0)?,
-                zh_score: row.get::<_, f64>(1)?.max(0.0),
-                en_score: row.get::<_, f64>(2)?.max(0.0),
+                zh_score,
+                en_score,
                 learned_mode: row.get(3)?,
                 updated_at: row.get(4)?,
             };
@@ -456,6 +510,54 @@ pub enum PendingDelta {
     DeleteAppMode { app: String },
     /// 清空全部应用的自动中英文模式学习统计。
     ClearAllAppModes,
+}
+
+impl PendingDelta {
+    /// 擦除增量项中的敏感明文字段（隐私模式切换或丢弃过期批次时调用）。
+    pub fn zeroize_sensitive(&mut self) {
+        use zeroize::Zeroize;
+        match self {
+            Self::SyncPhrase(rec) => {
+                rec.pinyin_key.zeroize();
+                rec.word.zeroize();
+                rec.abbr_key.zeroize();
+                rec.origin.zeroize();
+            }
+            Self::AutoForgetPhrase { pinyin_key, word }
+            | Self::ForgetPhrase {
+                pinyin_key, word, ..
+            } => {
+                pinyin_key.zeroize();
+                word.zeroize();
+            }
+            Self::IncPickPair {
+                prev_pinyin,
+                prev_word,
+                curr_pinyin,
+                curr_word,
+                ..
+            }
+            | Self::DeletePickPair {
+                prev_pinyin,
+                prev_word,
+                curr_pinyin,
+                curr_word,
+            } => {
+                prev_pinyin.zeroize();
+                prev_word.zeroize();
+                curr_pinyin.zeroize();
+                curr_word.zeroize();
+            }
+            Self::SyncAppMode(rec) => {
+                rec.app.zeroize();
+                rec.learned_mode.zeroize();
+            }
+            Self::DeleteAppMode { app } => {
+                app.zeroize();
+            }
+            Self::ClearAllAppModes => {}
+        }
+    }
 }
 
 /// 将一批增量变更写入单个 `IMMEDIATE` 事务，并在超限时触发活动量减半衰减。
@@ -627,26 +729,24 @@ fn halve_phrases_if_over_limit(tx: &Transaction<'_>, limit: usize) -> Result<boo
         return Ok(false);
     }
     let low_water = limit - limit / 4;
-    loop {
-        tx.execute_batch(
-            "DELETE FROM learned_phrases WHERE explicit_count <= 1;
-             UPDATE learned_phrases SET explicit_count = max(1, explicit_count / 2);",
-        )?;
-        let now = table_row_count(tx, "learned_phrases")?;
-        if now <= low_water || now == 0 {
-            break;
-        }
-        // 极端情况下所有词条都已衰减到 1，按最旧更新时间淘汰到低水位
+    // 先清理未毕业的观察态，再对已毕业词条折半但保底不低于各自毕业门槛，避免触发 14 天批量误过期
+    tx.execute_batch(
+        "DELETE FROM learned_phrases WHERE explicit_count < required_count;
+         UPDATE learned_phrases
+         SET explicit_count = max(required_count, explicit_count / 2)
+         WHERE explicit_count >= required_count;",
+    )?;
+    let now = table_row_count(tx, "learned_phrases")?;
+    if now > low_water {
         let overflow = now.saturating_sub(low_water);
-        if overflow > 0 {
-            tx.execute(
-                "DELETE FROM learned_phrases WHERE rowid IN (
-                    SELECT rowid FROM learned_phrases ORDER BY updated_at ASC, rowid ASC LIMIT ?1
-                 )",
-                params![overflow as i64],
-            )?;
-            break;
-        }
+        tx.execute(
+            "DELETE FROM learned_phrases WHERE rowid IN (
+                SELECT rowid FROM learned_phrases
+                ORDER BY explicit_count ASC, updated_at ASC, rowid ASC
+                LIMIT ?1
+             )",
+            params![overflow as i64],
+        )?;
     }
     Ok(true)
 }

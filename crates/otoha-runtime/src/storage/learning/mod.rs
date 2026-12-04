@@ -27,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, RwLock, RwLockReadGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -81,6 +81,14 @@ struct FlushState {
     first_queued_at: Option<Instant>,
     stopping: bool,
     flush_now: bool,
+    generation: u64,
+}
+
+fn zeroize_and_clear_pending(pending: &mut Vec<PendingDelta>) {
+    for d in pending.iter_mut() {
+        d.zeroize_sensitive();
+    }
+    pending.clear();
 }
 
 /// 线程安全的用户习惯学习仓库（零网络依赖、延迟建库、后台批量落盘）。
@@ -89,6 +97,7 @@ pub struct LearningStore {
     index: Arc<RwLock<LearningIndex>>,
     sessions: Mutex<HashMap<u64, SessionContext>>,
     privacy_blocked: Arc<AtomicBool>,
+    flush_generation: Arc<AtomicU64>,
     flush_signal: Arc<(Mutex<FlushState>, Condvar)>,
     maintenance_lock: Arc<Mutex<()>>,
     writer_conn: Arc<Mutex<Option<Connection>>>,
@@ -113,6 +122,7 @@ impl LearningStore {
 
         let index = Arc::new(RwLock::new(initial_index));
         let privacy_blocked = Arc::new(AtomicBool::new(initial_privacy_mode));
+        let flush_generation = Arc::new(AtomicU64::new(0));
         let flush_signal = Arc::new((Mutex::new(FlushState::default()), Condvar::new()));
         let maintenance_lock = Arc::new(Mutex::new(()));
         let writer_conn = Arc::new(Mutex::new(None));
@@ -121,6 +131,7 @@ impl LearningStore {
             db_path.clone(),
             Arc::clone(&index),
             Arc::clone(&privacy_blocked),
+            Arc::clone(&flush_generation),
             Arc::clone(&flush_signal),
             Arc::clone(&maintenance_lock),
             Arc::clone(&writer_conn),
@@ -131,6 +142,7 @@ impl LearningStore {
             index,
             sessions: Mutex::new(HashMap::new()),
             privacy_blocked,
+            flush_generation,
             flush_signal,
             maintenance_lock,
             writer_conn,
@@ -167,9 +179,11 @@ impl LearningStore {
             self.flush_blocking();
             let _maint = self.maintenance_lock.lock().unwrap();
             self.privacy_blocked.store(true, Ordering::Release);
+            let next_gen = self.flush_generation.fetch_add(1, Ordering::AcqRel) + 1;
             {
                 let mut st = self.flush_signal.0.lock().unwrap();
-                st.pending.clear();
+                st.generation = next_gen;
+                zeroize_and_clear_pending(&mut st.pending);
                 st.first_queued_at = None;
                 st.flush_now = false;
             }
@@ -208,6 +222,9 @@ impl LearningStore {
         let Ok(mut guard) = self.sessions.lock() else {
             return;
         };
+        if self.privacy_blocked.load(Ordering::Acquire) {
+            return;
+        }
         let now = Instant::now();
         if let Some(ctx) = guard.get_mut(&session) {
             ctx.clear_shown_top1_zeroize();
@@ -334,12 +351,37 @@ impl LearningStore {
     /// 重置单个或全部应用的自动中英文模式学习统计（同步刷盘，保留 `config.json` 中的手动钉选）。
     pub fn reset_app_mode(&self, app: Option<&str>) -> Result<bool> {
         let _maint = self.maintenance_lock.lock().unwrap();
+        let target_app = app.map(str::trim).filter(|s| !s.is_empty());
+        // 先剔除异步待刷盘队列中的同类记录，防止后台线程在 2 秒内把已重置的应用统计写回磁盘
+        {
+            let mut st = self.flush_signal.0.lock().unwrap();
+            let mut i = 0;
+            while i < st.pending.len() {
+                let drop_item = match (&st.pending[i], target_app) {
+                    (PendingDelta::SyncAppMode(rec), Some(a)) => rec.app == a,
+                    (PendingDelta::DeleteAppMode { app: pa }, Some(a)) => pa == a,
+                    (
+                        PendingDelta::SyncAppMode(_)
+                        | PendingDelta::DeleteAppMode { .. }
+                        | PendingDelta::ClearAllAppModes,
+                        None,
+                    ) => true,
+                    _ => false,
+                };
+                if drop_item {
+                    let mut removed = st.pending.remove(i);
+                    removed.zeroize_sensitive();
+                } else {
+                    i += 1;
+                }
+            }
+        }
         let removed_mem = if !self.privacy_blocked.load(Ordering::Acquire) {
             let mut idx = self
                 .index
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match app.map(str::trim).filter(|s| !s.is_empty()) {
+            match target_app {
                 Some(a) => idx.remove_app_mode(a),
                 None => idx.clear_app_modes(),
             }
@@ -347,29 +389,37 @@ impl LearningStore {
             false
         };
         let mut removed_disk = false;
-        if self.db_path.exists() {
-            let mut conn = db::open_rw_database(&self.db_path)?;
-            let delta = match app.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(a) => {
-                    let existed: i64 = conn
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM app_mode_stats WHERE app=?1)",
-                            rusqlite::params![a],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(0);
-                    removed_disk = existed != 0;
-                    PendingDelta::DeleteAppMode { app: a.to_owned() }
-                }
-                None => {
-                    let count: i64 = conn
-                        .query_row("SELECT count(*) FROM app_mode_stats", [], |r| r.get(0))
-                        .unwrap_or(0);
-                    removed_disk = count > 0;
-                    PendingDelta::ClearAllAppModes
-                }
-            };
-            let _ = db::apply_deltas(&mut conn, &[delta])?;
+        if std::fs::symlink_metadata(&self.db_path).is_ok() {
+            let mut conn_guard = self.writer_conn.lock().unwrap();
+            if conn_guard.is_none() {
+                *conn_guard = Some(db::open_rw_database(&self.db_path)?);
+            }
+            if let Some(conn) = conn_guard.as_mut() {
+                let delta = match target_app {
+                    Some(a) => {
+                        let existed: i64 = conn
+                            .query_row(
+                                "SELECT EXISTS(SELECT 1 FROM app_mode_stats WHERE app=?1)",
+                                rusqlite::params![a],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        removed_disk = existed != 0;
+                        PendingDelta::DeleteAppMode { app: a.to_owned() }
+                    }
+                    None => {
+                        let count: i64 = conn
+                            .query_row("SELECT count(*) FROM app_mode_stats", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        removed_disk = count > 0;
+                        PendingDelta::ClearAllAppModes
+                    }
+                };
+                let _ = db::apply_deltas(conn, &[delta])?;
+            }
+            if self.privacy_blocked.load(Ordering::Acquire) {
+                *conn_guard = None;
+            }
         }
         Ok(removed_mem || removed_disk)
     }
@@ -616,7 +666,8 @@ impl LearningStore {
                     .any(|cp| cp.candidate_index > 0 || cp.source == "otoha_alt");
             if has_explicit_correction
                 && (MIN_LEARNED_WORD_CHARS..=MAX_LEARNED_WORD_CHARS).contains(&full_chars.len())
-                && let Some((req_cnt, kind)) = classify_eligibility(&full_syls, &full_word, lex)
+                && let Some((req_cnt, kind)) =
+                    classify_eligibility(&full_syls, &full_word, lex, fuzzy)
                 && !idx.is_tombstoned_fuzzy(&full_syls, &full_word, fuzzy, lex)
             {
                 let origin = if kind == "rare_lex" {
@@ -650,7 +701,7 @@ impl LearningStore {
                 let merged_py = join_pinyin_key(&merged_syls);
                 if !idx.is_tombstoned_fuzzy(&merged_syls, &merged_word, fuzzy, lex)
                     && let Some((req_cnt, kind)) =
-                        classify_eligibility(&merged_syls, &merged_word, lex)
+                        classify_eligibility(&merged_syls, &merged_word, lex, fuzzy)
                 {
                     let pair_cnt =
                         idx.inc_pick_pair(&prev_py, &prev_word, &full_py_key, &full_word, now_ts);
@@ -750,6 +801,32 @@ impl LearningStore {
         let now_ts = unix_now_secs();
 
         let _maint = self.maintenance_lock.lock().unwrap();
+        // 先清理待异步刷盘队列中针对该词条的挂起写入，防止后台刷盘在 2 秒内复活已遗忘词条
+        {
+            let mut st = self.flush_signal.0.lock().unwrap();
+            let mut i = 0;
+            while i < st.pending.len() {
+                let drop_item = match &st.pending[i] {
+                    PendingDelta::SyncPhrase(rec) => rec.pinyin_key == py_key && rec.word == word,
+                    PendingDelta::AutoForgetPhrase {
+                        pinyin_key: pk,
+                        word: w,
+                    }
+                    | PendingDelta::ForgetPhrase {
+                        pinyin_key: pk,
+                        word: w,
+                        ..
+                    } => pk == &py_key && w == word,
+                    _ => false,
+                };
+                if drop_item {
+                    let mut removed = st.pending.remove(i);
+                    removed.zeroize_sensitive();
+                } else {
+                    i += 1;
+                }
+            }
+        }
         let removed_mem = if !self.privacy_blocked.load(Ordering::Acquire) {
             let mut idx = self
                 .index
@@ -761,34 +838,36 @@ impl LearningStore {
         };
 
         let mut removed_disk = false;
-        if self.db_path.exists() {
-            let mut conn = db::open_rw_database(&self.db_path)?;
-            let existed: i64 = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM learned_phrases WHERE pinyin_key=?1 AND word=?2)",
-                    rusqlite::params![py_key, word],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            removed_disk = existed != 0;
-            let _ = db::apply_deltas(
-                &mut conn,
-                &[PendingDelta::ForgetPhrase {
-                    pinyin_key: py_key,
-                    word: word.to_owned(),
-                    now: now_ts,
-                }],
-            )?;
-        } else if !self.privacy_blocked.load(Ordering::Acquire) {
-            let mut conn = db::open_rw_database(&self.db_path)?;
-            let _ = db::apply_deltas(
-                &mut conn,
-                &[PendingDelta::ForgetPhrase {
-                    pinyin_key: py_key,
-                    word: word.to_owned(),
-                    now: now_ts,
-                }],
-            )?;
+        let db_present = std::fs::symlink_metadata(&self.db_path).is_ok();
+        let priv_blocked = self.privacy_blocked.load(Ordering::Acquire);
+        if db_present || !priv_blocked {
+            let mut conn_guard = self.writer_conn.lock().unwrap();
+            if conn_guard.is_none() {
+                *conn_guard = Some(db::open_rw_database(&self.db_path)?);
+            }
+            if let Some(conn) = conn_guard.as_mut() {
+                if db_present {
+                    let existed: i64 = conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM learned_phrases WHERE pinyin_key=?1 AND word=?2)",
+                            rusqlite::params![py_key, word],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    removed_disk = existed != 0;
+                }
+                let _ = db::apply_deltas(
+                    conn,
+                    &[PendingDelta::ForgetPhrase {
+                        pinyin_key: py_key,
+                        word: word.to_owned(),
+                        now: now_ts,
+                    }],
+                )?;
+            }
+            if priv_blocked {
+                *conn_guard = None;
+            }
         }
 
         Ok(removed_mem || removed_disk)
@@ -797,9 +876,11 @@ impl LearningStore {
     /// 一键物理清除全部自动学习记录：清零内存与暂存队列、释放写连接并安全删除主库与全部旁路文件。
     pub fn clear_all(&self) -> Result<()> {
         let _maint = self.maintenance_lock.lock().unwrap();
+        let next_gen = self.flush_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut st = self.flush_signal.0.lock().unwrap();
-            st.pending.clear();
+            st.generation = next_gen;
+            zeroize_and_clear_pending(&mut st.pending);
             st.first_queued_at = None;
             st.flush_now = false;
         }
@@ -860,21 +941,29 @@ impl LearningStore {
     /// 立即同步刷盘当前队列中的全部增量（阻塞直至本批落盘完成）。
     pub fn flush_blocking(&self) {
         let (lock, cvar) = &*self.flush_signal;
-        let drained: Vec<PendingDelta> = {
+        let (batch_gen, mut drained) = {
             let mut st = lock.lock().unwrap();
             st.first_queued_at = None;
             st.flush_now = false;
-            std::mem::take(&mut st.pending)
+            (st.generation, std::mem::take(&mut st.pending))
         };
         cvar.notify_one();
-        if drained.is_empty() || self.privacy_blocked.load(Ordering::Acquire) {
+        if drained.is_empty() {
+            return;
+        }
+        if self.privacy_blocked.load(Ordering::Acquire) {
+            zeroize_and_clear_pending(&mut drained);
             return;
         }
         let _maint = self.maintenance_lock.lock().unwrap();
-        if self.privacy_blocked.load(Ordering::Acquire) {
+        if self.privacy_blocked.load(Ordering::Acquire)
+            || self.flush_generation.load(Ordering::Acquire) != batch_gen
+        {
+            zeroize_and_clear_pending(&mut drained);
             return;
         }
         flush_batch_to_disk(&self.db_path, &self.index, &self.writer_conn, &drained);
+        zeroize_and_clear_pending(&mut drained);
     }
 
     /// 进程退出前优雅刷盘并回收后台落盘线程。
@@ -936,13 +1025,14 @@ struct ExtractedCandidate {
 
 /// 判定候选词是否满足准入条件，并返回 `(毕业所需次数, 分类标签)`：
 /// - 单字、超长、非全汉字或首尾粘连虚词 → `None`；
-/// - OLEX 前 10 名常见词 → `None`；
-/// - OLEX 第 11 位及以后的冷门词 → `Some((3, "rare_lex"))`；
+/// - OLEX 前 10 名常见词（含模糊音等价拼音键）→ `None`；
+/// - OLEX 第 11 位及以后的冷门词（含模糊音等价拼音键）→ `Some((3, "rare_lex"))`；
 /// - 词库外纯新词（OOV）→ `Some((2, "oov"))`。
 pub fn classify_eligibility(
     syls: &[String],
     word: &str,
     lex: Option<&Lexicon>,
+    fuzzy: Option<&FuzzyPinyinConfig>,
 ) -> Option<(u64, &'static str)> {
     let len = word.chars().count();
     if !(MIN_LEARNED_WORD_CHARS..=MAX_LEARNED_WORD_CHARS).contains(&len)
@@ -957,18 +1047,76 @@ pub fn classify_eligibility(
         return Some((OOV_REQUIRED_CONFIRMATIONS, "oov"));
     };
     if len <= 4 {
-        let ids: Option<Vec<u16>> = syls.iter().map(|s| lex.syllable_id(s)).collect();
-        if let Some(ids) = ids {
-            let top = lex.query_phrases(&ids, 20);
+        let mut found_rare = false;
+        let check_ids = |ids: &[u16], rare_hit: &mut bool| -> bool {
+            let top = lex.query_phrases(ids, 20);
             if let Some(rank_0) = top.iter().position(|e| e.text == word) {
                 if rank_0 < OLEX_COMMON_TOP_RANK {
-                    return None;
+                    return true;
                 }
-                return Some((RARE_LEX_REQUIRED_CONFIRMATIONS, "rare_lex"));
+                *rare_hit = true;
+                return false;
             }
-            if lex.has_phrase(&ids, word) {
-                return Some((RARE_LEX_REQUIRED_CONFIRMATIONS, "rare_lex"));
+            if lex.has_phrase(ids, word) {
+                *rare_hit = true;
             }
+            false
+        };
+
+        let exact_ids: Option<Vec<u16>> = syls.iter().map(|s| lex.syllable_id(s)).collect();
+        if let Some(ref ids) = exact_ids
+            && check_ids(ids, &mut found_rare)
+        {
+            return None;
+        }
+
+        if let Some(f) = fuzzy.filter(|f| f.is_active()) {
+            let groups: Vec<Vec<u16>> = syls
+                .iter()
+                .map(|s| {
+                    let mut ids = Vec::new();
+                    for cand in expand_fuzzy_syllables(s, f, lex).into_iter().take(4) {
+                        if let Some(id) = lex.syllable_id(&cand)
+                            && !ids.contains(&id)
+                        {
+                            ids.push(id);
+                        }
+                    }
+                    ids
+                })
+                .collect();
+            if groups.iter().all(|g| !g.is_empty()) && groups.iter().any(|g| g.len() > 1) {
+                let mut combos: Vec<Vec<u16>> = vec![Vec::with_capacity(len)];
+                for group in &groups {
+                    let mut next = Vec::new();
+                    for prefix in &combos {
+                        for &id in group {
+                            if next.len() >= 16 {
+                                break;
+                            }
+                            let mut item = prefix.clone();
+                            item.push(id);
+                            next.push(item);
+                        }
+                        if next.len() >= 16 {
+                            break;
+                        }
+                    }
+                    combos = next;
+                }
+                for ids in combos {
+                    if exact_ids.as_ref() == Some(&ids) {
+                        continue;
+                    }
+                    if check_ids(&ids, &mut found_rare) {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        if found_rare {
+            return Some((RARE_LEX_REQUIRED_CONFIRMATIONS, "rare_lex"));
         }
     }
     Some((OOV_REQUIRED_CONFIRMATIONS, "oov"))
@@ -1172,7 +1320,7 @@ fn extract_error_driven_candidates(
         }
         let w: String = full_chars[l..r].iter().collect();
         let syl_slice = &full_syls[l..r];
-        let Some((req_cnt, kind)) = classify_eligibility(syl_slice, &w, lex) else {
+        let Some((req_cnt, kind)) = classify_eligibility(syl_slice, &w, lex, fuzzy) else {
             return false;
         };
         let py_key = join_pinyin_key(syl_slice);
@@ -1243,15 +1391,19 @@ fn extract_error_driven_candidates(
                 .rposition(|cp| cp.char_start < r)
                 .unwrap_or(cleaned.len() - 1);
 
-            if cleaned[p_start].char_end - cleaned[p_start].char_start == 1
+            while cleaned[p_start].char_end - cleaned[p_start].char_start == 1
                 && p_start > 0
                 && cleaned[p_start - 1].char_end - cleaned[p_start - 1].char_start == 1
+                && cleaned[p_end].char_end - cleaned[p_start - 1].char_start
+                    <= MAX_LEARNED_WORD_CHARS
             {
                 p_start -= 1;
             }
-            if cleaned[p_end].char_end - cleaned[p_end].char_start == 1
+            while cleaned[p_end].char_end - cleaned[p_end].char_start == 1
                 && p_end + 1 < cleaned.len()
                 && cleaned[p_end + 1].char_end - cleaned[p_end + 1].char_start == 1
+                && cleaned[p_end + 1].char_end - cleaned[p_start].char_start
+                    <= MAX_LEARNED_WORD_CHARS
             {
                 p_end += 1;
             }
@@ -1264,17 +1416,15 @@ fn extract_error_driven_candidates(
             matched_run = try_push(l, r, None);
         }
 
-        // 单字差异（如「我喜欢音域输入法」→「我喜欢音羽输入法」或跨切分收缩至 1 字）：
-        // 优先沿词库双字边界扩出 2 字新词；若双字本身是常见词且整词 <= 6 字为 OOV 复合专名则取整词
-        if !matched_run && r - l == 1 {
+        // 等长单字差异（如「我喜欢音域输入法」→「我喜欢音羽输入法」）：
+        // 优先沿展示基线的词库双字边界扩出 2 字新词；跨切分长度收缩至 1 字时不做盲目邻字拼接，避免造脏词
+        if !matched_run && same_len && r - l == 1 {
             let k = l;
-            if same_len {
-                if k > 0 && is_dict_pair(full_syls, shown_chars, k - 1) {
-                    matched_run = try_push(k - 1, k + 1, None);
-                }
-                if !matched_run && k + 1 < n && is_dict_pair(full_syls, shown_chars, k) {
-                    matched_run = try_push(k, k + 2, None);
-                }
+            if k > 0 && is_dict_pair(shown_syls, shown_chars, k - 1) {
+                matched_run = try_push(k - 1, k + 1, None);
+            }
+            if !matched_run && k + 1 < n && is_dict_pair(shown_syls, shown_chars, k) {
+                matched_run = try_push(k, k + 2, None);
             }
             if !matched_run && k > 0 {
                 matched_run = try_push(k - 1, k + 1, None);
@@ -1334,6 +1484,7 @@ fn spawn_flush_thread(
     db_path: PathBuf,
     index: Arc<RwLock<LearningIndex>>,
     privacy_blocked: Arc<AtomicBool>,
+    flush_generation: Arc<AtomicU64>,
     flush_signal: Arc<(Mutex<FlushState>, Condvar)>,
     maintenance_lock: Arc<Mutex<()>>,
     writer_conn: Arc<Mutex<Option<Connection>>>,
@@ -1343,7 +1494,7 @@ fn spawn_flush_thread(
         .spawn(move || {
             let (lock, cvar) = &*flush_signal;
             loop {
-                let batch = {
+                let (batch_gen, mut batch) = {
                     let mut st = lock.lock().unwrap();
                     loop {
                         if st.stopping && st.pending.is_empty() {
@@ -1359,7 +1510,7 @@ fn spawn_flush_thread(
                             if due {
                                 st.first_queued_at = None;
                                 st.flush_now = false;
-                                break std::mem::take(&mut st.pending);
+                                break (st.generation, std::mem::take(&mut st.pending));
                             }
                             let wait = st
                                 .first_queued_at
@@ -1376,14 +1527,22 @@ fn spawn_flush_thread(
                     }
                 };
 
-                if batch.is_empty() || privacy_blocked.load(Ordering::Acquire) {
+                if batch.is_empty() {
+                    continue;
+                }
+                if privacy_blocked.load(Ordering::Acquire) {
+                    zeroize_and_clear_pending(&mut batch);
                     continue;
                 }
                 let _maint = maintenance_lock.lock().unwrap();
-                if privacy_blocked.load(Ordering::Acquire) {
+                if privacy_blocked.load(Ordering::Acquire)
+                    || flush_generation.load(Ordering::Acquire) != batch_gen
+                {
+                    zeroize_and_clear_pending(&mut batch);
                     continue;
                 }
                 flush_batch_to_disk(&db_path, &index, &writer_conn, &batch);
+                zeroize_and_clear_pending(&mut batch);
             }
         })
         .ok()
@@ -1985,5 +2144,109 @@ mod tests {
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forget_reset_and_clear_drop_pending_async_deltas_without_resurrection() {
+        let (dir, db_path) = temp_db("async-race");
+        let store = LearningStore::open(db_path.clone(), false);
+
+        // 连续两次学习使「音羽」入队待刷盘（不先 flush_blocking）
+        for _ in 0..2 {
+            store.record_shown_top1(1, vec!["yin".into(), "yu".into()], "银鱼".into());
+            store.record_commit(
+                &CommitLearnEvent {
+                    session: 1,
+                    pieces: vec![
+                        CommitLearnPiece {
+                            text: "音".into(),
+                            canonical_text: None,
+                            preedit: "yin".into(),
+                            source: "otoha_lex".into(),
+                            candidate_index: 2,
+                        },
+                        CommitLearnPiece {
+                            text: "羽".into(),
+                            canonical_text: None,
+                            preedit: "yu".into(),
+                            source: "otoha_lex".into(),
+                            candidate_index: 3,
+                        },
+                    ],
+                    input_scheme: "full_pinyin".into(),
+                    app: None,
+                },
+                None,
+                None,
+            );
+        }
+        // 立刻遗忘「音羽」，并记录应用模式后立刻重置，随后强制 flush 模拟后台刷盘到达
+        assert!(store.forget_entry("yin yu", "音羽").unwrap());
+        store.record_app_mode_event("kitty", true, true);
+        assert!(store.reset_app_mode(Some("kitty")).unwrap());
+        store.flush_blocking();
+
+        // 重开数据库验证「音羽」与 kitty 均未复活
+        drop(store);
+        let reopened = LearningStore::open(db_path.clone(), false);
+        assert_eq!(reopened.list_entries(Some("音羽"), 10, 0).1, 0);
+        let cfg = RuntimeConfig::default();
+        assert!(reopened.list_app_modes(&cfg).is_empty());
+
+        // 入队新词条后立刻 clear_all，再 flush_blocking 绝不重建已删除数据库
+        reopened.record_app_mode_event("alacritty", true, true);
+        reopened.clear_all().unwrap();
+        reopened.flush_blocking();
+        assert!(!db_path.exists());
+
+        drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_dir_succeeds_but_leaf_symlink_fails() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let base = std::env::temp_dir().join(format!(
+            "otoha_learning_symlink_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let real_dir = base.join("real_home").join("otoha");
+        let link_home = base.join("link_home");
+        fs::create_dir_all(&real_dir).unwrap();
+        symlink(base.join("real_home"), &link_home).unwrap();
+
+        let via_link_db = link_home.join("otoha").join("user_learning.db");
+        let conn = db::open_rw_database(&via_link_db).expect("祖先目录为符号链接时应允许读写打开习惯学习库");
+        drop(conn);
+        assert!(
+            db::open_existing_ro(&via_link_db)
+                .expect("祖先目录为符号链接时应允许只读打开习惯学习库")
+                .is_some()
+        );
+        assert!(
+            db::quarantine_if_corrupt(&via_link_db)
+                .expect("健康数据库探针不应报错")
+                .is_none()
+        );
+
+        let leaf_link = link_home.join("otoha").join("evil_learning.db");
+        symlink(real_dir.join("user_learning.db"), &leaf_link).unwrap();
+        assert!(
+            db::open_rw_database(&leaf_link).is_err(),
+            "末级符号链接习惯学习库文件必须被拒绝读写打开"
+        );
+        assert!(
+            db::open_existing_ro(&leaf_link).is_err(),
+            "末级符号链接习惯学习库文件必须被拒绝只读打开"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -318,6 +318,9 @@ fn handle_update_config<W: Write + Send + 'static>(
             shared.sync_scheme_semicolon_flag();
             let (cfg_ver, cfg) = shared.config_store.snapshot();
             if cfg.privacy_mode != prev.privacy_mode {
+                if cfg.privacy_mode {
+                    shared.stats_store.flush_pending();
+                }
                 shared.learning_store.set_privacy_mode(cfg.privacy_mode);
             }
             if cfg.enabled != prev.enabled

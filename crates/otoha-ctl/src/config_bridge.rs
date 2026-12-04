@@ -14,41 +14,82 @@ use otoha_protocol::{ConfigPatch, RuntimeConfig, UpdaterConfig, UpdaterConfigPat
 use serde_json::Value;
 use std::{
     fs,
-    io::Write,
+    io::{ErrorKind, Write},
     path::Path,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-/// 原子写入私有 JSON 文件（Unix 上以 `0600` 创建临时文件再 rename）。
+/// 原子写入私有 JSON 文件（Unix 上以 `0600` 创建唯一临时文件、落盘 `sync_all` 后再 rename）。
 pub fn write_atomic_json_private<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("创建配置目录失败：{}", parent.display()))?;
     }
-    let tmp = path.with_extension("json.new");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let tmp = path.with_file_name(format!("{file_name}.{}.{nanos}.tmp", std::process::id()));
     let mut data = serde_json::to_vec_pretty(value)?;
     data.push(b'\n');
 
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(&tmp)
-        .with_context(|| format!("创建临时 JSON 文件失败：{}", tmp.display()))?;
-    file.write_all(&data)?;
-    file.flush()?;
-    drop(file);
+    let write_res = (|| -> Result<()> {
+        let mut file = opts
+            .open(&tmp)
+            .with_context(|| format!("创建临时 JSON 文件失败：{}", tmp.display()))?;
+        file.write_all(&data)?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, path).with_context(|| format!("原子替换文件失败：{}", path.display()))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("原子替换文件失败：{}", path.display()));
+    }
     Ok(())
+}
+
+/// 严格从磁盘加载主配置 `config.json`（仅在文件不存在时返回默认值；文件损坏时拒绝覆写）。
+pub fn load_config_from_disk_strict(config_path: &Path) -> Result<RuntimeConfig> {
+    match fs::read(config_path) {
+        Ok(bytes) => {
+            let mut cfg: RuntimeConfig = serde_json::from_slice(&bytes).with_context(|| {
+                format!(
+                    "主配置文件 {} 已损坏，拒绝在离线模式下用默认配置覆盖，请先检查或备份该文件",
+                    config_path.display()
+                )
+            })?;
+            cfg.sanitize();
+            Ok(cfg)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let mut cfg = RuntimeConfig::default();
+            cfg.sanitize();
+            Ok(cfg)
+        }
+        Err(e) => Err(e).with_context(|| format!("读取主配置文件失败：{}", config_path.display())),
+    }
 }
 
 /// 仅从磁盘只读加载主配置 `config.json`（不唤醒 `otoha-runtime`，文件不存在时返回默认值）。
@@ -133,7 +174,7 @@ pub fn patch_runtime_config(
         return Ok((true, resp));
     }
 
-    let mut cfg = load_config_from_disk_readonly(config_path);
+    let mut cfg = load_config_from_disk_strict(config_path)?;
     cfg.apply_patch(parsed_patch);
     write_atomic_json_private(config_path, &cfg)?;
     drop(guard);

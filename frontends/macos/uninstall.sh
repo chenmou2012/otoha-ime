@@ -26,7 +26,7 @@ sleep 0.2
 rm -rf "$HOME/Library/Input Methods/Otoha.app"
 rm -f "$HOME/.local/bin/otoha-runtime" "$HOME/.local/bin/otohactl"
 rm -f "$HOME/Library/Caches/otoha/worker.sock"
-rm -f "/tmp/otoha/worker.sock"
+rm -f "/tmp/otoha-$(id -u)/worker.sock" "/tmp/otoha/worker.sock"
 
 echo "已移除 ~/Library/Input Methods/Otoha.app、launchd 服务与 ~/.local/bin/{otoha-runtime,otohactl}。"
 echo "（您的 ~/.config/otoha 与 ~/.local/share/otoha 个人配置/模型已保留，如需彻底清除请手动删除。）"

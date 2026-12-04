@@ -78,12 +78,5 @@ preset_color_schemes:
     prevpage_color: 0x8B7464                  # #64748B
     nextpage_color: 0x8B7464                  # #64748B
 
-app_options:
-  cmd.exe:
-    ascii_mode: true
-  powershell.exe:
-    ascii_mode: true
-  pwsh.exe:
-    ascii_mode: true
-  WindowsTerminal.exe:
-    ascii_mode: false
+# 按应用初始中英文模式已交由 Otoha 动态自适应学习与 config.json 的 app_mode_overrides 统一管理，
+# 不再在 weasel.yaml 静态硬编码 app_options，避免干扰 10 分钟手动记忆与固定偏好。

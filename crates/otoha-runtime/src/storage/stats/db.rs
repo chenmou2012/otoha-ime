@@ -2,11 +2,12 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use anyhow::Result;
-use rusqlite::{Connection, params};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OpenFlags, params};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -37,12 +38,58 @@ pub(super) struct State {
 }
 
 
+fn reject_symlink_or_non_file(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("拒绝访问符号链接统计库路径: {}", path.display());
+        }
+        Ok(meta) if !meta.file_type().is_file() => {
+            bail!("统计库路径不是普通文件: {}", path.display());
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("读取统计库路径元信息失败: {}", path.display())),
+    }
+}
+
+fn resolve_safe_sqlite_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let Some(file_name) = path.file_name() else {
+            bail!("统计库路径缺少文件名: {}", path.display());
+        };
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canon_parent = fs::canonicalize(parent)
+            .with_context(|| format!("解析统计库父目录真实路径失败: {}", parent.display()))?;
+        Ok(canon_parent.join(file_name))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(path.to_path_buf())
+    }
+}
+
 pub(super) fn init_connection(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path)?;
-    let _ = crate::storage::set_private_file_permissions(path);
+    let safe_path = resolve_safe_sqlite_path(path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut os = safe_path.as_os_str().to_os_string();
+        os.push(suffix);
+        reject_symlink_or_non_file(Path::new(&os))?;
+    }
+    let conn = Connection::open_with_flags(
+        &safe_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let _ = crate::storage::set_private_file_permissions(&safe_path);
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;

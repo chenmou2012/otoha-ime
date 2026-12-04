@@ -306,7 +306,7 @@ pub enum LearningCmd {
     },
     /// 物理清除全部自动学习记录（保留手动自定义短语）
     Clear {
-        /// 同时清空本地零明文打字统计（stats.db）
+        /// 同时清空本地零明文打字统计（stats.sqlite3）
         #[arg(long)]
         include_stats: bool,
         /// 跳过交互确认直接执行

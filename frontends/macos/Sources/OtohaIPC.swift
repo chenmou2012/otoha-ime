@@ -47,7 +47,7 @@ final class OtohaIPCClient {
                 return candidate
             }
         }
-        return "/tmp/otoha/worker.sock"
+        return "/tmp/otoha-\(Darwin.geteuid())/worker.sock"
     }
 
     /// 根据当前预估音节长度计算同步往返超时（毫秒）。

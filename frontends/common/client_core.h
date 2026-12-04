@@ -60,7 +60,13 @@ struct LiveConfig {
   std::unordered_map<std::string, std::string> app_mode_overrides;
   std::unordered_set<std::string> excluded_apps;
   std::unordered_set<std::string> stats_excluded_apps;
+
+  bool is_app_excluded(const std::string& app) const;
+  std::string lookup_app_mode_override(const std::string& app) const;
 };
+
+/// 跨平台应用标识归一化匹配（忽略 ASCII 大小写，兼容 `.exe` 后缀与 macOS Bundle ID 末尾段）。
+bool app_id_matches(const std::string& rule, const std::string& app);
 
 /// 判断候选类型是否为离线或无模型只读提示。
 bool is_readonly_notice_type(const std::string& type);

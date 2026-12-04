@@ -506,14 +506,16 @@ impl RuntimeConfig {
             .excluded_apps
             .drain(..)
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .take(512)
             .collect();
         self.excluded_apps = dedup.into_iter().collect();
         let stats_dedup: BTreeSet<String> = self
             .stats_excluded_apps
             .drain(..)
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .take(512)
             .collect();
         self.stats_excluded_apps = stats_dedup.into_iter().collect();
         let cleaned_overrides: BTreeMap<String, String> = self
@@ -522,7 +524,7 @@ impl RuntimeConfig {
             .filter_map(|(k, v)| {
                 let app = k.trim();
                 let mode = v.trim().to_ascii_lowercase();
-                if app.is_empty() || app.len() > 128 {
+                if app.is_empty() || app.len() > 128 || app.chars().any(char::is_control) {
                     return None;
                 }
                 match mode.as_str() {
@@ -530,6 +532,7 @@ impl RuntimeConfig {
                     _ => None,
                 }
             })
+            .take(512)
             .collect();
         self.app_mode_overrides = cleaned_overrides;
         self.classic_short_lexicon_max_chars = self.classic_short_lexicon_max_chars.clamp(1, 4);
@@ -656,12 +659,19 @@ impl RuntimeConfig {
         self.auto_app_mode_enabled && !self.privacy_mode
     }
 
-    /// 读取指定应用的手动钉选初始模式（`"zh"` 或 `"en"`）。
+    /// 读取指定应用的手动钉选初始模式（`"zh"` 或 `"en"`）；优先精确匹配，其次忽略大小写/Windows `.exe`/macOS Bundle 尾段匹配。
     pub fn app_mode_override(&self, app: &str) -> Option<&str> {
-        if app.is_empty() {
+        let trimmed = app.trim();
+        if trimmed.is_empty() {
             return None;
         }
-        self.app_mode_overrides.get(app).map(String::as_str)
+        if let Some(exact) = self.app_mode_overrides.get(trimmed) {
+            return Some(exact.as_str());
+        }
+        self.app_mode_overrides
+            .iter()
+            .find(|(rule, _)| app_id_matches(rule, trimmed))
+            .map(|(_, mode)| mode.as_str())
     }
 
     /// 判断当前是否允许写入本地零明文打字统计（开启全局隐私模式时强制停用）。
@@ -671,13 +681,23 @@ impl RuntimeConfig {
 
     /// 判断应用是否属于「隐私直通应用」（完全禁用输入法与统计）。
     pub fn is_excluded(&self, app: &str) -> bool {
-        !app.is_empty() && self.excluded_apps.iter().any(|a| a == app)
+        let trimmed = app.trim();
+        !trimmed.is_empty()
+            && self
+                .excluded_apps
+                .iter()
+                .any(|rule| app_id_matches(rule, trimmed))
     }
 
     /// 判断应用是否需要跳过本地打字统计（包含隐私直通应用与仅排除统计应用）。
     pub fn is_stats_excluded(&self, app: &str) -> bool {
-        !app.is_empty()
-            && (self.is_excluded(app) || self.stats_excluded_apps.iter().any(|a| a == app))
+        let trimmed = app.trim();
+        !trimmed.is_empty()
+            && (self.is_excluded(trimmed)
+                || self
+                    .stats_excluded_apps
+                    .iter()
+                    .any(|rule| app_id_matches(rule, trimmed)))
     }
 
     /// 判断给定音节长度的短输入是否命中「临时跳过神经推理、直出传统词库」开关。
@@ -686,6 +706,41 @@ impl RuntimeConfig {
             && syllable_len > 0
             && syllable_len <= self.classic_short_lexicon_max_chars.clamp(1, 4)
     }
+}
+
+/// 跨平台应用标识归一化匹配（忽略 ASCII 大小写，兼容 Windows `.exe` 后缀与 macOS Bundle ID 末尾段）。
+pub fn app_id_matches(rule: &str, app: &str) -> bool {
+    let r = rule.trim();
+    let a = app.trim();
+    if r.is_empty() || a.is_empty() {
+        return false;
+    }
+    if r.eq_ignore_ascii_case(a) {
+        return true;
+    }
+    fn strip_exe(s: &str) -> &str {
+        if s.len() > 4
+            && s.is_char_boundary(s.len() - 4)
+            && s[s.len() - 4..].eq_ignore_ascii_case(".exe")
+        {
+            &s[..s.len() - 4]
+        } else {
+            s
+        }
+    }
+    let r_base = strip_exe(r);
+    let a_base = strip_exe(a);
+    if !r_base.is_empty() && r_base.eq_ignore_ascii_case(a_base) {
+        return true;
+    }
+    if !r.contains('.')
+        && let Some((_, tail)) = a.rsplit_once('.')
+        && !tail.is_empty()
+        && r_base.eq_ignore_ascii_case(strip_exe(tail))
+    {
+        return true;
+    }
+    false
 }
 
 /// 增量配置补丁（仅更新非 `None` 字段）。
@@ -1111,6 +1166,41 @@ mod tests {
         cfg.apply_patch(p_learn_off);
         assert!(!cfg.learning_active());
         assert!(cfg.stats_active());
+    }
+
+    #[test]
+    fn app_id_matches_cross_platform_rules_and_validate_compose_rejects_overflow() {
+        assert!(app_id_matches("alacritty", "Alacritty.exe"));
+        assert!(app_id_matches("WindowsTerminal.exe", "windowsterminal"));
+        assert!(app_id_matches("Terminal", "com.apple.Terminal"));
+        assert!(app_id_matches("com.apple.Terminal", "com.apple.terminal"));
+        assert!(!app_id_matches("", "konsole"));
+        assert!(!app_id_matches("code", "xcode"));
+
+        let mut cfg = RuntimeConfig {
+            excluded_apps: vec!["KeePassXC".into()],
+            ..Default::default()
+        };
+        cfg.app_mode_overrides.insert("Terminal".into(), "en".into());
+        assert!(cfg.is_excluded("keepassxc.exe"));
+        assert!(cfg.is_excluded("org.keepassxc.KeePassXC"));
+        assert_eq!(cfg.app_mode_override("com.apple.Terminal"), Some("en"));
+
+        let bad_req = crate::messages::ComposeRequest {
+            version: crate::VERSION,
+            session: 1,
+            request: 1,
+            raw: "nihao".into(),
+            seg_start: usize::MAX,
+            confirmed: String::new(),
+            full_raw: "nihao".into(),
+            scheme: None,
+            app: None,
+            cycle_index: 0,
+            allow_hint: false,
+            client_config_version: 0,
+        };
+        assert!(crate::messages::validate_compose(&bad_req).is_err());
     }
 }
 

@@ -81,8 +81,16 @@ const showZeroModelOnboarding = computed(
     (!updater.updaterState.value || updater.updaterState.value.settings.consent_decided),
 );
 
+const isMacPlatform =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+const modKeyLabel = isMacPlatform ? "⌘" : "Ctrl+";
+
 const privacyMode = computed(() =>
-  Boolean(runtime.config.value?.privacy_mode ?? runtime.status.value?.privacy_mode),
+  Boolean(
+    runtime.config.value?.privacy_mode ??
+      runtime.status.value?.privacy_mode ??
+      runtime.learningStatus.value?.privacy_mode,
+  ),
 );
 
 function handleToggleTheme() {
@@ -216,7 +224,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       id: "ui:sidebar",
       group: "系统",
       label: sidebarCollapsed.value ? "展开侧边导航栏" : "收起侧边导航栏",
-      hint: "Ctrl+B",
+      hint: `${modKeyLabel}B`,
       keywords: "sidebar nav collapse expand 侧边栏",
       run: () => {
         sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -347,7 +355,7 @@ onBeforeUnmount(() => {
         <div class="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            :title="sidebarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'"
+            :title="sidebarCollapsed ? `展开侧栏 (${modKeyLabel}B)` : `收起侧栏 (${modKeyLabel}B)`"
             class="rounded-[6px] p-1.5 text-text-muted transition-colors hover:bg-bg-sunken hover:text-text"
             @click="sidebarCollapsed = !sidebarCollapsed"
           >
@@ -367,7 +375,7 @@ onBeforeUnmount(() => {
             <span class="truncate">快速搜索设置或命令…</span>
           </span>
           <kbd class="shrink-0 rounded-[4px] border border-border bg-bg-panel px-1.5 py-px text-[10px] text-text-muted">
-            Ctrl+K
+            {{ modKeyLabel }}K
           </kbd>
         </button>
 

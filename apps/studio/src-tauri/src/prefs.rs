@@ -38,19 +38,54 @@ pub fn should_minimize_to_tray() -> bool {
         .unwrap_or(false)
 }
 
-/// 原子保存 `studio_ui.json` 并按需同步当前用户级的开机托盘驻留入口。
+/// 原子保存 `studio_ui.json` 并仅在自启开关变化时同步当前用户级的开机托盘驻留入口。
 pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let prev_autostart = load_prefs_value().and_then(|v| v["autostart_tray"].as_bool());
     let path = studio_ui_prefs_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.new");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!("studio_ui.{}.{nanos}.tmp", std::process::id()));
     let mut bytes = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
 
-    if let Some(autostart) = prefs["autostart_tray"].as_bool() {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> Result<(), String> {
+        let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+
+    if let Some(autostart) = prefs["autostart_tray"].as_bool()
+        && prev_autostart != Some(autostart)
+    {
         sync_studio_autostart(autostart)?;
     }
     Ok(())
@@ -71,9 +106,15 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
         let entry = dir.join("otoha-studio.desktop");
         if enabled {
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let exe = std::env::current_exe()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| "/usr/bin/otoha-studio".to_owned());
+            let exe = std::env::var("APPIMAGE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .map(|p| p.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| "/usr/bin/otoha-studio".to_owned());
             let escaped_exe = exe
                 .replace('\\', "\\\\")
                 .replace('"', "\\\"")

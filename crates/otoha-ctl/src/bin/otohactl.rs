@@ -8,6 +8,17 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    #[cfg(unix)]
+    unsafe {
+        // 收紧新文件默认权限并关闭 core dump，防止离线写库或异常退出暴露私有输入数据
+        libc::umask(0o077);
+        let lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &lim);
+    }
+
     let cli = Cli::parse();
     let mode = cli.output_mode();
     match run_cli(cli).await {

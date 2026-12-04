@@ -40,6 +40,9 @@ class OtohaCandidate final : public rime::SimpleCandidate {
         learned_word_(std::move(learned_word)) {}
 
   ~OtohaCandidate() override {
+    otoha::zeroize_string(text_);
+    otoha::zeroize_string(comment_);
+    otoha::zeroize_string(preedit_);
     otoha::zeroize_string(canonical_preedit_);
     otoha::zeroize_string(canonical_text_);
     otoha::zeroize_string(learned_pinyin_key_);
@@ -114,6 +117,8 @@ struct ContextState {
   bool saw_hint_shown = false;
   bool pending_punct_auto_commit = false;
 
+  ~ContextState() { clear_all(); }
+
   void reset_cycle();
   void reset_telemetry();
   void clear_all();
@@ -135,6 +140,7 @@ struct GlobalRuntime {
   uint64_t next_request = 1;
   otoha::LiveConfig cfg;
   std::unordered_map<uintptr_t, ContextState> contexts;
+  uintptr_t applying_schema_ctx = 0;
 
   struct ManualAppMode {
     bool ascii_mode = false;

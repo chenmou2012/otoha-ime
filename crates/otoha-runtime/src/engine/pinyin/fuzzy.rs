@@ -168,7 +168,11 @@ pub fn exact_active_learned_mask(
                 }
                 key_buf.push_str(s);
             }
-            if !idx.lookup_exact_active(&key_buf, now_ts).is_empty() {
+            if idx
+                .lookup_exact_active(&key_buf, now_ts)
+                .iter()
+                .any(|rec| rec.effective_strength(now_ts) > 0.0)
+            {
                 for slot in &mut locked[start..start + len] {
                     *slot = true;
                 }

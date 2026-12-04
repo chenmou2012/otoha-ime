@@ -449,9 +449,18 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
     let updater_snap = updater.snapshot();
 
     if tray_only {
+        let offline_privacy = if runtime_online {
+            status
+                .as_ref()
+                .and_then(|s| s["privacy_mode"].as_bool())
+                .unwrap_or(false)
+        } else {
+            crate::config_bridge::load_config_from_disk_readonly(updater.config_path()).privacy_mode
+        };
         return json!({
             "ok": true,
             "runtime_online": runtime_online,
+            "privacy_mode": offline_privacy,
             "status": status,
             "models": models,
             "updater": updater_snap,
@@ -461,7 +470,15 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
     let config = if runtime_online {
         ipc::get_config(endpoint).ok()
     } else {
-        None
+        let cfg = crate::config_bridge::load_config_from_disk_readonly(updater.config_path());
+        Some(json!({
+            "type": "config",
+            "ok": true,
+            "runtime_online": false,
+            "config_version": 0,
+            "config": cfg,
+            "model_id": "",
+        }))
     };
     let schemes = if runtime_online {
         ipc::list_schemes(endpoint).ok()

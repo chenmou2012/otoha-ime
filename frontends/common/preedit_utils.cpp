@@ -159,7 +159,7 @@ size_t clamp_utf8_boundary(const std::string& text, size_t byte_limit) {
 }
 
 size_t utf8_prefix_to_utf16_len(const std::string& s, size_t byte_len) {
-  const size_t limit = std::min(byte_len, s.size());
+  const size_t limit = clamp_utf8_boundary(s, byte_len);
   size_t i = 0;
   size_t u16 = 0;
   while (i < limit) {

@@ -143,12 +143,12 @@ pub fn default_learning_db_path() -> PathBuf {
     default_data_dir().join("user_learning.db")
 }
 
-/// 返回默认 `stats.db` 路径（与 `otoha-runtime` 保持一致）。
+/// 返回默认 `stats.sqlite3` 路径（与 `otoha-runtime` 保持一致）。
 pub fn default_stats_db_path() -> PathBuf {
     if let Ok(p) = std::env::var("OTOHA_STATS_PATH")
         && !p.trim().is_empty()
     {
         return PathBuf::from(p.trim());
     }
-    default_data_dir().join("stats.db")
+    default_data_dir().join("stats.sqlite3")
 }

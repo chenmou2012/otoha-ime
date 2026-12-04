@@ -66,13 +66,15 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
 
   // 1. 密码框 / 排除应用即时透传并零化本地缓冲
   const bool sens = isSensitive(ic);
-  const bool excl = cfg_.excluded_apps.count(ic->program()) > 0;
+  const bool excl = cfg_.is_app_excluded(ic->program());
   if (sens || excl) {
     syncPrivacy(*st, sens, excl);
     st->quotes_.reset();
+    st->shift_pressed_alone_ = false;
     st->en_turn_chars_ = 0;
     st->en_turn_last_us_ = 0;
     st->pending_early_switch_ = 0;
+    st->active_app_.clear();
     otoha::zeroize_string(st->recent_ascii_tail_);
     if (!st->raw_.empty()) clearSession(ic, st, true);
     return;
@@ -80,6 +82,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
 
   // Wayland 共享 InputContext 切窗时未必先发 deactivate/activate，按键前同步当前应用初始态
   if (!event.isRelease() && ic->program() != st->active_app_) {
+    st->shift_pressed_alone_ = false;
     applyAppInitialMode(ic, st);
   }
 
@@ -159,6 +162,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       } else if (sym == FcitxKey_BackSpace) {
         if (st->en_turn_chars_ > 0) {
           --st->en_turn_chars_;
+          if (st->en_turn_chars_ == 0) st->en_turn_last_us_ = 0;
         }
         otoha::zeroize_string(st->recent_ascii_tail_);
       } else if (sym >= 0x21 && sym < 0x7f) {
@@ -183,6 +187,8 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
           fcitx::KeyStates{fcitx::KeyState::Alt, fcitx::KeyState::Super, fcitx::KeyState::Shift})) {
     st->ascii_punct_ = !st->ascii_punct_;
     st->last_key_was_digit_ = false;
+    st->quotes_.reset();
+    otoha::zeroize_string(st->recent_ascii_tail_);
     ic->updateProperty(&factory_);
     ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     event.filterAndAccept();
@@ -207,8 +213,9 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   // 3. 空输入态：数字与协议前缀智能半角标点、启动编码、计算器或直接映射中文标点
   if (st->raw_.empty()) {
     (void)ensureSynced(true);
-    if (cfg_.excluded_apps.count(ic->program()) > 0) {
+    if (cfg_.is_app_excluded(ic->program())) {
       st->last_key_was_digit_ = false;
+      st->active_app_.clear();
       otoha::zeroize_string(st->recent_ascii_tail_);
       syncPrivacy(*st, false, true);
       return;
@@ -318,8 +325,10 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       auto clist_base = ic->inputPanel().candidateList();
       auto* clist = dynamic_cast<fcitx::CommonCandidateList*>(clist_base.get());
       if (clist && !clist->empty() && !st->readonly_notice_) {
-        const int cur_global = std::max(0, clist->globalCursorIndex());
-        (void)forgetCandidateByIndex(ic, st, static_cast<size_t>(cur_global));
+        const int cur_global = clist->globalCursorIndex();
+        if (cur_global >= 0) {
+          (void)forgetCandidateByIndex(ic, st, static_cast<size_t>(cur_global));
+        }
       }
       event.filterAndAccept();
       return;
@@ -366,9 +375,16 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   const bool horiz = (cfg_.candidate_nav_mode != "vertical");
   if (!horiz) {
     const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
-    const size_t cur = std::clamp(st->cursor_, seg_start, st->raw_.size());
+    size_t min_cursor = seg_start;
+    if (seg_start == 0 && !st->raw_.empty() && st->raw_[0] == '=') {
+      min_cursor = 1;
+    } else if (seg_start == 0 && st->raw_.size() >= 2 &&
+               (st->raw_[0] == 'u' || st->raw_[0] == 'U') && st->raw_[1] == '+') {
+      min_cursor = 2;
+    }
+    const size_t cur = std::clamp(st->cursor_, min_cursor, st->raw_.size());
     if (sym == FcitxKey_Left || sym == FcitxKey_KP_Left) {
-      if (cur > seg_start) {
+      if (cur > min_cursor) {
         st->cursor_ = cur - 1;
         renderPanel(ic, st);
       }
@@ -384,8 +400,8 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       return;
     }
     if (sym == FcitxKey_Home || sym == FcitxKey_KP_Home) {
-      if (cur != seg_start) {
-        st->cursor_ = seg_start;
+      if (cur != min_cursor) {
+        st->cursor_ = min_cursor;
         renderPanel(ic, st);
       }
       event.filterAndAccept();
@@ -486,6 +502,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     if (sym == FcitxKey_KP_0) {
       selectCandidateByIndex(ic, static_cast<size_t>(cur_global), "0", false);
       st->last_key_was_digit_ = true;
+      otoha::record_recent_ascii_tail(&st->recent_ascii_tail_, "0");
       event.filterAndAccept();
       return;
     }
@@ -589,6 +606,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
       }
       selectCandidateByIndex(ic, static_cast<size_t>(cur_global), std::string(1, ch), false);
       st->last_key_was_digit_ = (ch >= '0' && ch <= '9');
+      otoha::record_recent_ascii_tail(&st->recent_ascii_tail_, std::string(1, ch));
       event.filterAndAccept();
       return;
     }

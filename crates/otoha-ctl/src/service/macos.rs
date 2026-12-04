@@ -51,6 +51,13 @@ pub fn render_runtime_plist(runtime_bin: &str) -> String {
     <string>Interactive</string>
     <key>ThrottleInterval</key>
     <integer>3</integer>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>Core</key>
+        <integer>0</integer>
+    </dict>
 </dict>
 </plist>
 "#
@@ -79,6 +86,13 @@ pub fn render_updater_plist(ctl_bin: &str) -> String {
     <integer>21600</integer>
     <key>ProcessType</key>
     <string>Background</string>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>Core</key>
+        <integer>0</integer>
+    </dict>
 </dict>
 </plist>
 "#
@@ -214,6 +228,7 @@ pub fn spawn_worker(ep: &str) -> Result<()> {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        bail!("已通过 launchd 拉起 {RUNTIME_AGENT_LABEL}，但等待套接字就绪超时（避免重复拉起双进程）");
     }
 
     let bin = locate_runtime_bin()?;
@@ -387,10 +402,14 @@ mod tests {
         assert!(rt.contains(RUNTIME_AGENT_LABEL));
         assert!(rt.contains("<key>KeepAlive</key>"));
         assert!(rt.contains("<string>--auto</string>"));
+        assert!(rt.contains("<key>Umask</key>"));
+        assert!(rt.contains("<integer>63</integer>"));
+        assert!(rt.contains("<key>Core</key>"));
 
         let upd = render_updater_plist("/Users/test/.local/bin/otohactl");
         assert!(upd.contains(UPDATER_AGENT_LABEL));
         assert!(upd.contains("<integer>21600</integer>"));
         assert!(upd.contains("<string>tick</string>"));
+        assert!(upd.contains("<key>Umask</key>"));
     }
 }

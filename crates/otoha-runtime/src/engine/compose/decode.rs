@@ -85,8 +85,14 @@ fn predict_cached_path(
 ) -> anyhow::Result<Vec<Hypothesis>> {
     let py_vec: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
     out.ran_neural = true;
+    let mut lock_fp = 0u64;
     let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
         let locked = exact_active_learned_mask(&py_vec, learning);
+        for (i, &is_locked) in locked.iter().enumerate() {
+            if is_locked && i < 64 {
+                lock_fp |= 1u64 << i;
+            }
+        }
         Some(
             py_vec
                 .iter()
@@ -105,7 +111,11 @@ fn predict_cached_path(
     };
     let bias_plan = learning
         .and_then(|idx| model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref()));
-    let bias_fp = bias_plan.as_ref().map(|p| p.fingerprint).unwrap_or(0);
+    let bias_fp = bias_plan
+        .as_ref()
+        .map(|p| p.fingerprint)
+        .unwrap_or(0)
+        ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     if !no_cache
         && let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, prefix)
     {

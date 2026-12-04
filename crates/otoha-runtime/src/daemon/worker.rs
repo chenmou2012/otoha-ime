@@ -72,7 +72,7 @@ pub fn spawn_inference_worker(
                                 .into(),
                             preedit: req.raw.clone(),
                             start: req.seg_start,
-                            end: req.seg_start + req.raw.len(),
+                            end: req.seg_start.saturating_add(req.raw.len()),
                             source: "otoha_no_model".into(),
                             underline_bytes: 0,
                             canonical_text: None,
@@ -191,11 +191,18 @@ pub fn spawn_inference_worker(
                         continue;
                     }
                     let elapsed_ms = job.received_at.elapsed().as_secs_f64() * 1000.0;
-                    let stats_active = cfg.stats_active();
-                    let learning_active = cfg.learning_active();
+                    let app_stats_excluded = req
+                        .app
+                        .as_deref()
+                        .is_some_and(|a| cfg.is_stats_excluded(a));
+                    let stats_active = cfg.stats_active()
+                        && !app_stats_excluded
+                        && !shared.learning_store.is_privacy_blocked();
+                    let learning_active =
+                        cfg.learning_active() && !shared.learning_store.is_privacy_blocked();
                     let active_scheme = cfg.input_scheme.clone();
-                    // 在发出回包前抽取会话初始展示首选（用于后续纠错驱动学习与首选犯错回退检测）
-                    let shown_top1 = if learning_active
+                    // 在发出回包前记录展示首选基线，避免紧随回包的 CommitLearn 抢先到达漏掉纠错对比
+                    if learning_active
                         && !job.private
                         && req.seg_start == 0
                         && req.cycle_index == 0
@@ -208,12 +215,15 @@ pub fn spawn_inference_worker(
                             .as_deref()
                             .filter(|s| !s.is_empty())
                             .unwrap_or(&first.text);
-                        crate::storage::learning::types::normalize_pinyin_syllables(&first.preedit)
-                            .map(|syls| (syls, txt.to_owned()))
-                    } else {
-                        None
-                    };
-                    // 优先向客户端回包，再在内存中记录展示基线与聚合遥测数据。
+                        if let Some(syls) =
+                            crate::storage::learning::types::normalize_pinyin_syllables(&first.preedit)
+                        {
+                            shared
+                                .learning_store
+                                .record_shown_top1(req.session, syls, txt.to_owned());
+                        }
+                    }
+                    // 优先向客户端回包，再记录零明文聚合遥测数据。
                     send_json(
                         &job.sink,
                         &ComposeResult {
@@ -236,11 +246,6 @@ pub fn spawn_inference_worker(
                             vocabulary_version: Some(meta.vocabulary_version),
                         },
                     );
-                    if let Some((syls, text)) = shown_top1 {
-                        shared
-                            .learning_store
-                            .record_shown_top1(req.session, syls, text);
-                    }
                     if outcome.ran_neural && stats_active && !job.private {
                         shared.stats_store.record_predict_ext(
                             &meta.model_id,
@@ -360,7 +365,13 @@ pub fn spawn_inference_worker(
                     let elapsed_ms = job.received_at.elapsed().as_secs_f64() * 1000.0;
                     let compute_ms = start.elapsed().as_secs_f64() * 1000.0;
                     let meta = loaded_meta.clone();
-                    let stats_active = cfg.stats_active();
+                    let app_stats_excluded = req
+                        .app
+                        .as_deref()
+                        .is_some_and(|a| cfg.is_stats_excluded(a));
+                    let stats_active = cfg.stats_active()
+                        && !app_stats_excluded
+                        && !shared.learning_store.is_privacy_blocked();
                     let (hypotheses, error, succeeded) = match predicted {
                         Ok(h) => (h, None, true),
                         Err(e) => (vec![], Some(e.to_string()), false),

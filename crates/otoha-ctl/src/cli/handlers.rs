@@ -420,6 +420,8 @@ fn handle_config(mode: OutputMode, ep: &str, action: ConfigCmd) -> CtlResult<()>
                 "candidate_underline",
                 "tools_enabled",
                 "stats_enabled",
+                "learning_enabled",
+                "privacy_mode",
                 "auto_app_mode_enabled",
                 "app_mode_overrides",
                 "excluded_apps",
@@ -940,12 +942,12 @@ fn handle_privacy(mode: OutputMode, ep: &str, action: PrivacyCmd) -> CtlResult<(
                 "status": st,
             });
             let human = format!(
-                "隐私模式（严格无痕 ZDR）：{} | 习惯学习：{} | 本地学习库：{}（{} 词 / {} 上下文）",
+                "隐私模式（严格无痕 ZDR）：{} | 习惯学习：{} | 本地学习库：{}（已生效 {} / 待确认 {}）",
                 if st.privacy_mode { "已开启" } else { "关闭" },
                 if st.learning_enabled { "已启用" } else { "已停用" },
                 if st.db_exists { "存在" } else { "无文件" },
-                st.phrase_count,
-                st.bigram_count,
+                st.active_count,
+                st.observing_count,
             );
             emit_result(mode, &val, Some(&human));
             Ok(())
@@ -1116,7 +1118,7 @@ fn handle_learning(mode: OutputMode, ep: &str, action: LearningCmd) -> CtlResult
             if !mode.is_machine() && !yes {
                 use std::io::Write;
                 let extra = if include_stats {
-                    "及本地零明文打字统计（stats.db）"
+                    "及本地零明文打字统计（stats.sqlite3）"
                 } else {
                     "（将保留手动自定义短语）"
                 };

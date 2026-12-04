@@ -423,21 +423,31 @@ fn register_updater_task(launcher: &Path, ctl: &str, enabled: bool, user_id: Opt
 }
 
 #[cfg(windows)]
+fn ensure_absolute_bin(path: &Path, label: &str) -> Result<String> {
+    if !path.is_absolute() || !path.is_file() {
+        bail!("未找到可执行的 {label} 绝对路径（当前候选：{}）", path.display());
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
 pub fn install_services(enable_timer: bool) -> Result<String> {
     let launcher = locate_launcher_bin();
     let runtime = locate_runtime_bin()?;
+    let launcher_abs = ensure_absolute_bin(&launcher, "otoha-launch.exe")?;
+    let runtime_abs = ensure_absolute_bin(&runtime, "otoha-runtime.exe")?;
     let ctl = current_ctl_bin_string();
     let user_id = current_task_user_id();
 
-    let rt_xml = render_runtime_task_xml(
-        &launcher.to_string_lossy(),
-        &runtime.to_string_lossy(),
-        user_id.as_deref(),
-    );
+    let rt_xml = render_runtime_task_xml(&launcher_abs, &runtime_abs, user_id.as_deref());
     register_task_xml(RUNTIME_TASK_NAME, &rt_xml)?;
-    register_updater_task(&launcher, &ctl, enable_timer, user_id.as_deref())?;
+    register_updater_task(Path::new(&launcher_abs), &ctl, enable_timer, user_id.as_deref())?;
     for legacy in LEGACY_TASK_NAMES {
         let _ = run_schtasks(&["/Delete", "/F", "/TN", legacy]);
+    }
+    let default_ep = ipc::default_endpoint();
+    if ipc::get_status(&default_ep).is_err() {
+        let _ = spawn_worker(&default_ep);
     }
     Ok(format!(
         "已注册 Windows 计划任务 {RUNTIME_TASK_NAME} 与 {UPDATER_TASK_NAME}"

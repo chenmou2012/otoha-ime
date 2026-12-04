@@ -71,6 +71,7 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         .unwrap_or(false);
     let privacy_mode = status
         .and_then(|s| s["privacy_mode"].as_bool())
+        .or_else(|| snap.as_ref().and_then(|s| s["privacy_mode"].as_bool()))
         .unwrap_or(false);
     let active_scheme = status
         .and_then(|s| s["input_scheme"].as_str())
@@ -143,7 +144,7 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
         app,
         "toggle_privacy",
         "隐私模式（严格无痕 ZDR）",
-        online,
+        true,
         privacy_mode,
         None::<&str>,
     )?;
@@ -282,9 +283,17 @@ pub(crate) fn sync_tray(app: &AppHandle) {
 fn spawn_toggle_bool_config(app: &AppHandle, field: &'static str, default_val: bool) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Ok(st) = ctl::run_json(&["status"], None).await {
-            let cur = st[field].as_bool().unwrap_or(default_val);
-            let patch = json!({ field: !cur }).to_string();
+        let cur = if let Ok(st) = ctl::run_json(&["status"], None).await
+            && let Some(val) = st[field].as_bool()
+        {
+            Some(val)
+        } else if let Ok(cfg) = ctl::run_json(&["config", "get", field], None).await {
+            Some(cfg["value"].as_bool().unwrap_or(default_val))
+        } else {
+            None
+        };
+        if let Some(cur_val) = cur {
+            let patch = json!({ field: !cur_val }).to_string();
             let _ = ctl::run_json(&["config", "patch", "--stdin"], Some(&patch)).await;
         }
         let h2 = handle.clone();
@@ -344,12 +353,14 @@ pub(crate) fn setup_tray(app: &App) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     let (menu, tooltip) = build_tray_menu(app.handle())?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip(&tooltip)
         .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_tray_icon_event(|tray, event| {
+        .show_menu_on_left_click(cfg!(target_os = "macos"));
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -358,7 +369,9 @@ pub(crate) fn setup_tray(app: &App) -> tauri::Result<()> {
             {
                 toggle_main_window(tray.app_handle());
             }
-        })
+        });
+    }
+    builder
         .on_menu_event(|app, event| {
             handle_tray_menu_event(app, event.id().as_ref());
         })

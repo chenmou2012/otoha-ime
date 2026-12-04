@@ -92,10 +92,14 @@ struct LiveConfig {
             appModeOverrides = next
         }
         if let arr = json["excluded_apps"] as? [String] {
-            excludedApps = Set(arr)
+            excludedApps = Set(
+                arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            )
         }
         if let arr = json["stats_excluded_apps"] as? [String] {
-            statsExcludedApps = Set(arr)
+            statsExcludedApps = Set(
+                arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            )
         }
         if let v = json["classic_short_lexicon_enabled"] as? Bool {
             classicShortLexiconEnabled = v
@@ -103,6 +107,24 @@ struct LiveConfig {
         if let v = json["classic_short_lexicon_max_chars"] as? Int {
             classicShortLexiconMaxChars = min(max(v, 1), 4)
         }
+    }
+
+    func isAppExcluded(_ app: String) -> Bool {
+        excludedApps.contains { OtohaText.appIdMatches($0, app) }
+    }
+
+    func isStatsExcluded(_ app: String) -> Bool {
+        statsExcludedApps.contains { OtohaText.appIdMatches($0, app) }
+    }
+
+    func lookupAppModeOverride(_ app: String) -> String? {
+        if let exact = appModeOverrides[app] {
+            return exact
+        }
+        for (rule, mode) in appModeOverrides where OtohaText.appIdMatches(rule, app) {
+            return mode
+        }
+        return nil
     }
 }
 
@@ -197,6 +219,27 @@ enum OtohaText {
 
     static func isProtocolColonPrefix(_ recentAsciiTail: String) -> Bool {
         !recentAsciiTail.isEmpty && protocolColonSchemes.contains(recentAsciiTail)
+    }
+
+    /// 跨平台应用标识归一化匹配（忽略 ASCII 大小写，兼容 `.exe` 后缀与 macOS Bundle ID 末尾段）。
+    static func appIdMatches(_ rule: String, _ app: String) -> Bool {
+        let r = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !r.isEmpty, !a.isEmpty else { return false }
+        let rl = r.lowercased()
+        let al = a.lowercased()
+        if rl == al { return true }
+        let stripExe: (String) -> String = { s in
+            s.count > 4 && s.hasSuffix(".exe") ? String(s.dropLast(4)) : s
+        }
+        let rBase = stripExe(rl)
+        let aBase = stripExe(al)
+        if !rBase.isEmpty && rBase == aBase { return true }
+        if !rl.contains("."), let tail = al.split(separator: ".").last {
+            let tBase = stripExe(String(tail))
+            if !tBase.isEmpty && rBase == tBase { return true }
+        }
+        return false
     }
 
     static func normalizeCycleKey(_ raw: String) -> String {

@@ -94,6 +94,7 @@ class OtohaTranslator : public rime::Translator {
     std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
     auto* ctx = engine_->context();
     auto& st = get_context_state(ctx, engine_);
+    for (auto& it : st.last_items) otoha::zeroize_string(it.text);
     st.last_items.clear();
     st.last_underline_count = 0;
 
@@ -112,7 +113,7 @@ class OtohaTranslator : public rime::Translator {
       return build_offline_translation(segment, input);
     }
 
-    const bool is_excluded = g_rt.cfg.excluded_apps.count(app) > 0;
+    const bool is_excluded = g_rt.cfg.is_app_excluded(app);
     g_rt.sync_privacy(st, false, is_excluded);
     if (is_excluded) {
       st.clear_all();
@@ -152,10 +153,14 @@ class OtohaTranslator : public rime::Translator {
              {"client_config_version", g_rt.config_version}};
     if (!app.empty()) msg["app"] = app;
 
+    std::string payload = msg.dump();
     std::string reply_line;
     const int timeout_ms = otoha::IpcClient::sync_timeout_ms_for_syllables(
         std::max<size_t>(2, input.size() / 2));
-    if (!g_rt.ipc.roundtrip(msg.dump(), &reply_line, timeout_ms)) {
+    const bool ok = g_rt.ipc.roundtrip(payload, &reply_line, timeout_ms);
+    otoha::zeroize_string(payload);
+    if (!ok) {
+      otoha::zeroize_string(reply_line);
       g_rt.on_disconnect();
       st.reset_cycle();
       return build_offline_translation(segment, input);
@@ -177,6 +182,10 @@ class OtohaTranslator : public rime::Translator {
       }
       if (res.contains("error") && !res["error"].is_null()) {
         const std::string err = res["error"].get<std::string>();
+        if (err == "private") {
+          st.clear_all();
+          return nullptr;
+        }
         if (err == "no_model") {
           st.reset_cycle();
           return build_notice_translation(segment, input, otoha::kNoModelType, otoha::kNoModelLabel,

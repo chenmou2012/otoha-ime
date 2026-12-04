@@ -38,8 +38,8 @@
 4. Windows 脚本保留 UTF-8 BOM
    - `packaging/windows/build-installer.ps1`、`packaging/windows/build-weasel-otoha.ps1`、`packaging/windows/otoha-setup.iss` 与 `packaging/windows/uninstall.ps1` 必须保留文件头 UTF-8 BOM（`\xef\xbb\xbf`），避免英文版 Windows 下 PowerShell 5.1 与 Inno Setup 6 乱码。
 5. 最小化隐私存储与隐私模式（ZDR）边界
-   - 日志、诊断输出、配置文件、前端持久化状态与本地打字统计库 `stats.db` 严禁写入用户输入的汉字、拼音串或原始按键字符。
-   - 本地用户输入习惯学习必须严格隔离在私有库 `user_learning.db`（`0600`）中；当开启隐私模式（`privacy_mode = true`）时，前端与运行时均不得读取或写入 `user_learning.db`、`stats.db` 与跨会话缓存。
+   - 日志、诊断输出、配置文件、前端持久化状态与本地打字统计库 `stats.sqlite3` 严禁写入用户输入的汉字、拼音串或原始按键字符。
+   - 本地用户输入习惯学习与按应用初始中英文纯数值统计必须严格隔离在私有库 `user_learning.db`（`0600`）中；当开启隐私模式（`privacy_mode = true`）时，前端与运行时均不得读取或写入 `user_learning.db`、`stats.sqlite3` 与跨会话缓存。
 6. 简体中文注释，不写性能口号
    - 新增与修改的源码注释统一使用简体中文，说明设计意图、数据结构和边界条件，不在注释里写性能数字宣称。
 

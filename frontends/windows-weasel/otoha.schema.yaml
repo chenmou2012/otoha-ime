@@ -90,7 +90,8 @@ recognizer:
     url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$"
 
 punctuator:
-  digit_separators: ",.:"
+  # 数字后半角 `.` 与 `:` 由 OtohaProcessor 按 smart_number_punct 统一接管，此处置空避免 `3,` 被误转为半角 `,`
+  digit_separators: ""
   half_shape:
     # 与 Linux fcitx5-otoha 对齐：全部常用标点与未映射半角符号均单键直出，不弹出打断节奏的二级标点菜单
     ",": { commit: "，" }

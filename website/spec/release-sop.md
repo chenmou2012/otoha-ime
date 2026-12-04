@@ -33,7 +33,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 - **OpenPGP 发布主钥**：本机 GnuPG 密钥环中持有官方发布主钥 `4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0`（`gpg --list-secret-keys` 可见），且 `gpg-agent` 正常运行（RPM 容器代签依赖 `agent-extra-socket`）。
 - **GitHub CLI**：`gh auth status` 对 `sakura-madoromi/otoha-ime` 拥有 `admin` / `push` 权限。
 - **Cloudflare 凭证**：`services/update-server` 已完成 `wrangler login`（具备 Worker 部署与 R2 存储桶 `otoha-updates` 写入权限），并持有线上更新目录发布的管理员令牌 `OTOHA_ADMIN_TOKEN`。
-- **本地构建工具**：Rust stable + `clippy` + `x86_64-pc-windows-gnu` 目标、Node.js 22+、pnpm 12+、CMake / Ninja / Fcitx5 开发包，以及运行中的 Docker 守护进程。
+- **本地构建工具**：Rust stable + `clippy` + `x86_64-pc-windows-gnu` 目标 + `mingw-w64-gcc` 交叉链接器（Windows 目标校验必需）、Node.js 22+、pnpm 12+、CMake / Ninja / Fcitx5 开发包，以及运行中的 Docker 守护进程。
 
 ## 3. 第一步：统一升级版本号与本地全量门禁
 

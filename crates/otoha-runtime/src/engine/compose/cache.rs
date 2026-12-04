@@ -28,22 +28,41 @@ pub struct SessionComposeState {
     pub(super) full_hypotheses: Vec<Hypothesis>,
 }
 
+impl CompleteCacheEntry {
+    fn zeroize_sensitive(&mut self) {
+        self.seg_raw.zeroize();
+        self.scheme.zeroize();
+        for path in &mut self.paths {
+            for syl in path {
+                syl.pinyin.zeroize();
+            }
+        }
+        for h in &mut self.hypotheses {
+            h.text.zeroize();
+        }
+    }
+}
+
+impl Drop for SessionComposeState {
+    fn drop(&mut self) {
+        self.clear_zeroize();
+    }
+}
+
 impl SessionComposeState {
     const CAP: usize = 16;
 
     pub fn clear_zeroize(&mut self) {
         self.full_raw.zeroize();
         self.full_raw.clear();
+        self.full_scheme.zeroize();
         self.full_scheme.clear();
         for h in &mut self.full_hypotheses {
             h.text.zeroize();
         }
         self.full_hypotheses.clear();
         while let Some(mut e) = self.complete_history.pop_back() {
-            e.seg_raw.zeroize();
-            for h in &mut e.hypotheses {
-                h.text.zeroize();
-            }
+            e.zeroize_sensitive();
         }
     }
 
@@ -59,15 +78,13 @@ impl SessionComposeState {
             .complete_history
             .iter()
             .position(|e| e.seg_start == seg_start && e.seg_raw == seg_raw && e.scheme == scheme)
+            && let Some(mut old) = self.complete_history.remove(pos)
         {
-            self.complete_history.remove(pos);
+            old.zeroize_sensitive();
         }
         while self.complete_history.len() >= Self::CAP {
             if let Some(mut old) = self.complete_history.pop_back() {
-                old.seg_raw.zeroize();
-                for h in &mut old.hypotheses {
-                    h.text.zeroize();
-                }
+                old.zeroize_sensitive();
             }
         }
         self.complete_history.push_front(CompleteCacheEntry {
@@ -180,6 +197,12 @@ impl ComposeLruCache {
         while let Some(old) = self.entries.pop_back() {
             Self::zeroize_entry(old);
         }
+    }
+}
+
+impl Drop for ComposeLruCache {
+    fn drop(&mut self) {
+        self.clear_zeroize();
     }
 }
 

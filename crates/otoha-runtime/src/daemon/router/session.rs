@@ -13,6 +13,7 @@ use crate::{
         PredictRequest, PredictResult, VERSION,
     },
 };
+use otoha_protocol::messages::validate_compose;
 use std::{
     collections::HashMap,
     io::Write,
@@ -88,6 +89,33 @@ pub(super) fn handle_compose<W: Write + Send + 'static>(
     sync_predict_reply: bool,
 ) {
     let (cfg_ver, cfg) = shared.config_store.snapshot();
+    if let Err(err) = validate_compose(&request) {
+        let meta = shared.snapshot_meta();
+        let attach_cfg = request.client_config_version != cfg_ver;
+        reply_writer(
+            writer,
+            &ComposeResult {
+                version: VERSION,
+                session: request.session,
+                request: request.request,
+                candidates: vec![],
+                display_preedit: None,
+                prev_syllable_cut: None,
+                sentence_count: 0,
+                hint_eligible: false,
+                hint_delay_ms: cfg.sentence_cycle_hint_delay_ms,
+                is_partial: false,
+                top1_margin: None,
+                elapsed_ms: 0.0,
+                error: Some(err.into()),
+                config_version: Some(cfg_ver),
+                config: if attach_cfg { Some(cfg) } else { None },
+                model_version: Some(meta.model_version),
+                vocabulary_version: Some(meta.vocabulary_version),
+            },
+        );
+        return;
+    }
     let app_excluded = request.app.as_deref().is_some_and(|a| cfg.is_excluded(a));
     let session_private = *sessions.entry(request.session).or_insert(false);
     let private = session_private || app_excluded;

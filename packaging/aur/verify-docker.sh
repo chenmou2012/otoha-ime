@@ -44,8 +44,8 @@ if [[ "${OTOHA_AUR_USE_LOCAL_TREE:-0}" == "1" ]]; then
     --exclude='packaging/windows/work' \
     -cf - . | tar -C "$src_stage" -xf -
   tar -C "$work_dir" -czf "$work_dir/aur-otoha/otoha-ime-${pkgver}.tar.gz" "otoha-ime-${pkgver}"
-  # 本地源码树模式仅跳过首个源码归档哈希，保持 otoha-release-keys.json 哈希严格校验
-  sed -i "0,/'[0-9a-f]\{64\}'/s//'SKIP'/" "$work_dir/aur-otoha/PKGBUILD"
+  # 本地源码树模式仅替换 sha256sums 数组中的首个条目（即使当前已是 'SKIP' 也不误改第二项公钥文件哈希）
+  sed -i "/^sha256sums=(/,/)/{0,/'\([0-9a-f]\{64\}\|SKIP\)'/s//'SKIP'/}" "$work_dir/aur-otoha/PKGBUILD"
 fi
 
 if [[ -n "$omp_src" && -f "$omp_src" ]]; then

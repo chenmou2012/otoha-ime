@@ -65,7 +65,29 @@ class OtohaProcessor : public rime::Processor {
     auto* ctx = engine_->context();
     tracked_ctx_ = ctx;
     auto& st = get_context_state(ctx, engine_);
-    if (ctx->get_property("client_app") != st.active_app) {
+    st.pending_punct_auto_commit = false;
+
+    // 密码框或排除应用直接短接透传并清零本地缓冲（与 Linux fcitx5-otoha 行为对齐）
+    const std::string cur_app = ctx->get_property("client_app");
+    const bool sens = st.sensitive || ctx->get_property("otoha_sensitive") == "1";
+    const bool excl = !cur_app.empty() && g_rt.cfg.is_app_excluded(cur_app);
+    if (sens || excl) {
+      g_rt.sync_privacy(st, sens, excl);
+      st.quotes.reset();
+      st.en_turn_chars = 0;
+      st.en_turn_last_us = 0;
+      st.pending_early_switch = 0;
+      st.active_app.clear();
+      otoha::zeroize_string(st.recent_ascii_tail);
+      if (!ctx->input().empty()) {
+        ctx->Clear();
+        g_rt.notify_session_clear(st.wire_id);
+        st.clear_all();
+      }
+      return rime::kNoop;
+    }
+
+    if (cur_app != st.active_app) {
       g_rt.apply_app_initial_mode(ctx, st);
     }
     if (is_modifier_keycode(kc)) return rime::kNoop;
@@ -85,7 +107,10 @@ class OtohaProcessor : public rime::Processor {
           }
           otoha::zeroize_string(st.recent_ascii_tail);
         } else if (kc == XK_BackSpace) {
-          if (st.en_turn_chars > 0) --st.en_turn_chars;
+          if (st.en_turn_chars > 0) {
+            --st.en_turn_chars;
+            if (st.en_turn_chars == 0) st.en_turn_last_us = 0;
+          }
           otoha::zeroize_string(st.recent_ascii_tail);
         } else if (kc >= 0x21 && kc < 0x7f) {
           const uint64_t now = otoha::monotonic_us();
@@ -109,6 +134,13 @@ class OtohaProcessor : public rime::Processor {
     // ConcreteEngine::ProcessKey 的处理器迭代器失效；每页候选数同步由 otoha_rime_sync_page_size 完成。
     if (raw.empty()) {
       (void)g_rt.ensure_synced(true);
+      if (!cur_app.empty() && g_rt.cfg.is_app_excluded(cur_app)) {
+        g_rt.sync_privacy(st, false, true);
+        st.quotes.reset();
+        st.active_app.clear();
+        otoha::zeroize_string(st.recent_ascii_tail);
+        return rime::kNoop;
+      }
       st.reset_cycle();
       st.reset_telemetry();
       if (!key_event.ctrl() && !key_event.alt() && !key_event.super()) {
@@ -177,7 +209,9 @@ class OtohaProcessor : public rime::Processor {
       if (auto sel = ctx->GetSelectedCandidate()) {
         if (otoha::is_readonly_notice_type(rime::Candidate::GetGenuineCandidate(sel)->type())) {
           if (key_event.ctrl() || key_event.alt() || key_event.super()) {
-            if (kc == XK_Return || kc == XK_KP_Enter) {
+            if (kc == XK_Return || kc == XK_KP_Enter ||
+                ((kc == XK_Delete || kc == XK_KP_Delete) && key_event.ctrl() &&
+                 !key_event.alt() && !key_event.super())) {
               return rime::kAccepted;
             }
             if (!(kc == XK_BackSpace && key_event.ctrl() && !key_event.alt() &&
@@ -187,8 +221,8 @@ class OtohaProcessor : public rime::Processor {
           } else {
             const bool allow_passthrough =
                 kc == XK_Escape || kc == XK_Return || kc == XK_KP_Enter || kc == XK_BackSpace ||
-                kc == XK_Delete || kc == XK_Left || kc == XK_Right || kc == XK_Home ||
-                kc == XK_End || (kc >= 'a' && kc <= 'z') || kc == '\'' ||
+                (kc == XK_Delete && !key_event.shift()) || kc == XK_Left || kc == XK_Right ||
+                kc == XK_Home || kc == XK_End || (kc >= 'a' && kc <= 'z') || kc == '\'' ||
                 (kc == ';' && g_rt.cfg.scheme_uses_semicolon);
             if (!allow_passthrough) {
               return rime::kAccepted;
@@ -248,10 +282,16 @@ class OtohaProcessor : public rime::Processor {
     }
     if (kc == XK_Escape) {
       const std::string app = ctx->get_property("client_app");
+      bool stats_excluded = false;
+      for (const auto& rule : g_rt.cfg.stats_excluded_apps) {
+        if (otoha::app_id_matches(rule, app)) {
+          stats_excluded = true;
+          break;
+        }
+      }
       const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
-                           g_rt.cfg.privacy_mode ||
-                           g_rt.cfg.excluded_apps.count(app) > 0 ||
-                           g_rt.cfg.stats_excluded_apps.count(app) > 0;
+                           g_rt.cfg.privacy_mode || g_rt.cfg.is_app_excluded(app) ||
+                           stats_excluded;
       if (!blocked && g_rt.cfg.stats_enabled && g_rt.ipc.is_connected()) {
         J ev = {{"session", st.wire_id},
                 {"keystrokes", st.keystrokes},
@@ -291,8 +331,10 @@ class OtohaProcessor : public rime::Processor {
         ctx->PushInput(';');
         return rime::kAccepted;
       }
-      // 4. 编码字母统计
-      if ((kc >= 'a' && kc <= 'z') || kc == '\'') {
+      // 4. 编码字母统计（处于 `=` 计算器或 `u+` Unicode 模式下不把 `'` 交给拼写器）
+      const bool in_tool_mode =
+          raw[0] == '=' || (raw.size() >= 2 && (raw[0] == 'u' || raw[0] == 'U') && raw[1] == '+');
+      if ((kc >= 'a' && kc <= 'z') || (!in_tool_mode && kc == '\'')) {
         ++st.keystrokes;
         return rime::kNoop;
       }
@@ -308,32 +350,33 @@ class OtohaProcessor : public rime::Processor {
         auto genuine = rime::Candidate::GetGenuineCandidate(sel);
         if (auto* oc = dynamic_cast<const OtohaCandidate*>(genuine.get())) {
           const std::string app = ctx->get_property("client_app");
-          const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
-                               g_rt.cfg.privacy_mode || g_rt.cfg.excluded_apps.count(app) > 0;
-          if (!blocked && !oc->learned_pinyin_key().empty() && !oc->learned_word().empty() &&
-              g_rt.ensure_synced(false)) {
-            J msg = {{"type", "forget_learned_entry"},
-                     {"pinyin_key", oc->learned_pinyin_key()},
-                     {"word", oc->learned_word()}};
-            std::string payload = msg.dump();
-            std::string reply;
-            const bool ok = g_rt.ipc.roundtrip(payload, &reply, 400);
-            otoha::zeroize_string(payload);
-            bool succeeded = false;
-            if (ok) {
-              try {
-                J res = J::parse(reply);
-                succeeded = res.value("ok", false);
-              } catch (...) {
-                succeeded = false;
+          if (g_rt.ensure_synced(true)) {
+            const bool blocked = st.sensitive || ctx->get_property("otoha_sensitive") == "1" ||
+                                 g_rt.cfg.privacy_mode || g_rt.cfg.is_app_excluded(app);
+            if (!blocked && !oc->learned_pinyin_key().empty() && !oc->learned_word().empty()) {
+              J msg = {{"type", "forget_learned_entry"},
+                       {"pinyin_key", oc->learned_pinyin_key()},
+                       {"word", oc->learned_word()}};
+              std::string payload = msg.dump();
+              std::string reply;
+              const bool ok = g_rt.ipc.roundtrip(payload, &reply, 400);
+              otoha::zeroize_string(payload);
+              bool succeeded = false;
+              if (ok) {
+                try {
+                  J res = J::parse(reply);
+                  succeeded = res.value("ok", false);
+                } catch (...) {
+                  succeeded = false;
+                }
+              } else {
+                g_rt.on_disconnect();
               }
-            } else {
-              g_rt.on_disconnect();
-            }
-            otoha::zeroize_string(reply);
-            if (succeeded) {
-              st.reset_cycle();
-              (void)ctx->RefreshNonConfirmedComposition();
+              otoha::zeroize_string(reply);
+              if (succeeded) {
+                st.reset_cycle();
+                (void)ctx->RefreshNonConfirmedComposition();
+              }
             }
           }
         }
@@ -438,14 +481,16 @@ class OtohaProcessor : public rime::Processor {
       }
     }
 
-    // 8.5 组句中途输入大写字母 A–Z 或数字 0 时自动上屏当前高亮候选并直出该字符，防止被静默吞掉
+    // 8.5 组句中途输入大写字母 A–Z 或数字 0（含小键盘 KP_0）时自动上屏当前高亮候选并直出该字符
     if (!key_event.ctrl() && !key_event.alt() && !key_event.super() &&
-        ((kc >= 'A' && kc <= 'Z') || kc == '0')) {
+        ((kc >= 'A' && kc <= 'Z') || kc == '0' || kc == XK_KP_0)) {
       if (auto sel = ctx->GetSelectedCandidate()) {
         if (!otoha::is_readonly_notice_type(rime::Candidate::GetGenuineCandidate(sel)->type())) {
+          const char out_ch = (kc == XK_KP_0) ? '0' : static_cast<char>(kc);
           ctx->Commit();
-          engine_->CommitText(std::string(1, static_cast<char>(kc)));
-          st.last_key_was_digit = (kc == '0');
+          engine_->CommitText(std::string(1, out_ch));
+          st.last_key_was_digit = (out_ch == '0');
+          otoha::record_recent_ascii_tail(&st.recent_ascii_tail, std::string(1, out_ch));
           return rime::kAccepted;
         }
       }

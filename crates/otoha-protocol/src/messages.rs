@@ -90,6 +90,26 @@ pub struct ComposeRequest {
     pub client_config_version: u64,
 }
 
+/// 校验组句请求的协议版本与长度上界，防止非法偏移或超长输入引发溢出或长时间阻塞。
+pub fn validate_compose(req: &ComposeRequest) -> Result<(), &'static str> {
+    if req.version != VERSION {
+        return Err("unsupported_version");
+    }
+    if req.raw.len() > 512 {
+        return Err("raw_too_long");
+    }
+    if req.full_raw.len() > 1024 {
+        return Err("full_raw_too_long");
+    }
+    if req.confirmed.chars().count() > 64 {
+        return Err("confirmed_too_long");
+    }
+    if req.seg_start > 1024 || req.seg_start.checked_add(req.raw.len()).is_none() {
+        return Err("invalid_seg_start");
+    }
+    Ok(())
+}
+
 /// 后端组装完成并可直接渲染的单条候选。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComposedCandidate {

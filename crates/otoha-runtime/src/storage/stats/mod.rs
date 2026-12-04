@@ -534,4 +534,40 @@ mod tests {
         assert_eq!(store.query_report("all").unwrap().overview.commits_total, 0);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_dir_succeeds_but_leaf_symlink_fails() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let base = std::env::temp_dir().join(format!(
+            "otoha_stats_symlink_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let real_dir = base.join("real_home").join("otoha");
+        let link_home = base.join("link_home");
+        fs::create_dir_all(&real_dir).unwrap();
+        symlink(base.join("real_home"), &link_home).unwrap();
+
+        // 祖先目录为符号链接时应正常建库与查询（兼容软链 $HOME 或 /tmp）
+        let via_link_db = link_home.join("otoha").join("stats.sqlite3");
+        let store = StatsStore::open(&via_link_db).expect("祖先目录为符号链接时应允许打开统计库");
+        assert_eq!(store.query_report("all").unwrap().overview.commits_total, 0);
+        drop(store);
+
+        // 末级数据库文件本身为符号链接时必须拒绝打开
+        let leaf_link = link_home.join("otoha").join("evil.sqlite3");
+        symlink(real_dir.join("stats.sqlite3"), &leaf_link).unwrap();
+        assert!(
+            StatsStore::open(&leaf_link).is_err(),
+            "末级符号链接统计库文件必须被拒绝"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

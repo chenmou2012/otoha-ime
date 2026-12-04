@@ -17,6 +17,8 @@ final class OtohaSharedEngine {
     var config = LiveConfig()
     var configVersion: UInt64 = 0
     var connectedSynced = false
+    /// 连接代次：每次断连递增，使所有已创建控制器（含非活跃实例）在重连后自动重新同步隐私状态。
+    var connectionEpoch: UInt64 = 1
     var lastConfigPollTime: TimeInterval = 0
     /// 全局共享的中英文模式标志（跨窗口保持一致；macOS 遵循系统输入法习惯，不使用裸 Shift 触发切换）。
     var asciiMode = false
@@ -78,7 +80,7 @@ final class OtohaSharedEngine {
 
     func onDisconnect() {
         connectedSynced = false
-        activeController?.privacySynced = false
+        connectionEpoch &+= 1
     }
 
     func applyConfig(json: [String: Any], version: UInt64?) {
@@ -90,13 +92,20 @@ final class OtohaSharedEngine {
         if config.privacyMode {
             manualAppModes.removeAll()
         } else if prevOverrides != config.appModeOverrides {
+            let eraseMatching: (String) -> Void = { [weak self] rule in
+                guard let self = self else { return }
+                let staleKeys = self.manualAppModes.keys.filter { OtohaText.appIdMatches(rule, $0) }
+                for key in staleKeys {
+                    self.manualAppModes.removeValue(forKey: key)
+                }
+            }
             for (app, mode) in config.appModeOverrides {
                 if prevOverrides[app] != mode {
-                    manualAppModes.removeValue(forKey: app)
+                    eraseMatching(app)
                 }
             }
             for app in prevOverrides.keys where config.appModeOverrides[app] == nil {
-                manualAppModes.removeValue(forKey: app)
+                eraseMatching(app)
             }
         }
     }
@@ -120,13 +129,8 @@ final class OtohaSharedEngine {
             }
             manualAppModes.removeValue(forKey: appId)
         }
-        if let ov = config.appModeOverrides[appId] {
+        if let ov = config.lookupAppModeOverride(appId) {
             return ov == "en"
-        }
-        if let tail = appId.split(separator: ".").last {
-            if let ov = config.appModeOverrides[String(tail).lowercased()] {
-                return ov == "en"
-            }
         }
         if !config.privacyMode && config.autoAppModeEnabled && ipc.isConnected {
             if let reply = ipc.roundtrip(["type": "app_mode_query", "app": appId], timeoutMs: 20) {
@@ -145,12 +149,7 @@ final class OtohaSharedEngine {
         guard !appId.isEmpty, !sensitive, !config.privacyMode, config.autoAppModeEnabled else {
             return
         }
-        if config.excludedApps.contains(appId) { return }
-        if let tail = appId.split(separator: ".").last,
-           config.excludedApps.contains(String(tail).lowercased())
-        {
-            return
-        }
+        if config.isAppExcluded(appId) { return }
         guard ipc.isConnected else { return }
         let msg: [String: Any] = [
             "type": "app_mode_event",

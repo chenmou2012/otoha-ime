@@ -38,7 +38,11 @@ pub fn default_endpoint() -> String {
                 }
             }
         }
-        "/tmp/otoha/worker.sock".to_owned()
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        let uid = unsafe { geteuid() };
+        format!("/tmp/otoha-{uid}/worker.sock")
     }
     #[cfg(windows)]
     {

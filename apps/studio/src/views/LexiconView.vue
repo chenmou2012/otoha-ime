@@ -712,7 +712,7 @@ function submitImport() {
             </div>
             <label class="flex cursor-pointer items-center gap-2 pt-1 text-xs text-text">
               <input v-model="clearIncludeStats" type="checkbox" class="accent-primary" />
-              同时清空本地零明文打字统计（<code class="font-mono">stats.db</code>）
+              同时清空本地零明文打字统计（<code class="font-mono">stats.sqlite3</code>）
             </label>
           </div>
           <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken px-4 py-2.5">

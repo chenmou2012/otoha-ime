@@ -120,7 +120,7 @@ pub(super) fn compose_empty_paths(
                             comment: String::new(),
                             preedit: req.raw.clone(),
                             start: req.seg_start,
-                            end: req.seg_start + req.raw.len(),
+                            end: req.seg_start.saturating_add(req.raw.len()),
                             source: "otoha_lex".into(),
                             underline_bytes: 0,
                             canonical_text: None,
@@ -150,7 +150,7 @@ pub(super) fn compose_empty_paths(
                                 comment: String::new(),
                                 preedit: pref_str.to_owned(),
                                 start: req.seg_start,
-                                end: req.seg_start + pref_len,
+                                end: req.seg_start.saturating_add(pref_len),
                                 source: "otoha_lex".into(),
                                 underline_bytes: 0,
                                 canonical_text: None,
@@ -480,8 +480,14 @@ pub(super) fn compose_partial_tail(
                     } else if !no_cache {
                         let py_vec: Vec<String> =
                             parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
+                        let mut lock_fp = 0u64;
                         let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
                             let locked = exact_active_learned_mask(&py_vec, learning);
+                            for (i, &is_locked) in locked.iter().enumerate() {
+                                if is_locked && i < 64 {
+                                    lock_fp |= 1u64 << i;
+                                }
+                            }
                             Some(
                                 py_vec
                                     .iter()
@@ -503,7 +509,8 @@ pub(super) fn compose_partial_tail(
                                 model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref())
                             })
                             .map(|p| p.fingerprint)
-                            .unwrap_or(0);
+                            .unwrap_or(0)
+                            ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
                         if let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, None) {
                             Some((hit, parsed.paths.clone(), parsed.partial_end, true))
                         } else if let Some(fb) = session.find_complete_longest_prefix(

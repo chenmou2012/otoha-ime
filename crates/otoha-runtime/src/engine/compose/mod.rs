@@ -182,7 +182,7 @@ pub fn run_compose(
     }
 
     let session = sessions.entry(req.session).or_default();
-    let target_end = req.seg_start + req.raw.len();
+    let target_end = req.seg_start.saturating_add(req.raw.len());
 
     // 4. 单音节完整输入：按模型策略或短词直出开关走常驻词库单字表，不触发神经解码
     if !parsed.partial

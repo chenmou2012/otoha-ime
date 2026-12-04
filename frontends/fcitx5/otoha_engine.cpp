@@ -52,6 +52,7 @@ void OtohaState::clearComposition() {
   for (auto& c : candidates_) {
     otoha::zeroize_string(c.text);
     otoha::zeroize_string(c.canonical_text);
+    otoha::zeroize_string(c.comment);
     otoha::zeroize_string(c.preedit);
     otoha::zeroize_string(c.learned_pinyin_key);
     otoha::zeroize_string(c.learned_word);
@@ -88,7 +89,8 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
         for (const std::string& cand :
              {home_str.empty() ? std::string() : (home_str + "/.local/bin/otoha-studio"),
               std::string("/usr/bin/otoha-studio")}) {
-          if (!cand.empty() && std::filesystem::exists(cand)) {
+          std::error_code ec;
+          if (!cand.empty() && std::filesystem::exists(cand, ec)) {
             bin = cand;
             break;
           }
@@ -96,10 +98,15 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
         if (bin.empty()) return;
         pid_t pid = ::fork();
         if (pid == 0) {
-          // 二次 fork 让控制面板进程脱离宿主父子关系，避免 fcitx5 累积僵尸子进程。
+          // 二次 fork 让控制面板进程脱离宿主父子关系，并关闭继承的文件描述符（含 IPC 套接字）。
           pid_t grand = ::fork();
           if (grand == 0) {
             ::setsid();
+            long max_fd = ::sysconf(_SC_OPEN_MAX);
+            if (max_fd < 0 || max_fd > 4096) max_fd = 4096;
+            for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+              ::close(fd);
+            }
             ::execl(bin.c_str(), bin.c_str(), static_cast<char*>(nullptr));
             ::_exit(127);
           }
@@ -119,7 +126,7 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
         auto* st = ic->propertyFor(&factory_);
         if (!st) return;
         const bool sens = isSensitive(ic);
-        const bool excl = cfg_.excluded_apps.count(ic->program()) > 0;
+        const bool excl = cfg_.is_app_excluded(ic->program());
         syncPrivacy(*st, sens, excl);
         if (sens || excl) {
           st->quotes_.reset();
@@ -153,15 +160,24 @@ void OtohaEngine::applyConfigJson(const void* json_obj, uint64_t ver) {
     manual_app_modes_.clear();
   } else if (prev_overrides != cfg_.app_mode_overrides) {
     // 面板或 CLI 修改应用固定偏好后，立即清理对应应用的 10 分钟临时缓存使其马上生效。
+    auto erase_matching = [&](const std::string& rule) {
+      for (auto it = manual_app_modes_.begin(); it != manual_app_modes_.end();) {
+        if (otoha::app_id_matches(rule, it->first)) {
+          it = manual_app_modes_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    };
     for (const auto& [app, mode] : cfg_.app_mode_overrides) {
       auto prev_it = prev_overrides.find(app);
       if (prev_it == prev_overrides.end() || prev_it->second != mode) {
-        manual_app_modes_.erase(app);
+        erase_matching(app);
       }
     }
     for (const auto& [app, _] : prev_overrides) {
       if (cfg_.app_mode_overrides.find(app) == cfg_.app_mode_overrides.end()) {
-        manual_app_modes_.erase(app);
+        erase_matching(app);
       }
     }
   }
@@ -254,7 +270,7 @@ void OtohaEngine::reportAppModeEvent(const std::string& app, bool sensitive, boo
   if (app.empty() || sensitive || cfg_.privacy_mode || !cfg_.auto_app_mode_enabled) {
     return;
   }
-  if (cfg_.excluded_apps.count(app) > 0 || !ipc_.is_connected()) {
+  if (cfg_.is_app_excluded(app) || !ipc_.is_connected()) {
     return;
   }
   J msg = {{"type", "app_mode_event"},
@@ -282,13 +298,18 @@ void OtohaEngine::flushEnTurnIfPending(OtohaState* st) {
 void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
   if (!ic || !st) return;
   flushEnTurnIfPending(st);
+  if (!st->raw_.empty()) {
+    clearSession(ic, st, true);
+  }
   st->quotes_.reset();
   otoha::zeroize_string(st->recent_ascii_tail_);
   st->last_key_was_digit_ = false;
 
+  (void)ensureSynced(false);
   const std::string app = ic->program();
   const bool sens = isSensitive(ic);
-  const bool excl = !app.empty() && cfg_.excluded_apps.count(app) > 0;
+  const bool excl = !app.empty() && cfg_.is_app_excluded(app);
+  syncPrivacy(*st, sens, excl);
   if (app.empty() || sens || excl) {
     st->active_app_.clear();
     st->app_activated_us_ = 0;
@@ -297,7 +318,6 @@ void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
     return;
   }
 
-  (void)ensureSynced(false);
   const uint64_t now = otoha::monotonic_us();
   st->active_app_ = app;
   st->app_activated_us_ = now;
@@ -321,9 +341,9 @@ void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
     }
   }
   if (!has_target) {
-    auto ov_it = cfg_.app_mode_overrides.find(app);
-    if (ov_it != cfg_.app_mode_overrides.end()) {
-      target_ascii = (ov_it->second == "en");
+    const std::string ov = cfg_.lookup_app_mode_override(app);
+    if (!ov.empty()) {
+      target_ascii = (ov == "en");
       has_target = true;
     }
   }
@@ -363,7 +383,7 @@ void OtohaEngine::activate(const fcitx::InputMethodEntry&, fcitx::InputContextEv
   ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, &studio_action_);
   (void)ensureSynced(true);
   if (auto* st = ic->propertyFor(&factory_)) {
-    syncPrivacy(*st, isSensitive(ic), cfg_.excluded_apps.count(ic->program()) > 0);
+    syncPrivacy(*st, isSensitive(ic), cfg_.is_app_excluded(ic->program()));
     applyAppInitialMode(ic, st);
   }
 }
@@ -430,7 +450,7 @@ void OtohaEngine::composeAndRender(fcitx::InputContext* ic, OtohaState* st,
   }
 
   const bool sens = isSensitive(ic);
-  const bool excl = cfg_.excluded_apps.count(ic->program()) > 0;
+  const bool excl = cfg_.is_app_excluded(ic->program());
   syncPrivacy(*st, sens, excl);
   if (sens || excl) {
     clearSession(ic, st, true);
@@ -459,10 +479,14 @@ void OtohaEngine::composeAndRender(fcitx::InputContext* ic, OtohaState* st,
     msg["app"] = ic->program();
   }
 
+  std::string payload = msg.dump();
   std::string reply_line;
   const int timeout_ms =
       otoha::IpcClient::sync_timeout_ms_for_syllables(std::max<size_t>(2, tail.size() / 2));
-  if (!ipc_.roundtrip(msg.dump(), &reply_line, timeout_ms)) {
+  const bool ok = ipc_.roundtrip(payload, &reply_line, timeout_ms);
+  otoha::zeroize_string(payload);
+  if (!ok) {
+    otoha::zeroize_string(reply_line);
     onDisconnect();
     showNotice(ic, st, otoha::kOfflineLabel, otoha::kOfflineComment);
     return;
@@ -484,7 +508,9 @@ void OtohaEngine::composeAndRender(fcitx::InputContext* ic, OtohaState* st,
     }
     if (res.contains("error") && !res["error"].is_null()) {
       const std::string err = res["error"].get<std::string>();
-      if (err == "no_model") {
+      if (err == "private") {
+        clearSession(ic, st, false);
+      } else if (err == "no_model") {
         showNotice(ic, st, otoha::kNoModelLabel, otoha::kNoModelComment);
       } else if (err == "lexicon_unavailable") {
         showNotice(ic, st, otoha::kOfflineLabel, otoha::kOfflineComment);
@@ -506,6 +532,14 @@ void OtohaEngine::composeAndRender(fcitx::InputContext* ic, OtohaState* st,
     } else {
       st->prev_syllable_cut_ = 0;
       st->has_prev_syllable_cut_ = false;
+    }
+    for (auto& old : st->candidates_) {
+      otoha::zeroize_string(old.text);
+      otoha::zeroize_string(old.canonical_text);
+      otoha::zeroize_string(old.comment);
+      otoha::zeroize_string(old.preedit);
+      otoha::zeroize_string(old.learned_pinyin_key);
+      otoha::zeroize_string(old.learned_word);
     }
     st->candidates_.clear();
     if (res.contains("candidates") && res["candidates"].is_array()) {
@@ -560,9 +594,16 @@ void OtohaEngine::commitWithTelemetry(fcitx::InputContext* ic, OtohaState* st,
                                       size_t candidate_index, const std::string& trailing_punct,
                                       bool punct_auto_commit, const ComposedItem& picked) {
   const std::string final_commit = text + trailing_punct;
-  const bool base_private = isSensitive(ic) || cfg_.excluded_apps.count(ic->program()) > 0 ||
+  const bool base_private = isSensitive(ic) || cfg_.is_app_excluded(ic->program()) ||
                             cfg_.privacy_mode;
-  const bool stats_blocked = base_private || cfg_.stats_excluded_apps.count(ic->program()) > 0;
+  bool stats_excluded = false;
+  for (const auto& rule : cfg_.stats_excluded_apps) {
+    if (otoha::app_id_matches(rule, ic->program())) {
+      stats_excluded = true;
+      break;
+    }
+  }
+  const bool stats_blocked = base_private || stats_excluded;
   const size_t chars = otoha::utf8_count(text);
   const bool should_record = !text.empty() &&
                              (otoha::has_any_hanzi(text) || primary_source == "otoha_user" ||
@@ -635,9 +676,15 @@ void OtohaEngine::commitWithTelemetry(fcitx::InputContext* ic, OtohaState* st,
 }
 
 void OtohaEngine::reportAbortTelemetry(fcitx::InputContext* ic, OtohaState* st) {
-  const bool blocked = isSensitive(ic) || cfg_.privacy_mode ||
-                       cfg_.excluded_apps.count(ic->program()) > 0 ||
-                       cfg_.stats_excluded_apps.count(ic->program()) > 0;
+  bool stats_excluded = false;
+  for (const auto& rule : cfg_.stats_excluded_apps) {
+    if (otoha::app_id_matches(rule, ic->program())) {
+      stats_excluded = true;
+      break;
+    }
+  }
+  const bool blocked =
+      isSensitive(ic) || cfg_.privacy_mode || cfg_.is_app_excluded(ic->program()) || stats_excluded;
   if (!blocked && cfg_.stats_enabled && ipc_.is_connected()) {
     J ev = {{"session", st->wire_id_},
             {"keystrokes", st->keystrokes_},
@@ -710,10 +757,10 @@ bool OtohaEngine::forgetCandidateByIndex(fcitx::InputContext* ic, OtohaState* st
   if (item.learned_pinyin_key.empty() || item.learned_word.empty()) {
     return false;
   }
-  if (isSensitive(ic) || cfg_.privacy_mode || cfg_.excluded_apps.count(ic->program()) > 0) {
+  if (!ensureSynced(true)) {
     return false;
   }
-  if (!ensureSynced(false)) {
+  if (isSensitive(ic) || cfg_.privacy_mode || cfg_.is_app_excluded(ic->program())) {
     return false;
   }
   J msg = {{"type", "forget_learned_entry"},

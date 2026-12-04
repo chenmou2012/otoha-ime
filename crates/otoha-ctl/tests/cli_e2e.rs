@@ -290,12 +290,31 @@ fn privacy_and_learning_cli_offline_e2e() {
     let v: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(v["privacy_mode"], true);
 
+    let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "status", "--json"], None);
+    assert_eq!(code, 0, "隐私模式下 learning status 应成功且返回 0 计数，stdout={stdout}");
+    let st_priv: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(st_priv["status"]["privacy_mode"], true);
+    assert_eq!(st_priv["status"]["phrase_count"], 0);
+    assert_eq!(st_priv["status"]["active_count"], 0);
+
     let (code, stdout, _) = run_ctl(&cfg, &state, &cache, &sock, &["learning", "list", "--json"], None);
     assert_eq!(code, 0, "隐私模式下 learning list 应成功并返回空列表，stdout={stdout}");
     let v: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(v["privacy_mode"], true);
     assert_eq!(v["total"], 0);
     assert!(v["entries"].as_array().unwrap().is_empty());
+
+    // 验证 config set 支持 privacy_mode 与 learning_enabled
+    let (code, _, _) = run_ctl(&cfg, &state, &cache, &sock, &["config", "set", "learning_enabled", "false", "--json"], None);
+    assert_eq!(code, 0, "config set learning_enabled 应成功");
+    let (code, _, _) = run_ctl(&cfg, &state, &cache, &sock, &["config", "set", "learning_enabled", "true", "--json"], None);
+    assert_eq!(code, 0, "config set learning_enabled 恢复应成功");
+    assert_eq!(
+        otoha_ctl::paths::default_stats_db_path()
+            .file_name()
+            .and_then(|n| n.to_str()),
+        Some("stats.sqlite3")
+    );
 
     // 5. 关闭隐私模式后恢复可见，并验证单条遗忘
     let (code, _, _) = run_ctl(&cfg, &state, &cache, &sock, &["privacy", "off", "--json"], None);

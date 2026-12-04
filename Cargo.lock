@@ -3184,6 +3184,7 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "futures-util",
+ "libc",
  "otoha-protocol",
  "pgp",
  "rand 0.8.8",

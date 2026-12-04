@@ -117,12 +117,12 @@ fn parse_json_output(stdout: &str, stderr: &str, success: bool) -> Result<Value>
     Ok(serde_json::json!({ "ok": true }))
 }
 
-/// 异步调用 `otohactl <args...> --json`（可选通过标准输入传入 JSON/文本），返回解析后的 JSON。
+/// 异步调用 `otohactl --json <args...>`（可选通过标准输入传入 JSON/文本），返回解析后的 JSON。
 pub async fn run_json(args: &[&str], stdin_payload: Option<&str>) -> Result<Value> {
     let bin = locate_otohactl_bin();
     let mut cmd = TokioCommand::new(&bin);
-    cmd.args(args)
-        .arg("--json")
+    cmd.arg("--json")
+        .args(args)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -162,7 +162,7 @@ pub async fn run_json(args: &[&str], stdin_payload: Option<&str>) -> Result<Valu
     parse_json_output(&stdout, &stderr, output.status.success())
 }
 
-/// 异步调用 `otohactl <args...> --json-stream`，逐行将进度事件转发至回调并返回最终结果。
+/// 异步调用 `otohactl --json-stream <args...>`，逐行将进度事件转发至回调并返回最终结果。
 pub async fn run_json_stream<F>(
     args: &[&str],
     stdin_payload: Option<&str>,
@@ -173,8 +173,8 @@ where
 {
     let bin = locate_otohactl_bin();
     let mut cmd = TokioCommand::new(&bin);
-    cmd.args(args)
-        .arg("--json-stream")
+    cmd.arg("--json-stream")
+        .args(args)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -281,12 +281,12 @@ where
     Ok(final_result.unwrap_or_else(|| serde_json::json!({ "ok": true })))
 }
 
-/// 同步调用 `otohactl <args...> --json`（供系统托盘菜单构建与集成测试复用）。
+/// 同步调用 `otohactl --json <args...>`（供系统托盘菜单构建与集成测试复用）。
 pub fn run_json_blocking(args: &[&str], stdin_payload: Option<&str>) -> Result<Value> {
     let bin = locate_otohactl_bin();
     let mut cmd = StdCommand::new(&bin);
-    cmd.args(args)
-        .arg("--json")
+    cmd.arg("--json")
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if stdin_payload.is_some() {

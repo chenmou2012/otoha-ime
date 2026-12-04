@@ -149,6 +149,7 @@ EOF
 
   cat > "$work_dir/in/otoha.spec" <<'SPEC'
 %global debug_package %{nil}
+%global _lto_cflags %{nil}
 %global __provides_exclude_from ^%{_libdir}/otoha/.*$
 %global __requires_exclude ^libonnxruntime\.so.*$
 

@@ -50,7 +50,7 @@ final class OtohaInputController: IMKInputController {
     var enTurnLastTime: TimeInterval = 0
 
     // 隐私同步与零明文计数
-    var privacySynced: Bool = false
+    var syncedPrivacyEpoch: UInt64 = 0
     var lastSensitive: Bool = false
     var lastExcluded: Bool = false
     var keystrokes: UInt64 = 0
@@ -121,7 +121,7 @@ final class OtohaInputController: IMKInputController {
             appHadInput = true
             shared.reportAppModeEvent(
                 appId: activeAppId,
-                sensitive: lastSensitive,
+                sensitive: isSensitiveInput() || lastSensitive,
                 isEn: true,
                 strong: strong
             )
@@ -130,13 +130,18 @@ final class OtohaInputController: IMKInputController {
 
     func applyAppInitialMode(client: (any IMKTextInput)?) {
         flushEnTurnIfPending()
+        if !raw.isEmpty {
+            clearSession(client: client, sendClear: true)
+        }
         resetQuotes()
         recentAsciiTail.removeAll()
         lastKeyWasDigit = false
 
+        _ = shared.ensureSynced(forcePoll: false)
         let appId = clientBundleId(client)
         let sensitive = isSensitiveInput()
         let excluded = isExcludedApp(appId)
+        syncPrivacy(sensitive: sensitive, excluded: excluded)
         if appId.isEmpty || sensitive || excluded {
             activeAppId.removeAll()
             appActivatedTime = 0
@@ -145,7 +150,6 @@ final class OtohaInputController: IMKInputController {
             return
         }
 
-        _ = shared.ensureSynced(forcePoll: false)
         activeAppId = appId
         appActivatedTime = ProcessInfo.processInfo.systemUptime
         appHadInput = false
@@ -163,7 +167,9 @@ final class OtohaInputController: IMKInputController {
         shared.pendingInputSourceSwitchTime = 0
         let client = activeClient ?? self.client()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-            guard let self = self, self.raw.isEmpty else { return }
+            guard let self = self, self.shared.activeController === self, self.raw.isEmpty else {
+                return
+            }
             let targetClient = client ?? self.activeClient ?? self.client()
             let anchor = self.queryAnchorRect(client: targetClient)
             self.shared.modeToast.show(
@@ -182,7 +188,9 @@ final class OtohaInputController: IMKInputController {
             clearSession(client: client, sendClear: true)
             insertCommitted(text, client: client)
         } else {
-            clearSession(client: client, sendClear: false)
+            clearCompositionState()
+            lastKeyWasDigit = false
+            recentAsciiTail.removeAll()
         }
     }
 
@@ -235,7 +243,7 @@ final class OtohaInputController: IMKInputController {
         resetQuotes()
         recentAsciiTail.removeAll()
         let appId = activeAppId.isEmpty ? clientBundleId(client) : activeAppId
-        if !appId.isEmpty {
+        if !appId.isEmpty && !isSensitiveInput() && !isExcludedApp(appId) {
             let now = ProcessInfo.processInfo.systemUptime
             shared.recordManualAppMode(appId: appId, asciiMode: shared.asciiMode)
             if !appHadInput && appActivatedTime > 0 && now >= appActivatedTime
@@ -257,6 +265,8 @@ final class OtohaInputController: IMKInputController {
         let client = cmdClient ?? activeClient ?? self.client()
         shared.asciiPunct.toggle()
         lastKeyWasDigit = false
+        resetQuotes()
+        recentAsciiTail.removeAll()
         let anchor = queryAnchorRect(client: client)
         shared.modeToast.show(
             label: shared.asciiPunct ? "." : "。",
@@ -309,7 +319,9 @@ final class OtohaInputController: IMKInputController {
             }
         }
         clearMarkedText(client: client)
-        shared.panel.hide()
+        if shared.activeController === self || shared.activeController == nil {
+            shared.panel.hide()
+        }
     }
 
     func clearMarkedText(client: (any IMKTextInput)?) {
@@ -327,7 +339,7 @@ final class OtohaInputController: IMKInputController {
     }
 
     func syncPrivacy(sensitive: Bool, excluded: Bool) {
-        if privacySynced && lastSensitive == sensitive && lastExcluded == excluded {
+        if syncedPrivacyEpoch == shared.connectionEpoch && lastSensitive == sensitive && lastExcluded == excluded {
             return
         }
         lastSensitive = sensitive
@@ -339,13 +351,13 @@ final class OtohaInputController: IMKInputController {
                 "sensitive": sensitive,
                 "excluded": excluded,
             ]) {
-                privacySynced = true
+                syncedPrivacyEpoch = shared.connectionEpoch
             } else {
                 shared.onDisconnect()
-                privacySynced = false
+                syncedPrivacyEpoch = 0
             }
         } else {
-            privacySynced = false
+            syncedPrivacyEpoch = 0
         }
     }
 
@@ -358,26 +370,11 @@ final class OtohaInputController: IMKInputController {
     }
 
     func isExcludedApp(_ bundleId: String) -> Bool {
-        guard !bundleId.isEmpty else { return false }
-        if shared.config.excludedApps.contains(bundleId) {
-            return true
-        }
-        // 同时支持用户在排除列表填写末尾应用名片段（例如 keepassxc）
-        if let tail = bundleId.split(separator: ".").last {
-            return shared.config.excludedApps.contains(String(tail).lowercased())
-        }
-        return false
+        shared.config.isAppExcluded(bundleId)
     }
 
     func isStatsExcludedApp(_ bundleId: String) -> Bool {
-        guard !bundleId.isEmpty else { return false }
-        if shared.config.statsExcludedApps.contains(bundleId) {
-            return true
-        }
-        if let tail = bundleId.split(separator: ".").last {
-            return shared.config.statsExcludedApps.contains(String(tail).lowercased())
-        }
-        return false
+        shared.config.isStatsExcluded(bundleId)
     }
 
     func rawSuffix(from byteOffset: Int) -> String {

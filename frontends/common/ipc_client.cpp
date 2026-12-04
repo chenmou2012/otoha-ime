@@ -35,8 +35,12 @@ uint64_t monotonic_us() {
 }
 
 void zeroize_string(std::string& s) {
-  volatile char* p = s.data();
-  for (size_t i = 0; i < s.size(); ++i) p[i] = 0;
+  const size_t cap = s.capacity();
+  if (cap > 0) {
+    s.resize(cap, '\0');
+    volatile char* p = s.data();
+    for (size_t i = 0; i < s.size(); ++i) p[i] = 0;
+  }
   s.clear();
 }
 
@@ -118,7 +122,7 @@ std::string IpcClient::resolve_endpoint() {
   if (override_sock && override_sock[0]) return override_sock;
   const char* runtime = std::getenv("XDG_RUNTIME_DIR");
   if (runtime && runtime[0]) return std::string(runtime) + "/otoha/worker.sock";
-  return "/tmp/otoha/worker.sock";
+  return "/tmp/otoha-" + std::to_string(static_cast<unsigned long>(::geteuid())) + "/worker.sock";
 #endif
 }
 
@@ -257,7 +261,10 @@ bool IpcClient::ensure_connected() {
       return false;
     }
     pollfd pfd{fd, POLLOUT, 0};
-    int prc = ::poll(&pfd, 1, 5);
+    int prc = 0;
+    do {
+      prc = ::poll(&pfd, 1, 5);
+    } while (prc < 0 && errno == EINTR);
     int so_err = 0;
     socklen_t slen = sizeof(so_err);
     if (prc <= 0 || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
@@ -326,6 +333,7 @@ bool IpcClient::write_all(const char* data, size_t len, int timeout_ms) {
       int wait_ms = static_cast<int>((deadline - now + 999) / 1000);
       pollfd pfd{fd_, POLLOUT, 0};
       int prc = ::poll(&pfd, 1, wait_ms);
+      if (prc < 0 && errno == EINTR) continue;
       if (prc <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
       continue;
     }
@@ -340,14 +348,33 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
   const uint64_t deadline =
       monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
 
+  struct BufZeroizer {
+    char* ptr;
+    size_t len;
+    ~BufZeroizer() {
+      volatile char* v = ptr;
+      for (size_t i = 0; i < len; ++i) v[i] = 0;
+    }
+  };
+
   for (;;) {
     auto nl = rx_.find('\n');
     if (nl != std::string::npos) {
+      if (nl > kMaxLineBytes) {
+        zeroize_string(rx_);
+        return false;
+      }
       *out = rx_.substr(0, nl);
       rx_.erase(0, nl + 1);
+      if (rx_.empty()) {
+        zeroize_string(rx_);
+      }
       return true;
     }
-    if (rx_.size() > kMaxLineBytes) return false;
+    if (rx_.size() > kMaxLineBytes) {
+      zeroize_string(rx_);
+      return false;
+    }
     const uint64_t now = monotonic_us();
     if (now >= deadline) return false;
 
@@ -358,6 +385,7 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
     OVERLAPPED ov{};
     ov.hEvent = ev;
     char buf[4096];
+    BufZeroizer zero_buf{buf, sizeof(buf)};
     DWORD got = 0;
     const BOOL ok = ReadFile(h, buf, sizeof(buf), &got, &ov);
     if (!ok) {
@@ -385,6 +413,7 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
     if (prc == 0) return false;
     if (pfd.revents & (POLLERR | POLLNVAL)) return false;
     char buf[4096];
+    BufZeroizer zero_buf{buf, sizeof(buf)};
     ssize_t n = ::recv(fd_, buf, sizeof(buf), MSG_DONTWAIT);
     if (n > 0) {
       rx_.append(buf, static_cast<size_t>(n));

@@ -84,7 +84,9 @@ extension OtohaInputController {
         }
 
         if let err = res["error"] as? String, !err.isEmpty {
-            if err == "no_model" {
+            if err == "private" {
+                clearSession(client: client, sendClear: false)
+            } else if err == "no_model" {
                 showNotice(label: OtohaNotice.noModelLabel, comment: OtohaNotice.noModelComment, client: client)
             } else if err == "lexicon_unavailable" {
                 showNotice(label: OtohaNotice.offlineLabel, comment: OtohaNotice.offlineComment, client: client)
@@ -340,11 +342,11 @@ extension OtohaInputController {
         else {
             return false
         }
-        let appId = clientBundleId(client)
-        guard !isSensitiveInput(), !shared.config.privacyMode, !isExcludedApp(appId) else {
+        guard shared.ensureSynced(forcePoll: true) else {
             return false
         }
-        guard shared.ensureSynced(forcePoll: false) else {
+        let appId = clientBundleId(client)
+        guard !isSensitiveInput(), !shared.config.privacyMode, !isExcludedApp(appId) else {
             return false
         }
         let msg: [String: Any] = [
@@ -393,7 +395,9 @@ extension OtohaInputController {
     func renderPanel(client: (any IMKTextInput)?) {
         if raw.isEmpty {
             clearMarkedText(client: client)
-            shared.panel.hide()
+            if shared.activeController === self || shared.activeController == nil {
+                shared.panel.hide()
+            }
             return
         }
 

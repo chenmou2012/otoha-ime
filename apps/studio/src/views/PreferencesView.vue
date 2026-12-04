@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 手感与隐私设置页：包含隐私模式与习惯学习控制、常用输入手感、高级选项与 Studio 托盘偏好。 */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, EyeOff, Plus, RotateCcw, Trash2, X } from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
@@ -38,13 +38,26 @@ const hintDelayMs = ref(500);
 const clearModalOpen = ref(false);
 const clearIncludeStats = ref(false);
 
+const isWindowsPlatform =
+  typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
+const isMacPlatform =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+
+const appModePlaceholder = isWindowsPlatform
+  ? "手动指定应用标识，如 WindowsTerminal.exe、Code.exe、wt.exe"
+  : isMacPlatform
+    ? "手动指定应用标识，如 com.apple.Terminal、com.microsoft.VSCode"
+    : "手动指定应用标识，如 alacritty、code、kitty";
+
 const learningSummaryText = computed(() => {
   if (props.config?.privacy_mode) {
     return "当前已由隐私模式暂停，退出隐私模式后自动恢复既有学习记录";
   }
   const st = props.learningStatus;
   if (!st || !st.db_exists) {
-    return "本机尚无自动学习库，首次发生选词偏好或造词后将按需创建（0600 权限）";
+    return isWindowsPlatform
+      ? "本机尚无自动学习库，首次发生选词偏好或造词后将按需创建于当前用户私有目录"
+      : "本机尚无自动学习库，首次发生选词偏好或造词后将按需创建（0600 权限）";
   }
   const sizeText =
     st.db_bytes >= 1024 * 1024
@@ -82,11 +95,21 @@ function appModeSubtitle(entry: AppModeEntry): string {
 }
 
 function pinManualAppMode(mode: "zh" | "en") {
+  if (props.saving) return;
   const trimmed = newAppModeTarget.value.trim();
-  if (!trimmed) return;
+  if (!trimmed || trimmed.length > 128 || /[\u0000-\u001f\u007f]/.test(trimmed)) return;
   emit("set-app-mode", trimmed, mode);
   newAppModeTarget.value = "";
 }
+
+function handleModalEscape(e: KeyboardEvent) {
+  if (e.key === "Escape" && clearModalOpen.value) {
+    clearModalOpen.value = false;
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", handleModalEscape));
+onBeforeUnmount(() => window.removeEventListener("keydown", handleModalEscape));
 
 function openClearModal() {
   clearIncludeStats.value = false;
@@ -218,7 +241,7 @@ function removeStatsExcludedApp(name: string) {
             </div>
             <ToggleSwitch
               :model-value="config.privacy_mode"
-              :disabled="!online || saving"
+              :disabled="saving"
               label="隐私模式（严格无痕 ZDR）"
               @update:model-value="(v) => emit('patch-config', { privacy_mode: v })"
             />
@@ -244,7 +267,7 @@ function removeStatsExcludedApp(name: string) {
             </div>
             <ToggleSwitch
               :model-value="config.learning_enabled"
-              :disabled="!online || saving || config.privacy_mode"
+              :disabled="saving || config.privacy_mode"
               label="本地用户输入习惯学习"
               @update:model-value="(v) => emit('patch-config', { learning_enabled: v })"
             />
@@ -268,7 +291,7 @@ function removeStatsExcludedApp(name: string) {
               </div>
               <ToggleSwitch
                 :model-value="config.auto_app_mode_enabled"
-                :disabled="!online || saving"
+                :disabled="saving"
                 label="按应用自动记忆初始中英文"
                 @update:model-value="(v) => emit('patch-config', { auto_app_mode_enabled: v })"
               />
@@ -351,7 +374,10 @@ function removeStatsExcludedApp(name: string) {
                             ? 'bg-primary-bg font-semibold text-primary'
                             : 'text-text-secondary hover:bg-bg-panel hover:text-text'
                         "
-                        @click="emit('set-app-mode', entry.app, opt.value)"
+                        @click="
+                          appModeSelection(entry) !== opt.value &&
+                            emit('set-app-mode', entry.app, opt.value)
+                        "
                       >
                         {{ opt.label }}
                       </button>
@@ -374,7 +400,8 @@ function removeStatsExcludedApp(name: string) {
                 <input
                   v-model="newAppModeTarget"
                   type="text"
-                  placeholder="手动指定应用标识，如 alacritty、code、kitty"
+                  maxlength="128"
+                  :placeholder="appModePlaceholder"
                   class="min-w-[200px] flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:border-primary"
                   @keydown.enter.prevent="pinManualAppMode('en')"
                 />
@@ -869,6 +896,8 @@ function removeStatsExcludedApp(name: string) {
         @click.self="clearModalOpen = false"
       >
         <div
+          role="dialog"
+          aria-modal="true"
           class="flex w-full max-w-[480px] flex-col overflow-hidden rounded-[8px] border border-border-strong bg-bg-panel"
           style="box-shadow: var(--shadow-modal)"
         >
@@ -894,7 +923,7 @@ function removeStatsExcludedApp(name: string) {
             </div>
             <label class="flex cursor-pointer items-center gap-2 pt-1 text-xs text-text">
               <input v-model="clearIncludeStats" type="checkbox" class="accent-primary" />
-              同时清空本地零明文打字统计（<code class="font-mono">stats.db</code>）
+              同时清空本地零明文打字统计（<code class="font-mono">stats.sqlite3</code>）
             </label>
           </div>
           <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken px-4 py-2.5">

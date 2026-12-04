@@ -6,7 +6,7 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::{config_bridge, ipc, lock};
+use crate::{config_bridge, error::CtlError, ipc, lock};
 use anyhow::{Context, Result, bail};
 use otoha_protocol::types::{AppModeEntry, LearnedEntry, LearningStatus};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -89,6 +89,45 @@ fn read_db_file_stats(db_path: &Path) -> (bool, u64) {
     (true, total)
 }
 
+fn enforce_private_sqlite_permissions(db_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::Permissions::from_mode(0o600);
+        let _ = fs::set_permissions(db_path, mode.clone());
+        for suffix in DB_SIDECAR_SUFFIXES {
+            let sc = sidecar_path(db_path, suffix);
+            if fs::symlink_metadata(&sc).is_ok_and(|m| m.file_type().is_file()) {
+                let _ = fs::set_permissions(&sc, mode.clone());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db_path;
+    }
+}
+
+fn resolve_safe_sqlite_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        let Some(file_name) = path.file_name() else {
+            bail!("数据库路径缺少文件名：{}", path.display());
+        };
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canon_parent = fs::canonicalize(parent)
+            .with_context(|| format!("解析数据库父目录真实路径失败：{}", parent.display()))?;
+        Ok(canon_parent.join(file_name))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(path.to_path_buf())
+    }
+}
+
 fn open_existing_ro(db_path: &Path) -> Result<Option<Connection>> {
     match fs::symlink_metadata(db_path) {
         Ok(meta) if meta.file_type().is_file() => {}
@@ -96,8 +135,13 @@ fn open_existing_ro(db_path: &Path) -> Result<Option<Connection>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     }
+    let safe_path = resolve_safe_sqlite_path(db_path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in DB_SIDECAR_SUFFIXES {
+        reject_symlink_or_non_file(&sidecar_path(&safe_path, suffix))?;
+    }
     let conn = Connection::open_with_flags(
-        db_path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.execute_batch("PRAGMA busy_timeout = 1000;")?;
@@ -141,12 +185,16 @@ fn normalize_pinyin_key(raw: &str) -> Result<String> {
             lower
         };
         if norm.is_empty() || norm.len() > 6 || !norm.bytes().all(|b| b.is_ascii_lowercase()) {
-            bail!("拼音键格式非法：{raw}");
+            return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
+                "拼音键格式非法：{raw}"
+            ))));
         }
         parts.push(norm);
     }
     if parts.is_empty() {
-        bail!("拼音键不能为空");
+        return Err(anyhow::Error::new(CtlError::invalid_argument(
+            "拼音键不能为空",
+        )));
     }
     Ok(parts.join(" "))
 }
@@ -177,35 +225,40 @@ pub fn get_learning_status(endpoint: &str, config_path: &Path, db_path: &Path) -
 
     let cfg = config_bridge::load_config_from_disk_readonly(config_path);
     let (db_exists, db_bytes) = read_db_file_stats(db_path);
-    let (phrase_count, active_count, observing_count, tombstone_count) = match open_existing_ro(db_path) {
-        Ok(Some(conn)) => {
-            let total = count_table(&conn, "learned_phrases");
-            let (act, obs) = if table_exists(&conn, "learned_phrases")
-                && has_column(&conn, "learned_phrases", "required_count")
-            {
-                let a = conn
-                    .query_row(
-                        "SELECT count(*) FROM learned_phrases WHERE explicit_count >= required_count AND length(word) >= 2",
-                        [],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .map(|n| n.max(0) as u64)
-                    .unwrap_or(0);
-                let o = conn
-                    .query_row(
-                        "SELECT count(*) FROM learned_phrases WHERE explicit_count > 0 AND explicit_count < required_count AND length(word) >= 2",
-                        [],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .map(|n| n.max(0) as u64)
-                    .unwrap_or(0);
-                (a, o)
-            } else {
-                (total, 0)
-            };
-            (total, act, obs, count_table(&conn, "forgotten_tombstones"))
+    let (phrase_count, active_count, observing_count, tombstone_count) = if cfg.privacy_mode {
+        // 严格无痕 ZDR：隐私模式下绝不打开学习数据库读取明细计数
+        (0, 0, 0, 0)
+    } else {
+        match open_existing_ro(db_path) {
+            Ok(Some(conn)) => {
+                let total = count_table(&conn, "learned_phrases");
+                let (act, obs) = if table_exists(&conn, "learned_phrases")
+                    && has_column(&conn, "learned_phrases", "required_count")
+                {
+                    let a = conn
+                        .query_row(
+                            "SELECT count(*) FROM learned_phrases WHERE explicit_count >= required_count AND length(word) >= 2",
+                            [],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .map(|n| n.max(0) as u64)
+                        .unwrap_or(0);
+                    let o = conn
+                        .query_row(
+                            "SELECT count(*) FROM learned_phrases WHERE explicit_count > 0 AND explicit_count < required_count AND length(word) >= 2",
+                            [],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .map(|n| n.max(0) as u64)
+                        .unwrap_or(0);
+                    (a, o)
+                } else {
+                    (total, 0)
+                };
+                (total, act, obs, count_table(&conn, "forgotten_tombstones"))
+            }
+            _ => (0, 0, 0, 0),
         }
-        _ => (0, 0, 0, 0),
     };
     LearningStatus {
         learning_enabled: cfg.learning_enabled,
@@ -400,7 +453,9 @@ pub fn forget_learned_entry(
     let norm_py = normalize_pinyin_key(pinyin_key)?;
     let word = word.trim();
     if word.is_empty() {
-        bail!("词条文本不能为空");
+        return Err(anyhow::Error::new(CtlError::invalid_argument(
+            "词条文本不能为空",
+        )));
     }
 
     if let Ok(resp) = ipc::forget_learned_entry(endpoint, &norm_py, word) {
@@ -426,17 +481,25 @@ pub fn forget_learned_entry(
         return Ok(resp);
     }
 
-    if !db_path.exists() {
-        return Ok(json!({
-            "type": "forget_learned_entry",
-            "ok": true,
-            "runtime_online": false,
-            "removed": false,
-        }));
+    match fs::symlink_metadata(db_path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Ok(json!({
+                "type": "forget_learned_entry",
+                "ok": true,
+                "runtime_online": false,
+                "removed": false,
+            }));
+        }
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
     }
-    reject_symlink_or_non_file(db_path)?;
+    let safe_path = resolve_safe_sqlite_path(db_path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in DB_SIDECAR_SUFFIXES {
+        reject_symlink_or_non_file(&sidecar_path(&safe_path, suffix))?;
+    }
     let mut conn = Connection::open_with_flags(
-        db_path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.execute_batch("PRAGMA busy_timeout = 1000;")?;
@@ -465,6 +528,7 @@ pub fn forget_learned_entry(
     }
     tx.commit()?;
     drop(conn);
+    enforce_private_sqlite_permissions(db_path);
     drop(guard);
 
     Ok(json!({
@@ -475,7 +539,7 @@ pub fn forget_learned_entry(
     }))
 }
 
-/// 物理清除全部自动学习记录，并按 `include_stats` 决定是否同步清空 `stats.db`。
+/// 物理清除全部自动学习记录，并按 `include_stats` 决定是否同步清空 `stats.sqlite3`。
 pub fn clear_learning(
     endpoint: &str,
     config_path: &Path,
@@ -503,6 +567,13 @@ pub fn clear_learning(
     remove_sqlite_files_safely(db_path)?;
     if include_stats {
         remove_sqlite_files_safely(stats_path)?;
+        // 同步清理早期遗留的 stats.db（若存在）
+        if stats_path.file_name().and_then(|n| n.to_str()) == Some("stats.sqlite3") {
+            let legacy_stats = stats_path.with_file_name("stats.db");
+            if fs::symlink_metadata(&legacy_stats).is_ok() {
+                let _ = remove_sqlite_files_safely(&legacy_stats);
+            }
+        }
     }
     drop(guard);
 
@@ -531,7 +602,7 @@ pub fn list_app_modes(endpoint: &str, config_path: &Path, db_path: &Path) -> Res
     let mut map: BTreeMap<String, AppModeEntry> = BTreeMap::new();
 
     if !cfg.privacy_mode
-        && let Ok(Some(conn)) = open_existing_ro(db_path)
+        && let Some(conn) = open_existing_ro(db_path)?
         && table_exists(&conn, "app_mode_stats")
     {
         let mut stmt = conn.prepare(
@@ -540,11 +611,21 @@ pub fn list_app_modes(endpoint: &str, config_path: &Path, db_path: &Path) -> Res
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let app: String = row.get(0)?;
-            let raw_zh: f64 = row.get::<_, f64>(1)?.max(0.0);
-            let raw_en: f64 = row.get::<_, f64>(2)?.max(0.0);
+            let raw_zh_in: f64 = row.get(1)?;
+            let raw_en_in: f64 = row.get(2)?;
+            let raw_zh = if raw_zh_in.is_finite() {
+                raw_zh_in.clamp(0.0, 200.0)
+            } else {
+                0.0
+            };
+            let raw_en = if raw_en_in.is_finite() {
+                raw_en_in.clamp(0.0, 200.0)
+            } else {
+                0.0
+            };
             let saved_mode: String = row.get(3)?;
             let updated_at: i64 = row.get(4)?;
-            if now.saturating_sub(updated_at) > APP_MODE_EXPIRE_SECS {
+            if updated_at <= 0 || now.saturating_sub(updated_at) > APP_MODE_EXPIRE_SECS {
                 continue;
             }
             let dt = (now - updated_at).max(0) as f64;
@@ -553,8 +634,13 @@ pub fn list_app_modes(endpoint: &str, config_path: &Path, db_path: &Path) -> Res
             let en = raw_en * decay;
             let total = zh + en;
             let en_ratio = if total > 1e-6 { en / total } else { 0.0 };
+            // 与运行时保持完全一致的迟滞阈值判定（>=0.80 切英，<=0.50 切中，中间态保持上次判定）
             let learned_mode = if total < APP_MODE_MIN_TOTAL_WEIGHT {
                 "neutral".to_owned()
+            } else if en_ratio >= 0.80 {
+                "en".to_owned()
+            } else if en_ratio <= 0.50 {
+                "zh".to_owned()
             } else if saved_mode == "en" {
                 "en".to_owned()
             } else {
@@ -604,6 +690,7 @@ pub fn list_app_modes(endpoint: &str, config_path: &Path, db_path: &Path) -> Res
         b.override_mode
             .is_some()
             .cmp(&a.override_mode.is_some())
+            .then_with(|| (b.zh_score + b.en_score).total_cmp(&(a.zh_score + a.en_score)))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| a.app.cmp(&b.app))
     });
@@ -626,32 +713,78 @@ pub fn set_app_mode_override(
     mode: &str,
 ) -> Result<Value> {
     let clean_app = app.trim();
-    if clean_app.is_empty() {
-        bail!("应用标识不能为空");
+    if clean_app.is_empty() || clean_app.len() > 128 || clean_app.chars().any(char::is_control) {
+        return Err(anyhow::Error::new(CtlError::invalid_argument(
+            "应用标识必须为 1–128 字节且不含控制字符",
+        )));
     }
     let clean_mode = mode.trim().to_ascii_lowercase();
     if clean_mode != "auto" && clean_mode != "zh" && clean_mode != "en" {
-        bail!("目标模式仅支持 auto、zh 或 en：{mode}");
+        return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
+            "目标模式仅支持 auto、zh 或 en：{mode}"
+        ))));
     }
-    let (_, cfg) = config_bridge::load_runtime_config(endpoint, config_path);
-    let mut overrides = cfg.app_mode_overrides;
+
+    let apply_online = |mut overrides: BTreeMap<String, String>| -> Result<Value> {
+        if clean_mode == "auto" {
+            overrides.remove(clean_app);
+        } else {
+            overrides.insert(clean_app.to_owned(), clean_mode.clone());
+        }
+        let resp = ipc::update_config(endpoint, json!({ "app_mode_overrides": overrides }))?;
+        if !resp["ok"].as_bool().unwrap_or(false) {
+            bail!(
+                "{}",
+                resp["error"]
+                    .as_str()
+                    .unwrap_or("运行时拒绝更新应用初始中英文偏好")
+            );
+        }
+        Ok(json!({
+            "type": "set_app_mode_override",
+            "ok": true,
+            "runtime_online": true,
+            "app": clean_app,
+            "mode": clean_mode,
+            "config": resp.get("config").cloned().unwrap_or(Value::Null),
+        }))
+    };
+
+    if let Ok(resp) = ipc::get_config(endpoint)
+        && let Some(cfg_val) = resp.get("config")
+        && let Ok(cfg) = serde_json::from_value::<otoha_protocol::RuntimeConfig>(cfg_val.clone())
+    {
+        return apply_online(cfg.app_mode_overrides);
+    }
+
+    // 离线态持有 config.lock 串行完成读-改-写，防止并发 CLI/Studio 丢失更新
+    let guard = lock::lock_config(config_path)?;
+    if let Ok(resp) = ipc::get_config(endpoint)
+        && let Some(cfg_val) = resp.get("config")
+        && let Ok(cfg) = serde_json::from_value::<otoha_protocol::RuntimeConfig>(cfg_val.clone())
+    {
+        drop(guard);
+        return apply_online(cfg.app_mode_overrides);
+    }
+
+    let mut cfg = config_bridge::load_config_from_disk_strict(config_path)?;
     if clean_mode == "auto" {
-        overrides.remove(clean_app);
+        cfg.app_mode_overrides.remove(clean_app);
     } else {
-        overrides.insert(clean_app.to_owned(), clean_mode.clone());
+        cfg.app_mode_overrides
+            .insert(clean_app.to_owned(), clean_mode.clone());
     }
-    let (online, resp) = config_bridge::patch_runtime_config(
-        endpoint,
-        config_path,
-        json!({ "app_mode_overrides": overrides }),
-    )?;
+    cfg.sanitize();
+    config_bridge::write_atomic_json_private(config_path, &cfg)?;
+    drop(guard);
+
     Ok(json!({
         "type": "set_app_mode_override",
         "ok": true,
-        "runtime_online": online,
+        "runtime_online": false,
         "app": clean_app,
         "mode": clean_mode,
-        "config": resp.get("config").cloned().unwrap_or(Value::Null),
+        "config": serde_json::to_value(&cfg).unwrap_or(Value::Null),
     }))
 }
 
@@ -686,18 +819,26 @@ pub fn reset_app_mode(
         return Ok(resp);
     }
 
-    if !db_path.exists() {
-        drop(guard);
-        return Ok(json!({
-            "type": "reset_app_mode",
-            "ok": true,
-            "runtime_online": false,
-            "removed": false,
-        }));
+    match fs::symlink_metadata(db_path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            drop(guard);
+            return Ok(json!({
+                "type": "reset_app_mode",
+                "ok": true,
+                "runtime_online": false,
+                "removed": false,
+            }));
+        }
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
     }
-    reject_symlink_or_non_file(db_path)?;
+    let safe_path = resolve_safe_sqlite_path(db_path)?;
+    reject_symlink_or_non_file(&safe_path)?;
+    for suffix in DB_SIDECAR_SUFFIXES {
+        reject_symlink_or_non_file(&sidecar_path(&safe_path, suffix))?;
+    }
     let mut conn = Connection::open_with_flags(
-        db_path,
+        &safe_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.execute_batch("PRAGMA busy_timeout = 1000;")?;
@@ -713,6 +854,7 @@ pub fn reset_app_mode(
     };
     tx.commit()?;
     drop(conn);
+    enforce_private_sqlite_permissions(db_path);
     drop(guard);
 
     Ok(json!({
@@ -790,8 +932,13 @@ mod tests {
         assert_eq!(listed["entries"][0]["word"], "音羽");
         assert_eq!(listed["entries"][0]["stage"], "active");
 
-        // 隐私模式下离线 list 也不暴露已有记录
+        // 隐私模式下离线 status 与 list 均不读取学习库明细
         fs::write(&cfg, r#"{"privacy_mode":true}"#).unwrap();
+        let priv_st = get_learning_status(&ep, &cfg, &db);
+        assert!(priv_st.privacy_mode);
+        assert_eq!(priv_st.phrase_count, 0);
+        assert_eq!(priv_st.active_count, 0);
+        assert_eq!(priv_st.tombstone_count, 0);
         let priv_listed = list_learned_entries(&ep, &cfg, &db, None, 20, 0).unwrap();
         assert_eq!(priv_listed["privacy_mode"], true);
         assert_eq!(priv_listed["total"], 0);
@@ -860,5 +1007,41 @@ mod tests {
         assert_eq!(after_rst["entries"].as_array().unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offline_learning_ops_work_under_symlinked_parent_and_reject_leaf_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "otoha_ctl_learning_symlink_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let real_home = base.join("real_home");
+        let link_home = base.join("link_home");
+        fs::create_dir_all(&real_home).unwrap();
+        symlink(&real_home, &link_home).unwrap();
+
+        let ep = link_home.join("offline.sock").display().to_string();
+        let cfg = link_home.join("config.json");
+        let db = link_home.join("user_learning.db");
+        fs::write(&cfg, r#"{"privacy_mode":false}"#).unwrap();
+        seed_db(&real_home.join("user_learning.db"));
+
+        // 通过符号链接父目录路径离线读取与单条遗忘均应成功
+        let listed = list_learned_entries(&ep, &cfg, &db, None, 20, 0).unwrap();
+        assert_eq!(listed["total"], 2);
+        let fg = forget_learned_entry(&ep, &cfg, &db, "yin'yu", "音羽").unwrap();
+        assert_eq!(fg["removed"], true);
+
+        // 末级数据库文件本身为符号链接时必须被拒绝
+        let leaf_link = link_home.join("evil.db");
+        symlink(real_home.join("user_learning.db"), &leaf_link).unwrap();
+        assert!(list_learned_entries(&ep, &cfg, &leaf_link, None, 20, 0).is_err());
+        assert!(forget_learned_entry(&ep, &cfg, &leaf_link, "qi ta", "其他").is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
