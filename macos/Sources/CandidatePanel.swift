@@ -38,16 +38,15 @@ final class CandidatePanelController {
             backing: .buffered,
             defer: false
         )
-        // 使用 CGShieldingWindowLevel（高于聚焦搜索 Spotlight、Raycast、弹出菜单与全屏辅助窗），
-        // 确保候选窗在聚焦搜索等系统悬浮输入框前始终可见，不被遮挡。
-        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+        // 禁止设置 isFloatingPanel = true（AppKit 会在其内部将 level 强行重置为 .floating = 3，导致被聚焦搜索遮挡）；
+        // 直接使用 CGShieldingWindowLevel，确保候选窗稳居聚焦搜索、Raycast、弹出菜单与全屏辅助窗之上。
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.isFloatingPanel = true
         p.hidesOnDeactivate = false
         p.ignoresMouseEvents = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
         p.contentView = view
         self.panel = p
     }
@@ -576,14 +575,13 @@ final class ModeToastController {
             backing: .buffered,
             defer: false
         )
-        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.isFloatingPanel = true
         p.hidesOnDeactivate = false
         p.ignoresMouseEvents = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         p.contentView = view
         self.panel = p
     }
