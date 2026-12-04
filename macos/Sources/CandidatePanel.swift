@@ -38,7 +38,9 @@ final class CandidatePanelController {
             backing: .buffered,
             defer: false
         )
-        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+        // 使用 CGShieldingWindowLevel（高于聚焦搜索 Spotlight、Raycast、弹出菜单与全屏辅助窗），
+        // 确保候选窗在聚焦搜索等系统悬浮输入框前始终可见，不被遮挡。
+        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
@@ -57,9 +59,7 @@ final class CandidatePanelController {
         let size = contentView.update(snapshot: snapshot, maxAllowedWidth: maxAllowedWidth)
         let origin = computeOrigin(panelSize: size, anchorRect: anchorRect, visible: visible)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
-        }
+        panel.orderFrontRegardless()
     }
 
     func hide() {
@@ -576,7 +576,7 @@ final class ModeToastController {
             backing: .buffered,
             defer: false
         )
-        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
+        p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
