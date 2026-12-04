@@ -41,7 +41,7 @@ Otoha 只在独立的控制面二进制 **`otohactl`**（Linux 拆分包 `otoha-
 公告与可选的临时特性开关（`feature_flags`）直接写在同一个签名目录 JSON 里，随目录一起受离线 GPG / Ed25519 签名保护。已授权检查更新的设备由操作系统原生定时器（Linux `systemd` `otoha-update.timer`、macOS `launchd`、Windows Task Scheduler `\OtohaUpdater`）每隔 **6 小时**拉起一次 `otohactl update tick` 携带 `If-None-Match` ETag 轻量轮询（未变更直接返回 `304`），无需在后台常驻 Otoha Studio 窗口（也可随时在 Studio 内或终端运行 `otohactl update run` 立即刷新）：
 
 - **官方公告**：支持按操作系统、受影响版本区间和生效时间过滤，关闭后的普通公告会记录在本地 `dismissed_announcement_ids` 中，不会反复弹出。
-- **临时特性开关**：例如当线上发现当前模型存在短词缺陷时，可通过签名目录远程开启 `feature_flags.short_lexicon_only`（默认 `<= 2` 字，可在 Studio「手感与隐私」中调整为 `1–4` 字或手动关闭，且后续定时轮询不会覆盖本地关闭选择），让本地离线 `otoha-runtime` 对短输入临时直出内置词库、长句继续使用神经网络推理；新模型修复后关闭开关即可在下一轮定时轮询或手动检查时自动恢复。
+- **签名特性开关**：目录协议保留了可选 `feature_flags` 字段用于兼容旧版本紧急降级（例如早期版本的 `short_lexicon_only` 临时短词开关已在 `otoha-20261205h` 修复短字词预测后正式退役，目录置为 `false` 供旧客户端自动关闭，新版本 2 字及以上全面走神经网络推理）。
 
 ## 4. 匿名活跃统计边界
 

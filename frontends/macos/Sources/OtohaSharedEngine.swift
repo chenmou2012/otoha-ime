@@ -24,8 +24,10 @@ final class OtohaSharedEngine {
     var asciiMode = false
     /// 全局共享的中/英半角标点标志（Control+. 或菜单栏切换，对齐 Linux/Windows 端）。
     var asciiPunct = false
-    /// 记录最近一次系统级输入法切换时间戳，用于在切入 Otoha 时于光标旁展示「中 / 英」轻提示气泡。
+    /// 记录最近一次系统级输入法切换时间戳，用于在切入 Otoha 时复位为中文态并于光标旁展示轻提示气泡。
     var pendingInputSourceSwitchTime: TimeInterval = 0
+    /// 记录上一次观测到的系统输入源 ID，仅在从外部输入源（如 ABC）切入 Otoha 时视为显式切入。
+    var lastSelectedInputSourceId: String = ""
     weak var activeController: OtohaInputController?
 
     struct ManualAppMode {
@@ -40,6 +42,11 @@ final class OtohaSharedEngine {
     private init() {
         // 前端加载时异步探测并自动拉起 otoha-runtime（连续失败超过 3 次触发系统通知）。
         OtohaIPCClient.startRuntimeBootstrapAsync(endpoint: ipc.endpoint)
+        if let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+           let rawPtr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
+        {
+            lastSelectedInputSourceId = Unmanaged<CFString>.fromOpaque(rawPtr).takeUnretainedValue() as String
+        }
         let notifName = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
         DistributedNotificationCenter.default().addObserver(
             forName: notifName,
@@ -57,12 +64,14 @@ final class OtohaSharedEngine {
             return
         }
         let sourceId = Unmanaged<CFString>.fromOpaque(rawPtr).takeUnretainedValue() as String
-        guard sourceId.hasPrefix("dev.otoha.inputmethod.Otoha") else {
+        let switchedFromExternal = (lastSelectedInputSourceId != sourceId)
+        lastSelectedInputSourceId = sourceId
+        guard sourceId.hasPrefix("dev.otoha.inputmethod.Otoha"), switchedFromExternal else {
             return
         }
         pendingInputSourceSwitchTime = ProcessInfo.processInfo.systemUptime
         if let ctrl = activeController {
-            ctrl.showModeToastIfPendingSwitch()
+            ctrl.handleExplicitInputSourceSwitch()
         }
     }
 

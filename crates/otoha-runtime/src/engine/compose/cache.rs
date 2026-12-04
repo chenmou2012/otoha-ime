@@ -7,14 +7,18 @@ use crate::{
     protocol::Hypothesis,
     storage::config::RuntimeConfig,
 };
-use std::collections::VecDeque;
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
+};
 use zeroize::Zeroize;
 
-/// 单次完整音节推理后的会话级缓存项（用于未完音节续写与超时退让）。
+/// 单次完整音节推理后的会话级缓存项（用于未完音节续写、退格复用与超时退让）。
 pub(super) struct CompleteCacheEntry {
     pub(super) seg_start: usize,
     pub(super) seg_raw: String,
     pub(super) scheme: String,
+    pub(super) confirmed: String,
     pub(super) paths: Vec<Vec<ParsedSyllable>>,
     pub(super) hypotheses: Vec<Hypothesis>,
 }
@@ -32,6 +36,7 @@ impl CompleteCacheEntry {
     fn zeroize_sensitive(&mut self) {
         self.seg_raw.zeroize();
         self.scheme.zeroize();
+        self.confirmed.zeroize();
         for path in &mut self.paths {
             for syl in path {
                 syl.pinyin.zeroize();
@@ -71,14 +76,16 @@ impl SessionComposeState {
         seg_start: usize,
         seg_raw: &str,
         scheme: &str,
+        confirmed: &str,
         paths: Vec<Vec<ParsedSyllable>>,
         hypotheses: Vec<Hypothesis>,
     ) {
-        if let Some(pos) = self
-            .complete_history
-            .iter()
-            .position(|e| e.seg_start == seg_start && e.seg_raw == seg_raw && e.scheme == scheme)
-            && let Some(mut old) = self.complete_history.remove(pos)
+        if let Some(pos) = self.complete_history.iter().position(|e| {
+            e.seg_start == seg_start
+                && e.seg_raw == seg_raw
+                && e.scheme == scheme
+                && e.confirmed == confirmed
+        }) && let Some(mut old) = self.complete_history.remove(pos)
         {
             old.zeroize_sensitive();
         }
@@ -91,6 +98,7 @@ impl SessionComposeState {
             seg_start,
             seg_raw: seg_raw.to_owned(),
             scheme: scheme.to_owned(),
+            confirmed: confirmed.to_owned(),
             paths,
             hypotheses,
         });
@@ -101,10 +109,14 @@ impl SessionComposeState {
         seg_start: usize,
         seg_raw: &str,
         scheme: &str,
+        confirmed: &str,
     ) -> Option<&CompleteCacheEntry> {
-        self.complete_history
-            .iter()
-            .find(|e| e.seg_start == seg_start && e.seg_raw == seg_raw && e.scheme == scheme)
+        self.complete_history.iter().find(|e| {
+            e.seg_start == seg_start
+                && e.seg_raw == seg_raw
+                && e.scheme == scheme
+                && e.confirmed == confirmed
+        })
     }
 
     pub(super) fn find_complete_longest_prefix(
@@ -132,27 +144,53 @@ impl SessionComposeState {
 /// 跨会话推理 LRU 缓存键（包含模糊音指纹、习惯势能指纹、音节序列与可选前缀）。
 pub type PredictCacheKey = (u64, u64, Vec<String>, Option<String>);
 
+struct LruSlot {
+    key: PredictCacheKey,
+    value: Vec<Hypothesis>,
+    last_used: u64,
+}
+
+/// 计算缓存键 64 位摘要，支持查表阶段零堆分配直查。
+fn hash_predict_key(
+    fuzzy_mask: u64,
+    bias_fingerprint: u64,
+    pinyin: &[String],
+    prefix: Option<&str>,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fuzzy_mask.hash(&mut h);
+    bias_fingerprint.hash(&mut h);
+    pinyin.len().hash(&mut h);
+    for s in pinyin {
+        s.hash(&mut h);
+    }
+    prefix.hash(&mut h);
+    h.finish()
+}
+
 pub struct ComposeLruCache {
     cap: usize,
-    entries: VecDeque<(PredictCacheKey, Vec<Hypothesis>)>,
+    tick: u64,
+    entries: HashMap<u64, LruSlot>,
 }
 
 impl ComposeLruCache {
     pub fn new(cap: usize) -> Self {
         Self {
             cap,
-            entries: VecDeque::with_capacity(cap),
+            tick: 0,
+            entries: HashMap::with_capacity(cap),
         }
     }
 
-    fn zeroize_entry(mut entry: (PredictCacheKey, Vec<Hypothesis>)) {
-        for s in &mut entry.0.2 {
+    fn zeroize_slot(mut slot: LruSlot) {
+        for s in &mut slot.key.2 {
             s.zeroize();
         }
-        if let Some(p) = &mut entry.0.3 {
+        if let Some(p) = &mut slot.key.3 {
             p.zeroize();
         }
-        for h in &mut entry.1 {
+        for h in &mut slot.value {
             h.text.zeroize();
         }
     }
@@ -164,38 +202,51 @@ impl ComposeLruCache {
         pinyin: &[String],
         prefix: Option<&str>,
     ) -> Option<Vec<Hypothesis>> {
-        let pos = self.entries.iter().position(|(k, _)| {
-            k.0 == fuzzy_mask
-                && k.1 == bias_fingerprint
-                && k.2.as_slice() == pinyin
-                && k.3.as_deref() == prefix
-        })?;
-        let entry = self.entries.remove(pos)?;
-        let value = entry.1.clone();
-        self.entries.push_front(entry);
-        Some(value)
+        let key_hash = hash_predict_key(fuzzy_mask, bias_fingerprint, pinyin, prefix);
+        let slot = self.entries.get_mut(&key_hash)?;
+        if slot.key.0 != fuzzy_mask
+            || slot.key.1 != bias_fingerprint
+            || slot.key.2.as_slice() != pinyin
+            || slot.key.3.as_deref() != prefix
+        {
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        slot.last_used = self.tick;
+        Some(slot.value.clone())
     }
 
     pub fn insert(&mut self, key: PredictCacheKey, value: Vec<Hypothesis>) {
         if self.cap == 0 {
             return;
         }
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key)
-            && let Some(old) = self.entries.remove(pos)
-        {
-            Self::zeroize_entry(old);
+        let key_hash = hash_predict_key(key.0, key.1, &key.2, key.3.as_deref());
+        if let Some(old) = self.entries.remove(&key_hash) {
+            Self::zeroize_slot(old);
         }
         while self.entries.len() >= self.cap {
-            if let Some(old) = self.entries.pop_back() {
-                Self::zeroize_entry(old);
+            if let Some((&evict_k, _)) = self.entries.iter().min_by_key(|(_, s)| s.last_used)
+                && let Some(old) = self.entries.remove(&evict_k)
+            {
+                Self::zeroize_slot(old);
+            } else {
+                break;
             }
         }
-        self.entries.push_front((key, value));
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(
+            key_hash,
+            LruSlot {
+                key,
+                value,
+                last_used: self.tick,
+            },
+        );
     }
 
     pub fn clear_zeroize(&mut self) {
-        while let Some(old) = self.entries.pop_back() {
-            Self::zeroize_entry(old);
+        for (_, slot) in self.entries.drain() {
+            Self::zeroize_slot(slot);
         }
     }
 }

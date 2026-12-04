@@ -112,11 +112,11 @@ versions: dict[str, str] = {
     "packaging/windows/build-installer.ps1": extract_regex(
         "packaging/windows/build-installer.ps1", r'\[string\]\$Version\s*=\s*"([^"]+)"', "$Version"
     ),
-    "packaging/aur/otoha/PKGBUILD": extract_regex(
-        "packaging/aur/otoha/PKGBUILD", r"^pkgver=([^\s]+)", "pkgver"
+    "tools/install.sh": extract_regex(
+        "tools/install.sh", r'^OTOHA_DEFAULT_VERSION="([^"]+)"', "OTOHA_DEFAULT_VERSION"
     ),
-    "packaging/aur/otoha/.SRCINFO": extract_regex(
-        "packaging/aur/otoha/.SRCINFO", r"^\s*pkgver\s*=\s*([^\s]+)", "pkgver"
+    "website/public/install.sh": extract_regex(
+        "website/public/install.sh", r'^OTOHA_DEFAULT_VERSION="([^"]+)"', "OTOHA_DEFAULT_VERSION"
     ),
     ".github/workflows/release.yml": extract_regex(
         ".github/workflows/release.yml", r"default:\s*['\"]v([^'\"]+)['\"]", "release.yml default version"
@@ -182,40 +182,58 @@ for rel, ver in versions.items():
     if ver != canonical:
         errors.append(f"版本号不一致：{rel} 为 {ver!r}，期望 {canonical!r}")
 
-# 2. 检查 Windows 安装脚本模型配置与占位符残留
-iss_text = read_text("packaging/windows/otoha-setup.iss")
-if iss_text:
-    model_url = extract_regex(
-        "packaging/windows/otoha-setup.iss", r'#define\s+DefaultModelUrl\s+"([^"]+)"', "DefaultModelUrl"
-    )
-    model_sha = extract_regex(
-        "packaging/windows/otoha-setup.iss", r'#define\s+DefaultModelSha256\s+"([^"]+)"', "DefaultModelSha256"
-    )
-    if model_url and not model_url.startswith("https://"):
-        errors.append(f"packaging/windows/otoha-setup.iss DefaultModelUrl 必须为 https://：{model_url}")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", model_sha):
-        errors.append(f"packaging/windows/otoha-setup.iss DefaultModelSha256 非合法 64 位十六进制：{model_sha!r}")
+# 2. 检查默认自包含模型清单（packaging/default-model.json）与 install.sh / otoha-setup.iss 一致性
+dm_rel = "packaging/default-model.json"
+dm_txt = read_text(dm_rel)
+if dm_txt:
+    try:
+        dm_obj = json.loads(dm_txt)
+        dm_id = str(dm_obj.get("model_id", ""))
+        dm_url = str(dm_obj.get("download_url", ""))
+        dm_sha = str(dm_obj.get("sha256", "")).lower()
+        if not dm_id:
+            errors.append(f"{dm_rel} 缺少 model_id")
+        if not dm_url.startswith("https://"):
+            errors.append(f"{dm_rel} download_url 必须为 https://：{dm_url!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", dm_sha):
+            errors.append(f"{dm_rel} sha256 非合法 64 位十六进制：{dm_sha!r}")
 
-# 扫描发版脚本与配置目录，排除代码分支里检测 PLACEHOLDER_ 字面量的防护逻辑本身
+        iss_mid = extract_regex(
+            "packaging/windows/otoha-setup.iss", r'#define\s+DefaultModelId\s+"([^"]+)"', "DefaultModelId"
+        )
+        if iss_mid != dm_id:
+            errors.append(f"otoha-setup.iss DefaultModelId ({iss_mid!r}) 与 {dm_rel} ({dm_id!r}) 不一致")
+
+        sh_mid = extract_regex("tools/install.sh", r'^OTOHA_DEFAULT_MODEL_ID="([^"]+)"', "OTOHA_DEFAULT_MODEL_ID")
+        sh_url = extract_regex("tools/install.sh", r'^OTOHA_DEFAULT_MODEL_URL="([^"]+)"', "OTOHA_DEFAULT_MODEL_URL")
+        sh_sha = extract_regex("tools/install.sh", r'^OTOHA_DEFAULT_MODEL_SHA256="([^"]+)"', "OTOHA_DEFAULT_MODEL_SHA256").lower()
+        if sh_mid != dm_id or sh_url != dm_url or sh_sha != dm_sha:
+            errors.append(f"tools/install.sh 默认模型配置与 {dm_rel} 不一致")
+
+        t_sh = (root / "tools/install.sh").read_bytes() if (root / "tools/install.sh").is_file() else b""
+        w_sh = (root / "website/public/install.sh").read_bytes() if (root / "website/public/install.sh").is_file() else b""
+        if not t_sh or t_sh != w_sh:
+            errors.append("website/public/install.sh 与 tools/install.sh 内容不一致，请同步复制")
+        else:
+            print(f"  [OK      ] {dm_rel}、tools/install.sh、website/public/install.sh 与 otoha-setup.iss 默认模型一致")
+    except Exception as exc:
+        errors.append(f"{dm_rel} JSON 解析失败：{exc}")
+
+# 扫描发版脚本与配置目录，禁止残留 PLACEHOLDER_ 占位符
 placeholder_re = re.compile(r"PLACEHOLDER_[A-Z0-9_]+")
 for rel in [
+    "packaging/default-model.json",
     "packaging/windows/otoha-setup.iss",
-    "packaging/aur/otoha/PKGBUILD",
-    "packaging/aur/otoha/.SRCINFO",
-    "packaging/repos/build-arch.sh",
-    "packaging/repos/build-apt.sh",
-    "packaging/repos/build-rpm.sh",
+    "tools/install.sh",
+    "tools/stage-default-model.sh",
 ]:
     txt = read_text(rel)
     for lineno, line in enumerate(txt.splitlines(), 1):
-        # 允许 Inno Setup 防护判断语句 `Pos('PLACEHOLDER_', ...)`
-        if "Pos('PLACEHOLDER_'" in line:
-            continue
         if placeholder_re.search(line):
             errors.append(f"发现未替换占位符：{rel}:{lineno}: {line.strip()}")
 
-# 3. 核验编译期 OpenPGP 公钥文件格式与 PKGBUILD / .SRCINFO 一致性
-keys_rel = "packaging/aur/otoha/otoha-release-keys.json"
+# 3. 核验编译期 OpenPGP 公钥文件格式
+keys_rel = "packaging/otoha-release-keys.json"
 keys_txt = read_text(keys_rel)
 if keys_txt:
     try:
@@ -231,29 +249,6 @@ if keys_txt:
             print(f"  [OK      ] {keys_rel}: {len(keys_obj)} 把 OpenPGP 公钥格式有效")
     except Exception as exc:
         errors.append(f"{keys_rel} JSON 解析失败：{exc}")
-
-pkgbuild_txt = read_text("packaging/aur/otoha/PKGBUILD")
-srcinfo_txt = read_text("packaging/aur/otoha/.SRCINFO")
-if pkgbuild_txt and srcinfo_txt:
-    pb_rel = extract_regex("packaging/aur/otoha/PKGBUILD", r"^pkgrel=([^\s]+)", "PKGBUILD pkgrel")
-    si_rel = extract_regex("packaging/aur/otoha/.SRCINFO", r"^\s*pkgrel\s*=\s*([^\s]+)", ".SRCINFO pkgrel")
-    if pb_rel != si_rel:
-        errors.append(f"AUR pkgrel 不一致：PKGBUILD={pb_rel!r}，.SRCINFO={si_rel!r}")
-    m_sums = re.search(r"^sha256sums=\((.*?)\)", pkgbuild_txt, re.MULTILINE | re.DOTALL)
-    pb_sums = re.findall(r"'([0-9a-f]{64}|SKIP)'", m_sums.group(1)) if m_sums else []
-    si_sums = re.findall(r"^\s*sha256sums\s*=\s*([0-9a-f]{64}|SKIP)\s*$", srcinfo_txt, re.MULTILINE)
-    if len(pb_sums) < 2 or pb_sums != si_sums:
-        errors.append(f"AUR sha256sums 不一致或缺失：PKGBUILD={pb_sums!r}，.SRCINFO={si_sums!r}")
-    else:
-        keys_file = root / keys_rel
-        if keys_file.is_file():
-            actual_keys_sha = hashlib.sha256(keys_file.read_bytes()).hexdigest()
-            if pb_sums[1] != actual_keys_sha:
-                errors.append(
-                    f"{keys_rel} SHA-256 与 PKGBUILD 不一致（实际 {actual_keys_sha}，PKGBUILD {pb_sums[1]}）"
-                )
-            else:
-                print(f"  [OK      ] PKGBUILD 与 .SRCINFO 的 pkgrel/sha256sums 及公钥哈希一致")
 
 # 4. 确认 services/update-server/wrangler.toml 未被修改且仍为占位 database_id（同时覆盖 git 与 jj）
 wrangler_rel = "services/update-server/wrangler.toml"

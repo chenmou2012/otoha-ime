@@ -1,0 +1,8 @@
+{
+  "model_id": "otoha-20261205h",
+  "display_name": "Otoha 2026.12h DPO (INT8)",
+  "omp_filename": "otoha-20261205h.omp",
+  "download_url": "https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp",
+  "sha256": "88787c3ff934dcd6dbaebfdbf577bb1b00b93c45226069dcb9e308a94938b9f0",
+  "min_runtime_version": "0.4.0"
+}

@@ -30,7 +30,7 @@ env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KE
 
 # 2. 单独向控制面 otohactl 注入官方更新服务与受信任 OpenPGP 公钥编译
 OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space" \
-OTOHA_UPDATE_PGP_KEYS_JSON="$(< packaging/aur/otoha/otoha-release-keys.json)" \
+OTOHA_UPDATE_PGP_KEYS_JSON="$(< packaging/otoha-release-keys.json)" \
   cargo build --locked --release -p otoha-ctl --bin otohactl
 ```
 
@@ -54,13 +54,12 @@ ctest --test-dir frontends/fcitx5/build --output-on-failure
 cargo build --locked --release -p otoha-studio
 ```
 
-### Arch Linux 容器打包验证
+### 便携安装脚本离线自测
 
 ```bash
-bash packaging/aur/verify-docker.sh
+sh -n tools/install.sh
+./tools/check-release-consistency.sh --check-zero-net
 ```
-
-脚本会在干净的 `archlinux:latest` 容器中以非 root 用户跑完 `makepkg -sfc`、`namcap` 静态检查、安装启动 `otoha-runtime` 与 `libotoha.so` 加载测试。
 
 ## 2. Windows 10/11 构建安装包
 

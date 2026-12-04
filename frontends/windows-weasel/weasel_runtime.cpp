@@ -34,6 +34,9 @@ void ContextState::clear_all() {
   for (auto& it : last_items) otoha::zeroize_string(it.text);
   last_items.clear();
   last_underline_count = 0;
+  otoha::zeroize_string(last_display_preedit);
+  last_display_seg_start = 0;
+  otoha::zeroize_string(last_display_raw);
   last_key_was_digit = false;
   otoha::zeroize_string(recent_ascii_tail);
   last_prev_syllable_cut = 0;

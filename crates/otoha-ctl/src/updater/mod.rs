@@ -10,6 +10,7 @@
 
 pub mod download;
 pub mod platform;
+pub mod portable;
 pub mod state;
 pub mod types;
 pub mod verify;
@@ -26,8 +27,8 @@ use crate::{
     updater::{
         download::{build_http_client, download_verified_asset},
         platform::{
-            can_auto_update_app, can_uninstall_from_studio, current_arch, current_os,
-            launch_windows_installer,
+            apply_platform_app_update, can_auto_update_app, can_uninstall_from_studio, current_arch,
+            current_os,
         },
         state::{
             UpdaterPersistedState, migrate_legacy_studio_updater_if_needed, mutate_persisted_state,
@@ -781,7 +782,7 @@ impl UpdaterService {
         Ok((model, verified_path, busy_guard))
     }
 
-    /// 下载并核验 Windows 程序安装包（Linux 端禁止）。
+    /// 下载并核验对应平台的程序升级包（Windows 安装包 / Linux 与 macOS 自托管便携包）。
     pub async fn download_app_installer<F>(
         &self,
         version: &str,
@@ -791,11 +792,7 @@ impl UpdaterService {
         F: FnMut(UpdateProgressEvent),
     {
         if !can_auto_update_app() {
-            let msg = if cfg!(target_os = "macos") {
-                "macOS 端暂不支持程序本体自动覆盖更新，请下载新版安装包或运行 frontends/macos/install.sh 升级"
-            } else {
-                "Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha"
-            };
+            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh";
             return Err(anyhow::Error::new(CtlError::unsupported(msg)));
         }
 
@@ -876,26 +873,22 @@ impl UpdaterService {
         Ok(staged)
     }
 
-    /// 对照已验签目录二次校验本地暂存 Windows 安装包后拉起安装程序。
-    pub fn apply_staged_windows_update(&self, version: &str, relaunch_studio: bool) -> Result<()> {
+    /// 对照已验签目录二次校验本地暂存程序包后按平台应用升级（Windows UAC / Linux 与 macOS 原子切换）。
+    pub fn apply_staged_app_update(&self, version: &str, relaunch_studio: bool) -> Result<String> {
         if !can_auto_update_app() {
-            let msg = if cfg!(target_os = "macos") {
-                "macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包升级"
-            } else {
-                "Linux 端不支持程序本体自动更新，请使用系统包管理器升级"
-            };
+            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh";
             return Err(anyhow::Error::new(CtlError::unsupported(msg)));
         }
-        let (staged, auth_asset) = {
+        let (staged, auth_asset, telemetry) = {
             let g = self.inner.lock().unwrap();
             let staged = g.state.staged_app_update.clone().ok_or_else(|| {
                 anyhow::Error::new(CtlError::invalid_argument(
-                    "当前没有已下载就绪的 Windows 安装包",
+                    "当前没有已下载就绪的程序升级包",
                 ))
             })?;
             let cat = g.catalog.as_ref().ok_or_else(|| {
                 anyhow::Error::new(CtlError::invalid_argument(
-                    "尚未加载经数字签名核验的目录，拒绝执行提权安装",
+                    "尚未加载经数字签名核验的目录，拒绝执行程序升级",
                 ))
             })?;
             let asset_key = format!("{}-{}", current_os(), current_arch());
@@ -914,7 +907,7 @@ impl UpdaterService {
                     "已验签目录中缺少 {asset_key} 安装包校验信息"
                 )))
             })?;
-            (staged, asset)
+            (staged, asset, g.cfg.telemetry_enabled)
         };
         if staged.version != version {
             return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
@@ -929,11 +922,37 @@ impl UpdaterService {
             .with_context(|| format!("待安装文件不存在：{}", staged.path))?;
         if !path_canon.starts_with(&cache_canon) {
             return Err(anyhow::Error::new(CtlError::signature_invalid(
-                "待安装文件路径越界，已拒绝 UAC 提权执行",
+                "待安装文件路径越界，已拒绝执行升级",
             )));
         }
         verify_file_sha256_and_size(&path_canon, &auth_asset.sha256, auth_asset.size_bytes)
             .context("执行安装前对照已验签目录二次校验 SHA-256 失败，已中止升级")?;
-        launch_windows_installer(&path_canon, relaunch_studio)
+        let msg = apply_platform_app_update(
+            &path_canon,
+            version,
+            &self.runtime_endpoint,
+            relaunch_studio,
+        )?;
+        // Linux / macOS 为同步原子替换完成，成功后立即清理暂存状态记录与旧压缩包
+        #[cfg(not(windows))]
+        {
+            let _ = std::fs::remove_file(&path_canon);
+            if let Ok(next_state) = mutate_persisted_state(&self.state_path, telemetry, |st| {
+                st.staged_app_update = None;
+                st.last_error = None;
+            }) {
+                let mut g = self.inner.lock().unwrap();
+                g.state = next_state;
+                g.last_error = None;
+            }
+        }
+        #[cfg(windows)]
+        let _ = telemetry;
+        Ok(msg)
+    }
+
+    /// 兼容旧调用名的 Windows 暂存安装包拉起入口。
+    pub fn apply_staged_windows_update(&self, version: &str, relaunch_studio: bool) -> Result<()> {
+        self.apply_staged_app_update(version, relaunch_studio).map(|_| ())
     }
 }

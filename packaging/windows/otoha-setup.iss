@@ -1,13 +1,14 @@
 ﻿; =============================================================================
-; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 一键安装脚本（Inno Setup 6）
+; Otoha 音羽输入法 (over Rime + Weasel) Windows 10/11 自包含安装脚本（Inno Setup 6）
 ;
 ; 特性：
 ;   1. 彻底零冲突：使用独立 CLSID/GUID、管道、注册表（Software\Otoha\Weasel）与
-;      用户目录（%APPDATA%\OtohaRime），与官方小狼毫（Weasel）100% 和平共存；
-;   2. 开源致谢：全称与系统输入法列表均明确保留 Rime + Weasel 署名，随包安装完整协议；
-;   3. 不内嵌模型权重：默认向导支持从可配置占位 URL 在线下载模型包并校验 SHA-256；
-;      若当前为占位 URL、离线或用户跳过，otoha-runtime 以无模型待机态启动，
-;      可直接在 Otoha Studio「本地模型」页导入本地模型目录并即时热激活。
+;      用户目录（%APPDATA%\OtohaRime），与官方小狼毫（Weasel）和平共存；
+;   2. 开源致谢：全称与系统输入法列表保留 Rime + Weasel 署名，随包安装完整协议；
+;   3. 自包含基础模型包：默认将通过 SHA-256 校验的基础 OMP v1.0 模型预解包安装至
+;      {app}\models\<model_id>\（只读内置，离线装完即可打字）；
+;   4. 启动自动追新模型：安装完成后默认在后台非阻塞触发一次 otohactl update tick，
+;      若有更新的签名模型包则自动下载至用户目录并热切换（取消勾选可保持纯离线）。
 ;
 ; 许可证：GPL-3.0-or-later
 ; =============================================================================
@@ -20,10 +21,10 @@
 #define MyAppPublisher "Otoha Project (over Rime + Weasel)"
 #define MyAppURL "https://github.com/sakura-madoromi/otoha-ime"
 
-; --- OMP v1.0 自包含模型包在线下载配置（指向官方 Cloudflare R2 镜像与真实 SHA-256） ---
-#define DefaultModelId "otoha-20261202y"
-#define DefaultModelUrl "https://otoha-updates.xyber-nova.space/models/otoha-20261202y.omp"
-#define DefaultModelSha256 "47c1913c05bc11010221b159acec0053d248e32227d680008ab07b5dcfcde256"
+; 默认内置基础模型元信息（与 packaging/default-model.json 保持一致）
+#ifndef DefaultModelId
+  #define DefaultModelId "otoha-20261205h"
+#endif
 
 #ifndef StageDir
   #define StageDir "work\installer-stage"
@@ -69,17 +70,22 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "downloadmodel"; Description: "立即在线下载默认自包含模型包（.omp，约 59 MiB，含神经权重与经典词库；离线可在 Otoha Studio 或 otohactl 导入）"; GroupDescription: "OMP v1.0 自包含模型包："
+Name: "autoupdatemodel"; Description: "启动后自动联网检查并热更新最新签名模型包（不上传任何打字内容；取消勾选则保持纯离线）"; GroupDescription: "模型更新选项："
 Name: "autostart"; Description: "开机登录时自动启动输入法服务与后台推理引擎（通过计划任务托管，不强制驻留图形面板）"; GroupDescription: "启动选项："
 Name: "studioautostart"; Description: "开机登录时同时最小化驻留 Otoha Studio 系统托盘"; GroupDescription: "启动选项："; Flags: unchecked
 Name: "desktopicon"; Description: "创建 Otoha Studio 桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
-; 1. Rust 推理运行时、必装控制面（otohactl + otoha-launch）、ONNX Runtime 与可选图形面板
+; 1. Rust 推理运行时、控制面（otohactl + otoha-launch）、ONNX Runtime 与图形面板
 Source: "{#StageDir}\bin\otoha-runtime.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\otohactl.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\otoha-launch.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\onnxruntime.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
+; 微软 Visual C++ 2015-2022 应用本地运行库（onnxruntime.dll 动态依赖，确保干净 Windows 10/11 免装 VC++ Redist 开箱可用）
+Source: "{#StageDir}\bin\vcruntime140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\bin\vcruntime140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\bin\msvcp140.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#StageDir}\bin\msvcp140_1.dll"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\otoha-studio.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StageDir}\bin\WebView2Loader.dll"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\bin\uninstall.ps1"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
@@ -95,6 +101,9 @@ Source: "{#StageDir}\weasel\rime.dll"; DestDir: "{app}\weasel"; Flags: ignorever
 Source: "{#StageDir}\weasel\start_service.bat"; DestDir: "{app}\weasel"; Flags: ignoreversion
 Source: "{#StageDir}\weasel\WinSparkle.dll"; DestDir: "{app}\weasel"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\weasel\data\*"; DestDir: "{app}\weasel\data"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; 3. 随包内置只读基础 OMP v1.0 模型包（离线装完即可打字；用户后续在线更新的新版模型会落盘至 %LOCALAPPDATA%\Otoha\models 并优先启用）
+Source: "{#StageDir}\models\*"; DestDir: "{app}\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; 4. 完整开源许可证与致谢归属声明
 Source: "{#StageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -118,13 +127,19 @@ Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/s"; StatusMsg: "正在注册 Otoha 音羽输入法 (Rime + Weasel) TSF 服务..."; Flags: runhidden waituntilterminated
 ; 2. 仅部署独立用户目录 %APPDATA%\OtohaRime（必须以原始登录用户身份运行，避免 UAC 提权写入管理员目录）
 Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusMsg: "正在初始化 Otoha 独立 Rime 方案..."; Flags: runhidden waituntilterminated runasoriginaluser
-; 3. 通过 otohactl 注册当前用户级计划任务（\OtohaRuntime 与 \OtohaUpdater）
+; 3. 写入首次模型自动更新授权选择（勾选则开启签名更新与模型热更、关闭匿名统计；取消则设为纯离线）
+Filename: "{app}\bin\otohactl.exe"; Parameters: "update consent --allow-check --auto-model=true"; StatusMsg: "正在配置后台自动检查最新模型..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autoupdatemodel
+Filename: "{app}\bin\otohactl.exe"; Parameters: "update deny"; StatusMsg: "正在配置纯离线模式..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: not autoupdatemodel
+; 4. 通过 otohactl 注册当前用户级计划任务（\OtohaRuntime 与 \OtohaUpdater）
 Filename: "{app}\bin\otohactl.exe"; Parameters: "service install"; StatusMsg: "正在注册 Otoha 后台推理服务与定时更新任务..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autostart
-; 4. 独立拉起 otoha-runtime 推理后台与 Weasel 前端服务（与 Otoha Studio 解耦，关闭托盘窗口不影响打字）
-Filename: "{app}\bin\otoha-runtime.exe"; Parameters: "serve --auto"; StatusMsg: "正在启动 OtohaRuntime 推理后台..."; Flags: runhidden nowait runasoriginaluser
+; 5. 独立拉起 otoha-runtime 推理后台（经 otoha-launch.exe 无黑框分离启动，立即加载内置基础模型）与 Weasel 前端服务
+Filename: "{app}\bin\otoha-launch.exe"; Parameters: """{app}\bin\otoha-runtime.exe"" serve --auto"; StatusMsg: "正在启动 OtohaRuntime 推理后台..."; Flags: runhidden nowait runasoriginaluser
 Filename: "{app}\weasel\OtohaWeaselServer.exe"; StatusMsg: "正在启动 Otoha Weasel 前端服务..."; Flags: nowait runasoriginaluser
-Filename: "{app}\bin\otoha-studio.exe"; Description: "立即打开 Otoha Studio 控制面板（导入/管理模型与输入方案）"; Flags: nowait postinstall skipifsilent runasoriginaluser
-; 5. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复 Studio 窗口
+; 6. 后台非阻塞触发一次签名目录检查与最新模型热更新（经 otoha-launch.exe 避免弹出黑框）
+Filename: "{app}\bin\otoha-launch.exe"; Parameters: """{app}\bin\otohactl.exe"" update tick"; Flags: runhidden nowait runasoriginaluser; Tasks: autoupdatemodel
+; 7. 可选立即打开 Otoha Studio 控制面板
+Filename: "{app}\bin\otoha-studio.exe"; Description: "立即打开 Otoha Studio 控制面板（自定义方案、短语与外观）"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; 8. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复 Studio 窗口
 Filename: "{app}\bin\otoha-studio.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunchStudio
 
 [UninstallRun]
@@ -145,36 +160,9 @@ Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/u"; Flags: runhidde
 Type: filesandordirs; Name: "{localappdata}\Otoha\updates"
 
 [Code]
-var
-  DownloadPage: TDownloadWizardPage;
-  ModelDownloadedOmp: String;
-
 function ShouldRelaunchStudio(): Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCHSTUDIO|0}') = '1';
-end;
-
-function HasInstalledModels(): Boolean;
-var
-  FindRec: TFindRec;
-  ModelsDir: String;
-begin
-  Result := False;
-  ModelsDir := ExpandConstant('{localappdata}\Otoha\models');
-  if DirExists(ModelsDir) and FindFirst(ModelsDir + '\*', FindRec) then begin
-    try
-      repeat
-        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and
-           (FindRec.Name <> '.') and (FindRec.Name <> '..') and
-           FileExists(ModelsDir + '\' + FindRec.Name + '\COMPLETE') then begin
-          Result := True;
-          Break;
-        end;
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
 end;
 
 function IsWebView2Installed(): Boolean;
@@ -185,23 +173,6 @@ begin
     (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Ver) and (Ver <> '') and (Ver <> '0.0.0.0')) or
     (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Ver) and (Ver <> '') and (Ver <> '0.0.0.0')) or
     (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Ver) and (Ver <> '') and (Ver <> '0.0.0.0'));
-end;
-
-function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
-begin
-  if Progress = ProgressMax then
-    Log(Format('OMP 模型包下载完成：%s', [FileName]));
-  Result := True;
-end;
-
-procedure InitializeWizard();
-begin
-  DownloadPage := CreateDownloadPage(
-    '下载默认 OMP v1.0 自包含模型包',
-    '正在从发布地址下载 Otoha 默认模型包（.omp，含神经权重与经典词库）并校验 SHA-256...',
-    @OnDownloadProgress
-  );
-  ModelDownloadedOmp := '';
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -226,89 +197,13 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
-var
-  Sha: String;
-  Url: String;
 begin
   Result := True;
-  if CurPageID = wpReady then begin
-    if (not WizardSilent) and (not IsWebView2Installed()) then begin
-      MsgBox(
-        '未检测到 Microsoft Edge WebView2 运行时。Otoha Studio 图形控制面板需要 WebView2 支持（输入法核心仍可正常运行）。安装完成后建议前往微软官网安装 Evergreen WebView2 Runtime。',
-        mbInformation, MB_OK
-      );
-    end;
-
-    if (not WizardSilent) and (not HasInstalledModels()) and WizardIsTaskSelected('downloadmodel') then begin
-      Url := '{#DefaultModelUrl}';
-      Sha := '{#DefaultModelSha256}';
-      if (Pos('PLACEHOLDER_', Sha) = 1) or (Pos('PLACEHOLDER_', Url) > 0) then begin
-        Log('模型下载 URL/SHA256 为占位符，跳过安装期自动下载。');
-        MsgBox(
-          '当前安装包为预发布/本地构建版本（模型在线下载链接为占位符），将跳过在线下载。' + #13#10 +
-          '安装完成后请打开「Otoha Studio → 本地模型」直接导入 .omp 单文件模型包，即可即时热激活！',
-          mbInformation, MB_OK
-        );
-      end else begin
-        DownloadPage.Clear;
-        DownloadPage.Add(Url, '{#DefaultModelId}.omp', Sha);
-        DownloadPage.Show;
-        try
-          try
-            DownloadPage.Download;
-            ModelDownloadedOmp := ExpandConstant('{tmp}\{#DefaultModelId}.omp');
-          except
-            if DownloadPage.AbortedByUser then
-              Log('用户取消了模型下载，继续以待机模式完成安装。')
-            else
-              MsgBox(
-                '模型在线下载或校验未成功：' + GetExceptionMessage + #13#10 +
-                '安装将继续进行；完成后可在「Otoha Studio → 本地模型」手动导入 .omp 模型包。',
-                mbInformation, MB_OK
-              );
-            ModelDownloadedOmp := '';
-          end;
-        finally
-          DownloadPage.Hide;
-        end;
-      end;
-    end;
-  end;
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  RuntimeExe: String;
-  StagedOmp: String;
-  Rc: Integer;
-  Ok: Boolean;
-begin
-  if (CurStep = ssPostInstall) and (ModelDownloadedOmp <> '') and FileExists(ModelDownloadedOmp) then begin
-    RuntimeExe := ExpandConstant('{app}\bin\otoha-runtime.exe');
-    // 先复制到普通用户可读的 {app} 临时路径，避免标准账户经管理员提权安装时无法读取管理员 {tmp}
-    StagedOmp := ExpandConstant('{app}\{#DefaultModelId}.omp.tmp');
-    if not CopyFile(ModelDownloadedOmp, StagedOmp, False) then begin
-      Log('复制已下载的 OMP 模型包至暂存路径失败');
-      MsgBox('已下载 .omp 模型包，但准备自动导入失败。请稍后在 Otoha Studio 中手动导入。', mbInformation, MB_OK);
-      Exit;
-    end;
-    Rc := -1;
-    Ok := False;
-    try
-      try
-        // 使用原始交互用户身份执行导入，确保标准账户经管理员提权安装时模型落盘至本人 %LOCALAPPDATA%\Otoha\models
-        Ok := ExecAsOriginalUser(RuntimeExe, Format('import "%s"', [StagedOmp]), '', SW_HIDE, ewWaitUntilTerminated, Rc);
-      except
-        Log('以原始用户身份调用 otoha-runtime.exe import 异常：' + GetExceptionMessage);
-        Ok := False;
-      end;
-    finally
-      DeleteFile(StagedOmp);
-    end;
-    if (not Ok) or (Rc <> 0) then begin
-      Log(Format('导入 OMP 模型包失败，退出码：%d', [Rc]));
-      MsgBox('已下载 .omp 模型包，但自动导入或校验失败。请稍后在 Otoha Studio 中手动导入。', mbInformation, MB_OK);
-    end;
+  if (CurPageID = wpReady) and (not WizardSilent) and (not IsWebView2Installed()) then begin
+    MsgBox(
+      '未检测到 Microsoft Edge WebView2 运行时。Otoha Studio 图形控制面板需要 WebView2 支持（输入法核心仍可正常运行）。安装完成后建议前往微软官网安装 Evergreen WebView2 Runtime。',
+      mbInformation, MB_OK
+    );
   end;
 end;
 

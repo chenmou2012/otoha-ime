@@ -8,7 +8,10 @@ use crate::{
     inference::{LoadedPack, Model},
     learning::LearningStore,
     lexicon::{Lexicon, LexiconInfo},
-    package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
+    package::{
+        manifest::{LexiconPolicy, RecommendedDecoding},
+        rules::LexiconRulesOverlay,
+    },
     package::store::update_model_symlink,
     pinyin::{PinyinEngine, load_custom_double_pinyin, scheme_uses_semicolon_by_def},
     protocol::{ComposeRequest, ComposeResult, PredictRequest, PredictResult, VERSION},
@@ -118,6 +121,7 @@ pub struct ActivePack {
     pub pinyin: PinyinEngine,
     pub rules: LexiconRulesOverlay,
     pub policy: LexiconPolicy,
+    pub recommended_decoding: Option<RecommendedDecoding>,
 }
 
 pub struct ModelSwap {
@@ -159,12 +163,14 @@ pub fn unpack_loaded_pack(
     let meta = build_active_meta(model_id, &pack.model)?;
     let custom_def = load_custom_double_pinyin(custom_keymap_path);
     let pinyin = PinyinEngine::build(&pack.lexicon, custom_def);
+    let recommended_decoding = pack.model.manifest.recommended_decoding.clone();
     let active_pack = ActivePack {
         meta,
         lexicon: pack.lexicon,
         pinyin,
         rules: pack.rules,
         policy: pack.policy,
+        recommended_decoding,
     };
     Ok((pack.model, active_pack))
 }
@@ -228,6 +234,51 @@ impl RuntimeState {
         self.config_store.set_scheme_uses_semicolon(uses);
     }
 
+    /// 结合当前活跃模型清单与用户配置刷新实际生效解码参数，供 Studio 与 CLI 展示。
+    pub fn sync_decoding_derived_flags(&self) {
+        let (_, cfg) = self.config_store.snapshot();
+        let rec = self
+            .active_pack
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| p.recommended_decoding.clone());
+        let rec_beam = rec
+            .as_ref()
+            .and_then(|r| r.beam_width)
+            .map(|w| w.clamp(1, 16))
+            .unwrap_or(5);
+        let rec_gap = rec
+            .as_ref()
+            .and_then(|r| r.beam_prune_gap)
+            .filter(|g| g.is_finite())
+            .map(|g| g.clamp(0.0, 12.0))
+            .unwrap_or(5.5);
+        let rec_margin = rec
+            .as_ref()
+            .and_then(|r| r.second_sentence_margin)
+            .filter(|m| m.is_finite())
+            .map(|m| m.clamp(0.0, 3.0))
+            .unwrap_or(1.1);
+        let eff_beam = if cfg.beam_width > 0 {
+            cfg.beam_width.clamp(1, 16)
+        } else {
+            rec_beam
+        };
+        let eff_gap = if cfg.beam_prune_gap_auto {
+            rec_gap
+        } else {
+            cfg.beam_prune_gap
+        };
+        let eff_margin = if cfg.second_sentence_margin_auto {
+            rec_margin
+        } else {
+            cfg.second_sentence_margin
+        };
+        self.config_store
+            .sync_decoding_derived_fields(eff_beam, rec_beam, eff_gap, eff_margin);
+    }
+
     /// 将新校验通过的模型包原子投递给推理线程，并阻塞等待切换完成，消除读写状态窗口。
     pub fn apply_swap_blocking(
         &self,
@@ -236,8 +287,7 @@ impl RuntimeState {
         target_dir: &Path,
     ) -> Result<ActiveModelMeta> {
         let (_, cfg) = self.config_store.snapshot();
-        pack.model.set_beam_width(cfg.beam_width);
-        pack.model.set_beam_prune_gap(cfg.beam_prune_gap);
+        pack.model.apply_runtime_config(&cfg);
         let (model, active_pack) =
             unpack_loaded_pack(pack, model_id.clone(), &self.custom_keymap_path)?;
         let meta = active_pack.meta.clone();

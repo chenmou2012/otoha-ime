@@ -18,7 +18,7 @@ fn default_true() -> bool {
     true
 }
 fn default_beam_width() -> usize {
-    5
+    0
 }
 fn default_beam_prune_gap() -> f32 {
     5.5
@@ -50,9 +50,6 @@ fn default_candidate_nav_mode() -> String {
 fn default_candidate_page_size() -> usize {
     7
 }
-fn default_classic_short_lexicon_max_chars() -> usize {
-    2
-}
 fn default_model_update_scope() -> String {
     "preferred".to_owned()
 }
@@ -60,7 +57,7 @@ fn default_update_channel() -> String {
     "stable".to_owned()
 }
 fn default_auto_download_app_update() -> bool {
-    cfg!(windows)
+    true
 }
 fn default_punct_auto_commit_keys() -> Vec<String> {
     vec![
@@ -206,9 +203,6 @@ impl UpdaterConfig {
         if !self.update_check_enabled {
             self.telemetry_enabled = false;
         }
-        if !cfg!(windows) {
-            self.auto_download_app_update = false;
-        }
         if !matches!(self.model_update_scope.as_str(), "preferred" | "current_track") {
             self.model_update_scope = default_model_update_scope();
         }
@@ -311,15 +305,37 @@ pub struct RuntimeConfig {
     pub input_scheme: String,
     #[serde(default)]
     pub fuzzy_pinyin: FuzzyPinyinConfig,
+    /// 束搜索宽度：`0` 表示自动跟随当前模型清单推荐值（清单缺省时回落 `5`），`1..=16` 为用户手动覆写。
     #[serde(default = "default_beam_width")]
     pub beam_width: usize,
-    /// 自适应 Beam 剪枝阈值（nats；0.0 表示关闭，推荐 5.5）：非末步时裁剪落后最优路径超过该阈值的分支。
+    /// 自适应 Beam 剪枝阈值（nats；`0.0` 表示关闭，推荐 `5.5`）：非末步时裁剪落后最优路径超过该阈值的分支。
     #[serde(default = "default_beam_prune_gap")]
     pub beam_prune_gap: f32,
+    /// 是否跟随模型清单推荐的 `beam_prune_gap`（用户显式修改 `beam_prune_gap` 时自动置为 `false`）。
+    #[serde(default = "default_true")]
+    pub beam_prune_gap_auto: bool,
     #[serde(default = "default_max_seg_paths")]
     pub max_segmentation_paths: usize,
     #[serde(default = "default_second_margin")]
     pub second_sentence_margin: f32,
+    /// 是否跟随模型清单推荐的 `second_sentence_margin`（用户显式修改 `second_sentence_margin` 时自动置为 `false`）。
+    #[serde(default = "default_true")]
+    pub second_sentence_margin_auto: bool,
+    /// 内部一次性迁移标记：将未改动过的旧版固定默认值（`beam_width = 5` 等）平滑迁为跟随模型推荐。
+    #[serde(default)]
+    pub decoding_defaults_migrated: bool,
+    /// 派生只读字段：当前实际生效的束宽（由运行时结合活跃模型清单与用户配置刷新）。
+    #[serde(default)]
+    pub effective_beam_width: usize,
+    /// 派生只读字段：当前活跃模型清单声明的推荐束宽（缺省回落 `5`）。
+    #[serde(default)]
+    pub model_recommended_beam_width: usize,
+    /// 派生只读字段：当前实际生效的剪枝阈值。
+    #[serde(default = "default_beam_prune_gap")]
+    pub effective_beam_prune_gap: f32,
+    /// 派生只读字段：当前实际生效的第二整句展示分差上限。
+    #[serde(default = "default_second_margin")]
+    pub effective_second_sentence_margin: f32,
     #[serde(default = "default_max_words")]
     pub max_word_candidates: usize,
     #[serde(default = "default_true")]
@@ -390,12 +406,6 @@ pub struct RuntimeConfig {
     /// 派生只读标志：当前输入方案是否将分号 `;` 用作编码字母（由运行时自动刷新，供前端参考）
     #[serde(default)]
     pub scheme_uses_semicolon: bool,
-    /// 临时特性开关（由更新服务签名目录 feature_flags 控制）：开启后对 <= `classic_short_lexicon_max_chars` 字的短输入跳过神经推理，直接使用传统词库。
-    #[serde(default)]
-    pub classic_short_lexicon_enabled: bool,
-    /// 短词跳过神经推理、直出传统词库的最大字数阈值（范围 `1..=4`，默认 `2`）。
-    #[serde(default = "default_classic_short_lexicon_max_chars")]
-    pub classic_short_lexicon_max_chars: usize,
     /// 在线更新与遥测用户偏好（`otoha-runtime` 仅存储不联网，由 `otohactl` 消费）。
     #[serde(default)]
     pub updater: UpdaterConfig,
@@ -410,8 +420,15 @@ impl Default for RuntimeConfig {
             fuzzy_pinyin: FuzzyPinyinConfig::default(),
             beam_width: default_beam_width(),
             beam_prune_gap: default_beam_prune_gap(),
+            beam_prune_gap_auto: true,
             max_segmentation_paths: default_max_seg_paths(),
             second_sentence_margin: default_second_margin(),
+            second_sentence_margin_auto: true,
+            decoding_defaults_migrated: true,
+            effective_beam_width: 5,
+            model_recommended_beam_width: 5,
+            effective_beam_prune_gap: default_beam_prune_gap(),
+            effective_second_sentence_margin: default_second_margin(),
             max_word_candidates: default_max_words(),
             partial_completion_enabled: true,
             abbr_pinyin_enabled: true,
@@ -438,8 +455,6 @@ impl Default for RuntimeConfig {
             excluded_apps: Vec::new(),
             stats_excluded_apps: Vec::new(),
             scheme_uses_semicolon: false,
-            classic_short_lexicon_enabled: false,
-            classic_short_lexicon_max_chars: default_classic_short_lexicon_max_chars(),
             updater: UpdaterConfig::default(),
         }
     }
@@ -466,7 +481,7 @@ impl RuntimeConfig {
     /// 对所有参数进行合法范围钳制与归一化。
     pub fn sanitize(&mut self) {
         self.input_scheme = normalize_input_scheme(&self.input_scheme);
-        self.beam_width = self.beam_width.clamp(1, 16);
+        self.beam_width = self.beam_width.min(16);
         if !self.beam_prune_gap.is_finite() {
             self.beam_prune_gap = default_beam_prune_gap();
         }
@@ -535,12 +550,12 @@ impl RuntimeConfig {
             .take(512)
             .collect();
         self.app_mode_overrides = cleaned_overrides;
-        self.classic_short_lexicon_max_chars = self.classic_short_lexicon_max_chars.clamp(1, 4);
         self.updater.sanitize();
     }
 
     /// 将 `ConfigPatch` 增量应用到当前配置并执行合法性归一化。
     pub fn apply_patch(&mut self, patch: ConfigPatch) {
+        self.migrate_legacy_decoding_defaults();
         if let Some(v) = patch.enabled {
             self.enabled = v;
         }
@@ -555,12 +570,20 @@ impl RuntimeConfig {
         }
         if let Some(v) = patch.beam_prune_gap {
             self.beam_prune_gap = v;
+            self.beam_prune_gap_auto = false;
+        }
+        if let Some(v) = patch.beam_prune_gap_auto {
+            self.beam_prune_gap_auto = v;
         }
         if let Some(v) = patch.max_segmentation_paths {
             self.max_segmentation_paths = v;
         }
         if let Some(v) = patch.second_sentence_margin {
             self.second_sentence_margin = v;
+            self.second_sentence_margin_auto = false;
+        }
+        if let Some(v) = patch.second_sentence_margin_auto {
+            self.second_sentence_margin_auto = v;
         }
         if let Some(v) = patch.max_word_candidates {
             self.max_word_candidates = v;
@@ -637,16 +660,24 @@ impl RuntimeConfig {
         if let Some(v) = patch.stats_excluded_apps {
             self.stats_excluded_apps = v;
         }
-        if let Some(v) = patch.classic_short_lexicon_enabled {
-            self.classic_short_lexicon_enabled = v;
-        }
-        if let Some(v) = patch.classic_short_lexicon_max_chars {
-            self.classic_short_lexicon_max_chars = v;
-        }
         if let Some(u) = patch.updater {
             self.updater.apply_patch(u);
         }
         self.sanitize();
+    }
+
+    /// 对未执行过解码默认值迁移的旧版 `config.json`，把未改动过的旧固定默认值平滑迁为自动跟随模型推荐。
+    pub fn migrate_legacy_decoding_defaults(&mut self) {
+        if self.decoding_defaults_migrated {
+            return;
+        }
+        if self.beam_width == 5 {
+            self.beam_width = 0;
+        }
+        self.beam_prune_gap_auto = (self.beam_prune_gap - default_beam_prune_gap()).abs() < 1e-4;
+        self.second_sentence_margin_auto =
+            (self.second_sentence_margin - default_second_margin()).abs() < 1e-4;
+        self.decoding_defaults_migrated = true;
     }
 
     /// 判断当前是否允许读写本地用户输入习惯（开启全局隐私模式时强制停用）。
@@ -699,13 +730,6 @@ impl RuntimeConfig {
                     .iter()
                     .any(|rule| app_id_matches(rule, trimmed)))
     }
-
-    /// 判断给定音节长度的短输入是否命中「临时跳过神经推理、直出传统词库」开关。
-    pub fn should_use_classic_short_lexicon(&self, syllable_len: usize) -> bool {
-        self.classic_short_lexicon_enabled
-            && syllable_len > 0
-            && syllable_len <= self.classic_short_lexicon_max_chars.clamp(1, 4)
-    }
 }
 
 /// 跨平台应用标识归一化匹配（忽略 ASCII 大小写，兼容 Windows `.exe` 后缀与 macOS Bundle ID 末尾段）。
@@ -757,9 +781,13 @@ pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_prune_gap: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_prune_gap_auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_segmentation_paths: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_sentence_margin: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_sentence_margin_auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_word_candidates: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -810,10 +838,6 @@ pub struct ConfigPatch {
     pub excluded_apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats_excluded_apps: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classic_short_lexicon_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classic_short_lexicon_max_chars: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updater: Option<UpdaterConfigPatch>,
 }
@@ -1018,41 +1042,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classic_short_lexicon_defaults_clamp_and_boundary_check() {
-        let mut cfg = RuntimeConfig::default();
-        assert!(!cfg.classic_short_lexicon_enabled);
-        assert_eq!(cfg.classic_short_lexicon_max_chars, 2);
-        assert!(!cfg.should_use_classic_short_lexicon(1));
-        assert!(!cfg.should_use_classic_short_lexicon(2));
-
-        cfg.classic_short_lexicon_enabled = true;
-        assert!(!cfg.should_use_classic_short_lexicon(0));
-        assert!(cfg.should_use_classic_short_lexicon(1));
-        assert!(cfg.should_use_classic_short_lexicon(2));
-        assert!(!cfg.should_use_classic_short_lexicon(3));
-
-        // 越界阈值自动钳制到 1..=4
-        cfg.classic_short_lexicon_max_chars = 0;
-        cfg.sanitize();
-        assert_eq!(cfg.classic_short_lexicon_max_chars, 1);
-        assert!(cfg.should_use_classic_short_lexicon(1));
-        assert!(!cfg.should_use_classic_short_lexicon(2));
-
-        cfg.classic_short_lexicon_max_chars = 9;
-        cfg.sanitize();
-        assert_eq!(cfg.classic_short_lexicon_max_chars, 4);
-        assert!(cfg.should_use_classic_short_lexicon(4));
-        assert!(!cfg.should_use_classic_short_lexicon(5));
-
-        // 兼容旧版未包含新字段的 config.json 反序列化
-        let legacy: RuntimeConfig = serde_json::from_str("{}").unwrap();
-        assert!(!legacy.classic_short_lexicon_enabled);
-        assert_eq!(legacy.classic_short_lexicon_max_chars, 2);
+    fn legacy_config_ignores_removed_short_lexicon_fields() {
+        // 兼容旧版遗留字段（如已移除的 classic_short_lexicon_*）反序列化不报错
+        let mut legacy: RuntimeConfig = serde_json::from_str(
+            r#"{"classic_short_lexicon_enabled":true,"classic_short_lexicon_max_chars":4,"beam_width":5,"second_sentence_margin":1.1}"#,
+        )
+        .unwrap();
+        legacy.migrate_legacy_decoding_defaults();
+        assert!(legacy.enabled);
+        assert_eq!(legacy.beam_width, 0, "未改过的旧默认值 beam_width=5 应自动迁为 0（跟随模型推荐）");
+        assert!(legacy.beam_prune_gap_auto);
+        assert!(legacy.second_sentence_margin_auto);
         assert!(legacy.stats_excluded_apps.is_empty());
 
+        // 用户手动改过的旧配置值（如 beam_width=4 / second_sentence_margin=0.8）必须保留
+        let mut custom: RuntimeConfig = serde_json::from_str(
+            r#"{"beam_width":4,"beam_prune_gap":4.0,"second_sentence_margin":0.8}"#,
+        )
+        .unwrap();
+        custom.migrate_legacy_decoding_defaults();
+        assert_eq!(custom.beam_width, 4);
+        assert!(!custom.beam_prune_gap_auto);
+        assert!(!custom.second_sentence_margin_auto);
+
+        // 在旧配置上显式打补丁设置 beam_width=5 后，再次迁移不得把用户的显式选择覆盖回 0
+        let mut explicit_five: RuntimeConfig = serde_json::from_str(r#"{"beam_width":5}"#).unwrap();
+        explicit_five.apply_patch(ConfigPatch {
+            beam_width: Some(5),
+            ..Default::default()
+        });
+        explicit_five.migrate_legacy_decoding_defaults();
+        assert_eq!(explicit_five.beam_width, 5);
+
         // 区分隐私直通应用（禁用输入法与统计）与仅排除统计应用（照常输入中文、仅暂停统计）
-        cfg.excluded_apps = vec![" keepassxc ".into(), "keepassxc".into()];
-        cfg.stats_excluded_apps = vec![" wechat ".into(), "wechat".into()];
+        let mut cfg = RuntimeConfig {
+            excluded_apps: vec![" keepassxc ".into(), "keepassxc".into()],
+            stats_excluded_apps: vec![" wechat ".into(), "wechat".into()],
+            ..Default::default()
+        };
         cfg.sanitize();
         assert_eq!(cfg.excluded_apps, vec!["keepassxc"]);
         assert_eq!(cfg.stats_excluded_apps, vec!["wechat"]);
@@ -1069,6 +1096,7 @@ mod tests {
         assert!(!cfg.updater.update_check_enabled);
         assert!(!cfg.updater.telemetry_enabled);
         assert!(cfg.updater.auto_update_model);
+        assert!(cfg.updater.auto_download_app_update);
         assert_eq!(cfg.updater.channel, "stable");
 
         // 设置更新偏好与钉选模型

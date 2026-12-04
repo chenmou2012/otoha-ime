@@ -43,9 +43,6 @@ struct LiveConfig {
     var excludedApps: Set<String> = []
     /// 仅排除本地打字统计的应用集合（照常使用中文输入）。
     var statsExcludedApps: Set<String> = []
-    /// 临时特性开关：开启后对不超过 `classicShortLexiconMaxChars` 字的输入直出传统词库。
-    var classicShortLexiconEnabled: Bool = false
-    var classicShortLexiconMaxChars: Int = 2
 
     mutating func apply(json: [String: Any]) {
         if let v = json["enabled"] as? Bool { enabled = v }
@@ -100,12 +97,6 @@ struct LiveConfig {
             statsExcludedApps = Set(
                 arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             )
-        }
-        if let v = json["classic_short_lexicon_enabled"] as? Bool {
-            classicShortLexiconEnabled = v
-        }
-        if let v = json["classic_short_lexicon_max_chars"] as? Int {
-            classicShortLexiconMaxChars = min(max(v, 1), 4)
         }
     }
 

@@ -86,7 +86,11 @@ final class OtohaInputController: IMKInputController {
         _ = shared.ensureSynced(forcePoll: true)
         let appId = clientBundleId(client)
         syncPrivacy(sensitive: isSensitiveInput(), excluded: isExcludedApp(appId))
-        applyAppInitialMode(client: client)
+        let now = ProcessInfo.processInfo.systemUptime
+        let explicitSwitch = (shared.pendingInputSourceSwitchTime > 0
+            && now >= shared.pendingInputSourceSwitchTime
+            && now - shared.pendingInputSourceSwitchTime <= 0.6)
+        applyAppInitialMode(client: client, forceChinese: explicitSwitch)
         showModeToastIfPendingSwitch()
     }
 
@@ -128,7 +132,7 @@ final class OtohaInputController: IMKInputController {
         }
     }
 
-    func applyAppInitialMode(client: (any IMKTextInput)?) {
+    func applyAppInitialMode(client: (any IMKTextInput)?, forceChinese: Bool = false) {
         flushEnTurnIfPending()
         if !raw.isEmpty {
             clearSession(client: client, sendClear: true)
@@ -147,6 +151,9 @@ final class OtohaInputController: IMKInputController {
             appActivatedTime = 0
             appHadInput = false
             pendingEarlySwitch = 0
+            if forceChinese && !sensitive && !excluded {
+                shared.asciiMode = false
+            }
             return
         }
 
@@ -155,9 +162,33 @@ final class OtohaInputController: IMKInputController {
         appHadInput = false
         pendingEarlySwitch = 0
 
-        if let targetAscii = shared.resolveInitialAsciiMode(appId: appId) {
+        if forceChinese {
+            // 用户从外部输入源（如 ABC）显式切入 Otoha，强制进入中文拼音态并刷新 10 分钟手动记忆，
+            // 避免陷入 ABC ↔ Otoha（英）循环。
+            shared.asciiMode = false
+            shared.recordManualAppMode(appId: appId, asciiMode: false)
+            pendingEarlySwitch = -1
+        } else if let targetAscii = shared.resolveInitialAsciiMode(appId: appId) {
             shared.asciiMode = targetAscii
         }
+    }
+
+    /// 处理分布式输入源切换通知略晚于 activateServer 到达的情形：若用户尚未键入内容，立即复位为中文态并弹出「中」气泡。
+    func handleExplicitInputSourceSwitch() {
+        let client = activeClient ?? self.client()
+        if raw.isEmpty && !appHadInput {
+            let appId = activeAppId.isEmpty ? clientBundleId(client) : activeAppId
+            let sensitive = isSensitiveInput()
+            let excluded = isExcludedApp(appId)
+            if !sensitive && !excluded {
+                shared.asciiMode = false
+                if !appId.isEmpty {
+                    shared.recordManualAppMode(appId: appId, asciiMode: false)
+                    pendingEarlySwitch = -1
+                }
+            }
+        }
+        showModeToastIfPendingSwitch()
     }
 
     /// 检测到通过系统快捷键（中/英键、Control+Space、地球键）切入 Otoha 时，在光标旁短暂展示当前模式气泡。

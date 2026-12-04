@@ -13,12 +13,16 @@ pub(super) struct Scratch {
     pub(super) ids: Vec<i64>,
     pub(super) enc_hash_ids: Vec<i64>,
     pub(super) aligned_b1: Vec<f32>,
-    pub(super) cross_b1: Vec<Vec<f32>>,
     pub(super) cache: Vec<Vec<f32>>,
     pub(super) x_buf: Vec<f32>,
     pub(super) hash_ids: Vec<i64>,
+    pub(super) cand_tokens: Vec<usize>,
     pub(super) cand_logits: Vec<f32>,
+    pub(super) beam_max_logits: Vec<f32>,
     pub(super) next_cands: Vec<(f32, usize, usize)>,
+    /// 扁平化束历史缓冲区（按 `beam_idx * seq_len + pos` 索引），避免解码循环内每步堆分配。
+    pub(super) histories: Vec<usize>,
+    pub(super) next_histories: Vec<usize>,
 }
 
 impl Scratch {
@@ -35,16 +39,17 @@ impl Scratch {
             ids: Vec::with_capacity(max_length),
             enc_hash_ids: Vec::with_capacity(max_length * enc_engram_cols),
             aligned_b1: Vec::with_capacity((max_length + 1) * hidden),
-            cross_b1: (0..kv_count)
-                .map(|_| Vec::with_capacity(max_length * hidden))
-                .collect(),
             cache: (0..kv_count)
                 .map(|_| Vec::with_capacity(beam_width * max_length * hidden))
                 .collect(),
             x_buf: Vec::with_capacity(beam_width * hidden),
             hash_ids: Vec::with_capacity(beam_width * engram_cols),
-            cand_logits: Vec::with_capacity(256),
+            cand_tokens: Vec::with_capacity(256),
+            cand_logits: Vec::with_capacity(beam_width * 256),
+            beam_max_logits: Vec::with_capacity(beam_width),
             next_cands: Vec::with_capacity(beam_width * 128),
+            histories: Vec::with_capacity(beam_width * max_length),
+            next_histories: Vec::with_capacity(beam_width * max_length),
         }
     }
 }

@@ -399,8 +399,10 @@ fn handle_config(mode: OutputMode, ep: &str, action: ConfigCmd) -> CtlResult<()>
                 "fuzzy_pinyin",
                 "beam_width",
                 "beam_prune_gap",
+                "beam_prune_gap_auto",
                 "max_segmentation_paths",
                 "second_sentence_margin",
+                "second_sentence_margin_auto",
                 "max_word_candidates",
                 "partial_completion_enabled",
                 "abbr_pinyin_enabled",
@@ -426,8 +428,6 @@ fn handle_config(mode: OutputMode, ep: &str, action: ConfigCmd) -> CtlResult<()>
                 "app_mode_overrides",
                 "excluded_apps",
                 "stats_excluded_apps",
-                "classic_short_lexicon_enabled",
-                "classic_short_lexicon_max_chars",
                 "updater",
             ];
             let trimmed_key = key.trim();
@@ -804,20 +804,16 @@ async fn handle_update(mode: OutputMode, ep: &str, action: UpdateCmd) -> CtlResu
             relaunch_studio,
         } => {
             if !can_auto_update_app() {
-                let hint = if cfg!(target_os = "macos") {
-                    "请下载新版安装包或运行 frontends/macos/install.sh 升级"
-                } else {
-                    linux_upgrade_command_hint()
-                };
+                let hint = linux_upgrade_command_hint();
                 if mode.is_machine() {
                     return Err(CtlError::unsupported(format!(
-                        "当前平台请使用系统途径升级：{hint}"
+                        "当前安装方式请使用官方安装脚本升级：{hint}"
                     )));
                 }
                 emit_result(
                     mode,
                     &json!({"ok": true, "manual_upgrade_hint": hint}),
-                    Some(&format!("请使用系统途径升级：{hint}")),
+                    Some(&format!("请使用官方安装脚本升级：{hint}")),
                 );
                 return Ok(());
             }
@@ -829,13 +825,12 @@ async fn handle_update(mode: OutputMode, ep: &str, action: UpdateCmd) -> CtlResu
                     .staged_app_update
                     .map(|s| s.version)
                     .ok_or_else(|| {
-                        CtlError::invalid_argument("当前没有已就绪的安装包，请先指定版本号下载")
+                        CtlError::invalid_argument("当前没有已就绪的程序升级包，请先指定版本号下载")
                     })?,
             };
-            updater
-                .apply_staged_windows_update(&target_ver, relaunch_studio)
+            let msg = updater
+                .apply_staged_app_update(&target_ver, relaunch_studio)
                 .map_err(CtlError::from_anyhow)?;
-            let msg = format!("已启动 Windows v{target_ver} 安装升级程序");
             emit_result(mode, &json!({"ok": true, "message": msg}), Some(&msg));
             Ok(())
         }

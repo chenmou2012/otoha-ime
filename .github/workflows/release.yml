@@ -106,15 +106,15 @@ jobs:
               }
             }
           }
-          if ($pgpMap.Count -eq 0 -and (Test-Path "packaging\aur\otoha\otoha-release-keys.json")) {
-            $repoKeys = Get-Content -Raw -Encoding UTF8 "packaging\aur\otoha\otoha-release-keys.json" | ConvertFrom-Json -AsHashtable
+          if ($pgpMap.Count -eq 0 -and (Test-Path "packaging\otoha-release-keys.json")) {
+            $repoKeys = Get-Content -Raw -Encoding UTF8 "packaging\otoha-release-keys.json" | ConvertFrom-Json -AsHashtable
             foreach ($rk in $repoKeys.Keys) {
               $rfpr = $rk.Trim().Replace(' ', '').ToUpperInvariant()
               if ($rfpr -match '^[0-9A-F]{40}$') {
                 $pgpMap[$rfpr] = ([string]$repoKeys[$rk]).Replace("`r`n", "`n").Trim()
               }
             }
-            Write-Host "==> 仓库变量未显式配置 PGP 公钥，已回退加载 packaging\aur\otoha\otoha-release-keys.json"
+            Write-Host "==> 仓库变量未显式配置 PGP 公钥，已回退加载 packaging\otoha-release-keys.json"
           }
           $InjectedPgp = ""
           if ($pgpMap.Count -gt 0) {
@@ -184,6 +184,14 @@ jobs:
           Copy-Item -Force "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\onnxruntime.dll" (Join-Path $Out "onnxruntime.dll")
           if (Test-Path "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\LICENSE") {
             Copy-Item -Force "packaging\windows\work\deps\onnxruntime-win-x64-1.24.4\LICENSE" (Join-Path $Out "licenses\LICENSE-ONNXRUNTIME-MIT.txt")
+          }
+          # 归集 Visual C++ 2015-2022 应用本地运行库，保障干净 Windows 10/11 无需另装 VC++ Redist 即可加载 onnxruntime.dll
+          $VcRedistDirs = @(Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object { $_.FullName })
+          $VcRedistDirs += (Join-Path $env:SystemRoot "System32")
+          foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")) {
+            $hit = $VcRedistDirs | ForEach-Object { Join-Path $_ $dll } | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $hit) { throw "未找到 Visual C++ 运行库：$dll" }
+            Copy-Item -Force $hit (Join-Path $Out $dll)
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -275,21 +283,175 @@ jobs:
             packaging/dist/Otoha-Setup-*-x64.exe
             packaging/dist/Otoha-Setup-*-x64.sha256
 
+  # 并行任务 3：构建 Linux 便携二进制归档（Ubuntu 24.04 LTS 基线，含 runtime / otohactl / studio / libonnxruntime.so / libotoha.so）
+  build-linux-portable:
+    name: Build Linux Portable Bundle (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build g++ pkg-config \
+            libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev nlohmann-json3-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-2404-release
+      - name: Build Studio frontend & isolated Rust binaries
+        env:
+          OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
+          OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+        run: |
+          set -euo pipefail
+          (cd apps/studio && pnpm install --frozen-lockfile && pnpm build)
+          env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
+            cargo build --release --locked -p otoha-runtime -p otoha-studio
+          UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
+          PGP_JSON="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
+          if [[ -z "$PGP_JSON" && -f packaging/otoha-release-keys.json ]]; then
+            PGP_JSON="$(< packaging/otoha-release-keys.json)"
+          fi
+          OTOHA_UPDATE_BASE_URL="$UPDATE_URL" \
+          OTOHA_UPDATE_PGP_KEYS_JSON="$PGP_JSON" \
+            cargo build --release --locked -p otoha-ctl --bin otohactl
+      - name: Build native fcitx5-otoha plugin
+        run: |
+          cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=OFF
+          cmake --build frontends/fcitx5/build
+      - name: Fetch ONNX Runtime 1.24.4 (linux-x64) & package portable tarball
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          ORT_VER="1.24.4"
+          STAGE="$RUNNER_TEMP/otoha-${VER}-linux-x86_64"
+          rm -rf "$STAGE"
+          mkdir -p \
+            "$STAGE/bin" \
+            "$STAGE/lib/fcitx5" \
+            "$STAGE/share/fcitx5/addon" \
+            "$STAGE/share/fcitx5/inputmethod" \
+            "$STAGE/share/applications" \
+            "$STAGE/share/icons/hicolor/scalable/apps" \
+            "$STAGE/licenses"
+          cp target/release/otoha-runtime target/release/otohactl target/release/otoha-studio "$STAGE/bin/"
+          cp frontends/fcitx5/build/libotoha.so "$STAGE/lib/fcitx5/libotoha.so"
+          cp frontends/fcitx5/otoha-addon.conf "$STAGE/share/fcitx5/addon/otoha.conf"
+          cp frontends/fcitx5/otoha-im.conf "$STAGE/share/fcitx5/inputmethod/otoha.conf"
+          cp LICENSE "$STAGE/licenses/LICENSE-OTOHA-GPL-3.0.txt"
+          cp NOTICE "$STAGE/licenses/NOTICE.md"
+          if [[ -f apps/studio/src-tauri/icons/icon.svg ]]; then
+            cp apps/studio/src-tauri/icons/icon.svg "$STAGE/share/icons/hicolor/scalable/apps/otoha-studio.svg"
+          elif [[ -f website/public/favicon.svg ]]; then
+            cp website/public/favicon.svg "$STAGE/share/icons/hicolor/scalable/apps/otoha-studio.svg"
+          fi
+          cat >"$STAGE/share/applications/otoha-studio.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Otoha Studio
+          GenericName=Otoha 音羽输入法控制面板
+          Exec=otoha-studio
+          Icon=otoha-studio
+          Categories=Settings;Utility;
+          Terminal=false
+          EOF
+          sed -i 's/^          //' "$STAGE/share/applications/otoha-studio.desktop"
+          NUPKG="$RUNNER_TEMP/microsoft.ml.onnxruntime.${ORT_VER}.nupkg"
+          curl -fL --retry 3 \
+            "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VER}/microsoft.ml.onnxruntime.${ORT_VER}.nupkg" \
+            -o "$NUPKG"
+          python3 - "$NUPKG" "$STAGE" "$ORT_VER" <<'PY'
+          import os, sys, zipfile
+          nupkg, stage, ver = sys.argv[1], sys.argv[2], sys.argv[3]
+          with zipfile.ZipFile(nupkg) as z:
+              with z.open("runtimes/linux-x64/native/libonnxruntime.so") as fi, open(os.path.join(stage, "bin", f"libonnxruntime.so.{ver}"), "wb") as fo:
+                  fo.write(fi.read())
+              for lic in ("LICENSE", "LICENSE.txt"):
+                  if lic in z.namelist():
+                      with z.open(lic) as fi, open(os.path.join(stage, "licenses", "LICENSE-ONNXRUNTIME-MIT.txt"), "wb") as fo:
+                          fo.write(fi.read())
+                      break
+          PY
+          chmod 755 "$STAGE/bin/otoha-runtime" "$STAGE/bin/otohactl" "$STAGE/bin/otoha-studio" "$STAGE/bin/libonnxruntime.so.${ORT_VER}" "$STAGE/lib/fcitx5/libotoha.so"
+          mkdir -p packaging/dist
+          tar -czf "packaging/dist/otoha-${VER}-linux-x86_64.tar.gz" -C "$RUNNER_TEMP" "otoha-${VER}-linux-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-portable
+          path: packaging/dist/otoha-*-linux-x86_64.tar.gz
+
+  # 并行任务 4：构建 macOS 自包含 Otoha.app 便携归档（内嵌 libonnxruntime.dylib 与默认基础模型）
+  build-macos-portable:
+    name: Build macOS Self-Contained App Bundle (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-arm64-release
+      - name: Build self-contained Otoha.app & archive
+        env:
+          OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          bash frontends/macos/build.sh
+          mkdir -p packaging/dist
+          tar -czf "packaging/dist/Otoha-${VER}-macos-arm64.tar.gz" -C frontends/macos/build Otoha.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-portable
+          path: packaging/dist/Otoha-*-macos-arm64.tar.gz
+
   publish-release:
     name: Publish GitHub Release
     if: github.event_name == 'push' || inputs.publish_release == true
-    needs: [package-windows-installer]
+    needs: [package-windows-installer, build-linux-portable, build-macos-portable]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: windows-installer
           path: release-artifacts
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-portable
+          path: release-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-portable
+          path: release-artifacts
+      - name: Copy install.sh & Generate SHA256SUMS.txt
         run: |
-          rm -f *.sha256
-          sha256sum * > SHA256SUMS.txt
+          cp tools/install.sh release-artifacts/install.sh
+          cd release-artifacts
+          rm -f -- ./*.sha256
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs sha256sum -- > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

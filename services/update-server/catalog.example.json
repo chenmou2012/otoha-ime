@@ -188,6 +188,11 @@
       }
     ]
   },
+  "feature_flags": {
+    "short_lexicon_only": {
+      "enabled": false
+    }
+  },
   "announcements": [
     {
       "id": "ann-20261202-dpo",

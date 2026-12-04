@@ -214,12 +214,8 @@ pub fn run_compose(
     let session = sessions.entry(req.session).or_default();
     let target_end = req.seg_start.saturating_add(req.raw.len());
 
-    // 4. 单音节完整输入：按模型策略或短词直出开关走常驻词库单字表，不触发神经解码
-    if !parsed.partial
-        && parsed.paths[0].len() < 2
-        && (policy.single_syllable_classic_first
-            || cfg.should_use_classic_short_lexicon(parsed.paths[0].len()))
-    {
+    // 4. 单音节完整输入：固定按常驻词库字频排序（不可配置），不触发神经解码
+    if !parsed.partial && parsed.paths[0].len() < 2 {
         let (dp, prev_cut) = format_preedit_display(
             &req.raw,
             req.seg_start,
@@ -300,14 +296,12 @@ pub fn run_compose(
         lex,
         learning,
     );
-    let bypass_neural_for_short = cfg.should_use_classic_short_lexicon(plan.active_paths[0].len());
     let decode = run_neural_decoding(
         req,
         &active_scheme,
         &plan,
         target_end,
         abbr_enabled,
-        bypass_neural_for_short,
         fuzzy_opt,
         cfg,
         private,
@@ -321,14 +315,14 @@ pub fn run_compose(
         is_cancelled,
         &mut out,
     );
+    let second_sentence_margin = model.resolve_second_sentence_margin(cfg);
     finalize_composed_outcome(
         req,
         cfg,
+        second_sentence_margin,
         is_double_pinyin,
         parsed_restored,
         &parsed_raw_tokens,
-        plan.active_paths.len(),
-        bypass_neural_for_short,
         target_end,
         fuzzy_opt,
         &decode,

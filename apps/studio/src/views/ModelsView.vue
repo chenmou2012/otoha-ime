@@ -96,10 +96,10 @@ function isOnlineModelCompatible(m: ModelReleaseEntry): boolean {
   return true;
 }
 
-const beamWidth = ref(5);
+const beamWidth = ref(0);
 const beamPruneGap = ref(5.5);
 const maxSegPaths = ref(3);
-const secondMargin = ref(1.1);
+const secondMargin = ref(0.65);
 const maxWordCandidates = ref(4);
 
 watch(
@@ -107,9 +107,9 @@ watch(
   (cfg) => {
     if (!cfg) return;
     beamWidth.value = cfg.beam_width;
-    beamPruneGap.value = cfg.beam_prune_gap;
+    beamPruneGap.value = cfg.effective_beam_prune_gap ?? cfg.beam_prune_gap;
     maxSegPaths.value = cfg.max_segmentation_paths;
-    secondMargin.value = cfg.second_sentence_margin;
+    secondMargin.value = cfg.effective_second_sentence_margin ?? cfg.second_sentence_margin;
     maxWordCandidates.value = cfg.max_word_candidates;
   },
   { immediate: true, deep: true },
@@ -188,6 +188,13 @@ function handleImport() {
         <div class="flex flex-wrap items-center gap-2">
           <span class="rounded-[4px] bg-signal-bg px-2 py-0.5 text-[11px] font-semibold text-signal">
             当前使用中
+          </span>
+          <span
+            v-if="activeModelInfo.source === 'bundled' || activeModelInfo.read_only"
+            class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[11px] font-medium text-primary"
+            title="随安装包预装的基础模型，在线更新的新版模型会自动落盘至用户目录并优先启用"
+          >
+            随包内置
           </span>
           <span class="text-sm font-semibold text-text">
             {{ activeModelInfo.display_name || activeModelInfo.id }}
@@ -364,6 +371,13 @@ function handleImport() {
             <div class="min-w-0 flex-1" :title="m.path">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[13.5px] font-semibold text-text">{{ m.display_name || m.id }}</span>
+                <span
+                  v-if="m.source === 'bundled' || m.read_only"
+                  class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                  title="随安装包内置的只读基础模型，始终保留供离线回退"
+                >
+                  随包内置
+                </span>
                 <span class="mono-num text-xs text-text-muted">{{ formatMiB(m.size_bytes) }}</span>
               </div>
               <div class="mono-num mt-0.5 text-xs text-text-muted">{{ m.id }}</div>
@@ -438,27 +452,42 @@ function handleImport() {
         <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div class="min-w-0">
             <div class="text-[13px] font-semibold text-text">束搜索宽度</div>
-            <div class="mt-0.5 text-xs text-text-muted">每步保留的候选句路径条数（推荐 5）</div>
+            <div class="mt-0.5 text-xs text-text-muted">
+              每步保留的候选句路径条数（0 为自动跟随模型推荐，当前模型推荐 {{ config.model_recommended_beam_width ?? 5 }}）
+            </div>
           </div>
           <div class="flex w-52 items-center gap-3">
             <input
               v-model.number="beamWidth"
               type="range"
-              min="1"
+              min="0"
               max="8"
               step="1"
               :disabled="!online || saving"
               class="otoha-range flex-1"
               @change="emit('patch-config', { beam_width: beamWidth })"
             />
-            <span class="mono-num w-10 text-right text-xs font-semibold text-text">{{ beamWidth }}</span>
+            <span class="mono-num w-14 text-right text-xs font-semibold text-text">
+              {{ beamWidth === 0 ? `自动(${config.effective_beam_width ?? config.model_recommended_beam_width ?? 5})` : beamWidth }}
+            </span>
           </div>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div class="min-w-0">
-            <div class="text-[13px] font-semibold text-text">自适应剪枝阈值</div>
-            <div class="mt-0.5 text-xs text-text-muted">候选置信度差距超过该值时自动减少计算量（0 为关闭，推荐 5.5）</div>
+            <div class="flex items-center gap-2 text-[13px] font-semibold text-text">
+              <span>自适应剪枝阈值</span>
+              <button
+                v-if="config.beam_prune_gap_auto === false"
+                type="button"
+                :disabled="!online || saving"
+                class="text-[11px] font-normal text-primary hover:underline disabled:opacity-45"
+                @click="emit('patch-config', { beam_prune_gap_auto: true })"
+              >
+                恢复模型推荐
+              </button>
+            </div>
+            <div class="mt-0.5 text-xs text-text-muted">候选置信度差距超过该值时自动减少计算量（0 为关闭，默认跟随模型推荐）</div>
           </div>
           <div class="flex w-52 items-center gap-3">
             <input
@@ -471,7 +500,7 @@ function handleImport() {
               class="otoha-range flex-1"
               @change="emit('patch-config', { beam_prune_gap: beamPruneGap })"
             />
-            <span class="mono-num w-10 text-right text-xs font-semibold text-text">
+            <span class="mono-num w-14 text-right text-xs font-semibold text-text">
               {{ beamPruneGap === 0 ? "关闭" : beamPruneGap.toFixed(1) }}
             </span>
           </div>
@@ -499,8 +528,19 @@ function handleImport() {
 
         <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div class="min-w-0">
-            <div class="text-[13px] font-semibold text-text">第二整句展示分差上限</div>
-            <div class="mt-0.5 text-xs text-text-muted">次优整句与首选差距小于该阈值时直接紧随展示</div>
+            <div class="flex items-center gap-2 text-[13px] font-semibold text-text">
+              <span>第二整句展示分差上限</span>
+              <button
+                v-if="config.second_sentence_margin_auto === false"
+                type="button"
+                :disabled="!online || saving"
+                class="text-[11px] font-normal text-primary hover:underline disabled:opacity-45"
+                @click="emit('patch-config', { second_sentence_margin_auto: true })"
+              >
+                恢复模型推荐
+              </button>
+            </div>
+            <div class="mt-0.5 text-xs text-text-muted">次优整句与首选差距小于该阈值时直接紧随展示（默认跟随模型推荐）</div>
           </div>
           <div class="flex w-52 items-center gap-3">
             <input
@@ -508,12 +548,12 @@ function handleImport() {
               type="range"
               min="0"
               max="3"
-              step="0.1"
+              step="0.05"
               :disabled="!online || saving"
               class="otoha-range flex-1"
               @change="emit('patch-config', { second_sentence_margin: secondMargin })"
             />
-            <span class="mono-num w-10 text-right text-xs font-semibold text-text">{{ secondMargin.toFixed(1) }}</span>
+            <span class="mono-num w-14 text-right text-xs font-semibold text-text">{{ secondMargin.toFixed(2) }}</span>
           </div>
         </div>
 

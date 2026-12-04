@@ -316,6 +316,7 @@ fn handle_update_config<W: Write + Send + 'static>(
     match shared.config_store.apply_patch(patch) {
         Ok((_ver, _cfg)) => {
             shared.sync_scheme_semicolon_flag();
+            shared.sync_decoding_derived_flags();
             let (cfg_ver, cfg) = shared.config_store.snapshot();
             if cfg.privacy_mode != prev.privacy_mode {
                 if cfg.privacy_mode {
@@ -325,7 +326,10 @@ fn handle_update_config<W: Write + Send + 'static>(
             }
             if cfg.enabled != prev.enabled
                 || cfg.beam_width != prev.beam_width
+                || cfg.effective_beam_width != prev.effective_beam_width
+                || cfg.beam_prune_gap_auto != prev.beam_prune_gap_auto
                 || (cfg.beam_prune_gap - prev.beam_prune_gap).abs() > 1e-5
+                || (cfg.effective_beam_prune_gap - prev.effective_beam_prune_gap).abs() > 1e-5
                 || cfg.max_segmentation_paths != prev.max_segmentation_paths
                 || cfg.abbr_pinyin_enabled != prev.abbr_pinyin_enabled
                 || cfg.fuzzy_pinyin != prev.fuzzy_pinyin

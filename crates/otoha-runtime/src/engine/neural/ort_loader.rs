@@ -92,9 +92,11 @@ pub(super) fn ensure_ort_initialized() -> Result<()> {
     if ORT_INITIALIZED.get().is_some() {
         return Ok(());
     }
-    let info = probe_ort_info().context(
-        "未找到兼容的 ONNX Runtime 动态库（需要 API >= 24）；请安装系统 onnxruntime 包或设置 ORT_DYLIB_PATH",
-    )?;
+    let info = probe_ort_info().map_err(|err| {
+        anyhow::anyhow!(
+            "未找到兼容的 ONNX Runtime 动态库（需要 API >= 24）；请安装系统 onnxruntime 包或设置 ORT_DYLIB_PATH（最近探测错误：{err:#}）"
+        )
+    })?;
     ort::init_from(&info.path)?.commit();
     let _ = ORT_INITIALIZED.set(info);
     Ok(())

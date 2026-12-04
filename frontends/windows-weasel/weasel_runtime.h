@@ -90,9 +90,12 @@ struct ContextState {
   uint64_t en_turn_last_us = 0;
   bool suppress_mode_observer = false;
 
-  // 当前候选渲染缓存（供下划线查询、按音节退格与 Tab 整句轮换复用）
+  // 当前候选渲染缓存（供下划线查询、统一悬浮/行内预编辑、按音节退格与 Tab 整句轮换复用）
   std::vector<RenderedItem> last_items;
   size_t last_underline_count = 0;
+  std::string last_display_preedit;
+  size_t last_display_seg_start = 0;
+  std::string last_display_raw;
   size_t last_prev_syllable_cut = 0;
   bool has_prev_syllable_cut = false;
   size_t last_cut_seg_start = 0;

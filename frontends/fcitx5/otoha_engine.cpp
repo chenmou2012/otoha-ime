@@ -12,7 +12,11 @@
 #endif
 
 #include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/keysym.h>
+#include <fcitx/globalconfig.h>
 #include <fcitx/inputcontextmanager.h>
+#include <fcitx/inputmethodgroup.h>
+#include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
 #include <fcitx/userinterfacemanager.h>
@@ -130,11 +134,64 @@ OtohaEngine::OtohaEngine(fcitx::Instance* instance)
         syncPrivacy(*st, sens, excl);
         if (sens || excl) {
           st->quotes_.reset();
+          st->shift_pressed_alone_ = false;
+          st->pre_shift_escape_ = false;
           st->en_turn_chars_ = 0;
           st->en_turn_last_us_ = 0;
           st->pending_early_switch_ = 0;
           st->active_app_.clear();
           clearSession(ic, st, true);
+        }
+      }));
+
+  // 当 Otoha 处于内部英文态（如按应用记忆自动切入英文）且 Fcitx5 自身占用了某侧 Shift 作为
+  // Trigger/AltTrigger 时，在 PreInputMethod 阶段拦截一次短按 Shift 抬起，直接从「英」切回
+  // 「音」（拼音），避免 Fcitx5 先切到 keyboard-us（En）导致用户多按一次甚至陷入 En ↔ 英 循环。
+  watchers_.push_back(instance_->watchEvent(
+      fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
+      [this](fcitx::Event& ev) {
+        auto& key_ev = static_cast<fcitx::KeyEvent&>(ev);
+        if (key_ev.filtered()) return;
+        auto* ic = key_ev.inputContext();
+        if (!ic || instance_->inputMethod(ic) != "otoha") return;
+        auto* st = ic->propertyFor(&factory_);
+        if (!st) return;
+        if (!st->ascii_mode_ || isSensitive(ic) || cfg_.is_app_excluded(ic->program())) {
+          st->pre_shift_escape_ = false;
+          return;
+        }
+        const fcitx::Key key = key_ev.key();
+        const fcitx::KeySym sym = key.sym();
+        if (sym != FcitxKey_Shift_L && sym != FcitxKey_Shift_R) {
+          if (!key_ev.isRelease()) {
+            st->pre_shift_escape_ = false;
+          }
+          return;
+        }
+        if (!isShiftOwnedByFcitx5(sym)) {
+          st->pre_shift_escape_ = false;
+          return;
+        }
+        const bool other_mod = key.states().testAny(fcitx::KeyStates{
+            fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
+        if (!key_ev.isRelease()) {
+          if (!other_mod) {
+            st->pre_shift_escape_ = true;
+            st->pre_shift_press_us_ = otoha::monotonic_us();
+            st->pre_shift_sym_ = sym;
+          } else {
+            st->pre_shift_escape_ = false;
+          }
+          return;
+        }
+        if (st->pre_shift_escape_ && st->pre_shift_sym_ == sym) {
+          st->pre_shift_escape_ = false;
+          // 门限对齐 Fcitx5 默认 ModifierOnlyKeyTimeout（250ms），避免兼容旧版 5.1.7 头文件时引入新符号。
+          if (otoha::monotonic_us() - st->pre_shift_press_us_ <= 250000ULL) {
+            st->shift_pressed_alone_ = false;
+            switchAsciiMode(ic, st, false, false);
+            key_ev.filterAndAccept();
+          }
         }
       }));
 
@@ -295,9 +352,63 @@ void OtohaEngine::flushEnTurnIfPending(OtohaState* st) {
   }
 }
 
-void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
+bool OtohaEngine::isShiftOwnedByFcitx5(fcitx::KeySym sym) const {
+  if ((sym != FcitxKey_Shift_L && sym != FcitxKey_Shift_R) || !instance_) {
+    return false;
+  }
+  // 单输入法分组（仅含 otoha，无 keyboard-us 等其他输入法）时 Fcitx5 不会切出，仍由 Otoha 接管裸 Shift。
+  if (instance_->inputMethodManager().currentGroup().inputMethodList().size() <= 1) {
+    return false;
+  }
+  const auto& gcfg = instance_->globalConfig();
+  const auto matches_list = [sym](const fcitx::KeyList& keys) {
+    for (const auto& k : keys) {
+      if (k.sym() == sym &&
+          !k.states().testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt,
+                                               fcitx::KeyState::Super})) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return matches_list(gcfg.altTriggerKeys()) || matches_list(gcfg.triggerKeys()) ||
+         matches_list(gcfg.activateKeys()) || matches_list(gcfg.deactivateKeys());
+}
+
+void OtohaEngine::switchAsciiMode(fcitx::InputContext* ic, OtohaState* st, bool new_ascii_mode,
+                                  bool commit_raw) {
   if (!ic || !st) return;
   flushEnTurnIfPending(st);
+  if (commit_raw && !st->raw_.empty()) {
+    const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
+    const std::string commit_text = st->confirmed_.empty() ? st->raw_ : (st->confirmed_ + tail);
+    clearSession(ic, st, true);
+    ic->commitString(commit_text);
+  }
+  st->ascii_mode_ = new_ascii_mode;
+  st->last_key_was_digit_ = false;
+  st->quotes_.reset();
+  otoha::zeroize_string(st->recent_ascii_tail_);
+  const std::string app = st->active_app_.empty() ? ic->program() : st->active_app_;
+  if (!app.empty() && !isSensitive(ic) && !cfg_.is_app_excluded(app)) {
+    const uint64_t now = otoha::monotonic_us();
+    if (!cfg_.privacy_mode) {
+      manual_app_modes_[app] = {st->ascii_mode_, now};
+    }
+    if (!st->app_had_input_ && st->app_activated_us_ > 0 && now >= st->app_activated_us_ &&
+        now - st->app_activated_us_ <= otoha::kEarlyAppModeSwitchWindowUs) {
+      st->pending_early_switch_ = st->ascii_mode_ ? 1 : -1;
+    }
+  }
+  ic->updateProperty(&factory_);
+  ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+}
+
+void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st,
+                                      bool force_chinese) {
+  if (!ic || !st) return;
+  flushEnTurnIfPending(st);
+  st->pre_shift_escape_ = false;
   if (!st->raw_.empty()) {
     clearSession(ic, st, true);
   }
@@ -315,6 +426,11 @@ void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
     st->app_activated_us_ = 0;
     st->app_had_input_ = false;
     st->pending_early_switch_ = 0;
+    if (force_chinese && !sens && !excl && st->ascii_mode_) {
+      st->ascii_mode_ = false;
+      ic->updateProperty(&factory_);
+      ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+    }
     return;
   }
 
@@ -327,46 +443,57 @@ void OtohaEngine::applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st) {
   bool has_target = false;
   bool target_ascii = false;
 
-  // 优先级：10 分钟内手动切换 > 用户固定偏好 > 自动学习默认态 > 保持当前态
-  if (!cfg_.privacy_mode) {
-    auto manual_it = manual_app_modes_.find(app);
-    if (manual_it != manual_app_modes_.end()) {
-      if (now >= manual_it->second.updated_us &&
-          now - manual_it->second.updated_us <= otoha::kManualAppModeRetentionUs) {
-        target_ascii = manual_it->second.ascii_mode;
-        has_target = true;
-      } else {
-        manual_app_modes_.erase(manual_it);
-      }
+  if (force_chinese) {
+    // 用户从外部输入法（如 keyboard-us）显式切入 Otoha，明确表示此刻要输入中文：
+    // 强制进入拼音态并刷新 10 分钟手动记忆，彻底避免被旧记忆/英文偏好锁回「英」。
+    has_target = true;
+    target_ascii = false;
+    if (!cfg_.privacy_mode) {
+      manual_app_modes_[app] = {false, now};
     }
-  }
-  if (!has_target) {
-    const std::string ov = cfg_.lookup_app_mode_override(app);
-    if (!ov.empty()) {
-      target_ascii = (ov == "en");
-      has_target = true;
-    }
-  }
-  if (!has_target && !cfg_.privacy_mode && cfg_.auto_app_mode_enabled && ipc_.is_connected()) {
-    J req = {{"type", "app_mode_query"}, {"app", app}};
-    std::string reply;
-    if (ipc_.roundtrip(req.dump(), &reply, 20)) {
-      try {
-        J res = J::parse(reply);
-        if (res.contains("mode") && res["mode"].is_string()) {
-          const std::string mode = res["mode"].get<std::string>();
-          if (mode == "en") {
-            target_ascii = true;
-            has_target = true;
-          } else if (mode == "zh") {
-            target_ascii = false;
-            has_target = true;
-          }
+    st->pending_early_switch_ = -1;
+  } else {
+    // 窗口聚焦/应用切换优先级：10 分钟内手动切换 > 用户固定偏好 > 自动学习默认态 > 保持当前态
+    if (!cfg_.privacy_mode) {
+      auto manual_it = manual_app_modes_.find(app);
+      if (manual_it != manual_app_modes_.end()) {
+        if (now >= manual_it->second.updated_us &&
+            now - manual_it->second.updated_us <= otoha::kManualAppModeRetentionUs) {
+          target_ascii = manual_it->second.ascii_mode;
+          has_target = true;
+        } else {
+          manual_app_modes_.erase(manual_it);
         }
-      } catch (...) {
       }
-    } else {
-      onDisconnect();
+    }
+    if (!has_target) {
+      const std::string ov = cfg_.lookup_app_mode_override(app);
+      if (!ov.empty()) {
+        target_ascii = (ov == "en");
+        has_target = true;
+      }
+    }
+    if (!has_target && !cfg_.privacy_mode && cfg_.auto_app_mode_enabled && ipc_.is_connected()) {
+      J req = {{"type", "app_mode_query"}, {"app", app}};
+      std::string reply;
+      if (ipc_.roundtrip(req.dump(), &reply, 20)) {
+        try {
+          J res = J::parse(reply);
+          if (res.contains("mode") && res["mode"].is_string()) {
+            const std::string mode = res["mode"].get<std::string>();
+            if (mode == "en") {
+              target_ascii = true;
+              has_target = true;
+            } else if (mode == "zh") {
+              target_ascii = false;
+              has_target = true;
+            }
+          }
+        } catch (...) {
+        }
+      } else {
+        onDisconnect();
+      }
     }
   }
 
@@ -382,9 +509,19 @@ void OtohaEngine::activate(const fcitx::InputMethodEntry&, fcitx::InputContextEv
   if (!ic) return;
   ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, &studio_action_);
   (void)ensureSynced(true);
+  bool force_chinese = false;
+  if (event.type() == fcitx::EventType::InputContextSwitchInputMethod) {
+    const auto reason =
+        static_cast<const fcitx::InputContextSwitchInputMethodEvent&>(event).reason();
+    force_chinese = (reason == fcitx::InputMethodSwitchedReason::Trigger ||
+                     reason == fcitx::InputMethodSwitchedReason::AltTrigger ||
+                     reason == fcitx::InputMethodSwitchedReason::Activate ||
+                     reason == fcitx::InputMethodSwitchedReason::Enumerate ||
+                     reason == fcitx::InputMethodSwitchedReason::Other);
+  }
   if (auto* st = ic->propertyFor(&factory_)) {
     syncPrivacy(*st, isSensitive(ic), cfg_.is_app_excluded(ic->program()));
-    applyAppInitialMode(ic, st);
+    applyAppInitialMode(ic, st, force_chinese);
   }
 }
 
@@ -394,6 +531,7 @@ void OtohaEngine::deactivate(const fcitx::InputMethodEntry& entry,
   if (ic) {
     if (auto* st = ic->propertyFor(&factory_)) {
       flushEnTurnIfPending(st);
+      st->pre_shift_escape_ = false;
       st->active_app_.clear();
       st->app_activated_us_ = 0;
       st->app_had_input_ = false;
@@ -411,6 +549,7 @@ void OtohaEngine::reset(const fcitx::InputMethodEntry&, fcitx::InputContextEvent
   if (st) {
     flushEnTurnIfPending(st);
     st->shift_pressed_alone_ = false;
+    st->pre_shift_escape_ = false;
     st->quotes_.reset();
   }
   clearSession(ic, st, true);

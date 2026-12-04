@@ -12,7 +12,6 @@ const props = defineProps<{
   learningStatus?: LearningStatus | null;
   appModes?: AppModeEntry[];
   loadingAppModes?: boolean;
-  remoteShortLexiconFlag?: boolean;
   minimizeToTray?: boolean;
   autostartTray?: boolean;
   saving: boolean;
@@ -570,58 +569,6 @@ function removeStatsExcludedApp(name: string) {
               :disabled="!online || saving"
               @update:model-value="(v) => emit('patch-config', { sentence_cycle_key: v })"
             />
-          </div>
-
-          <div
-            v-if="remoteShortLexiconFlag || config.classic_short_lexicon_enabled"
-            class="flex flex-wrap items-center justify-between gap-4 px-4 py-3"
-          >
-            <div>
-              <div class="flex items-center gap-2 text-[13px] font-semibold text-text">
-                <span>短词优先传统词库</span>
-                <span class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-                  临时特性开关
-                </span>
-              </div>
-              <div class="mt-0.5 text-xs text-text-muted">
-                不超过所选字数的短输入跳过神经网络推理并直出内置词库，更长句子仍走神经网络整句推理；可按需关闭
-              </div>
-            </div>
-            <div class="inline-flex items-center divide-x divide-border overflow-hidden rounded-[6px] border border-border bg-bg-sunken">
-              <button
-                type="button"
-                :disabled="!online || saving"
-                class="h-7 px-2.5 text-xs font-semibold transition-colors disabled:opacity-45"
-                :class="
-                  !config.classic_short_lexicon_enabled
-                    ? 'bg-primary-bg text-primary'
-                    : 'text-text-secondary hover:bg-bg-panel/60 hover:text-text'
-                "
-                @click="emit('patch-config', { classic_short_lexicon_enabled: false })"
-              >
-                关闭
-              </button>
-              <button
-                v-for="n in [1, 2, 3, 4]"
-                :key="n"
-                type="button"
-                :disabled="!online || saving"
-                class="mono-num h-7 px-2.5 text-xs font-semibold transition-colors disabled:opacity-45"
-                :class="
-                  config.classic_short_lexicon_enabled && config.classic_short_lexicon_max_chars === n
-                    ? 'bg-primary-bg text-primary'
-                    : 'text-text-secondary hover:bg-bg-panel/60 hover:text-text'
-                "
-                @click="
-                  emit('patch-config', {
-                    classic_short_lexicon_enabled: true,
-                    classic_short_lexicon_max_chars: n,
-                  })
-                "
-              >
-                {{ n }} 字
-              </button>
-            </div>
           </div>
         </div>
       </section>

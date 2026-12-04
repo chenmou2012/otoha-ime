@@ -9,53 +9,32 @@ import { ref } from "vue";
 import { formatFingerprint, formatMiB, releases } from "../../../data/releases";
 
 type PlatformTab = "windows" | "linux" | "source";
-type LinuxDistro = "arch" | "apt" | "fedora";
+type InstallVariant = "standard" | "nosudo" | "offline";
 
 const activeTab = ref<PlatformTab>("windows");
-const activeDistro = ref<LinuxDistro>("arch");
+const activeVariant = ref<InstallVariant>("standard");
 const copiedKey = ref<string>("");
 
-const repoBase = `${releases.r2_mirror_base}/repos`;
-const primaryFpr = releases.pgp_keys[0]?.fingerprint ?? "4C844E3116EB18AF66259AB8F9DA9C74D4FC34D0";
+const installScriptUrl = `${releases.r2_mirror_base}/install.sh`;
 
-const distroGuides: Record<
-  LinuxDistro,
+const installGuides: Record<
+  InstallVariant,
   { label: string; summary: string; command: string }
 > = {
-  arch: {
-    label: "Arch Linux",
-    summary: "预编译签名 pacman 源，开启索引与包体双重验签，自动复用系统 extra/onnxruntime。",
-    command: `curl -fsSL ${repoBase}/otoha-archive-keyring.asc | sudo pacman-key -a -
-sudo pacman-key --lsign-key ${primaryFpr}
-sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
-
-[otoha]
-SigLevel = Required DatabaseRequired
-Server = ${repoBase}/archlinux/$arch
-EOF
-sudo pacman -Syu otoha`,
+  standard: {
+    label: "默认安装（推荐）",
+    summary: "适用于 Ubuntu 24.04+、Debian 13+、Fedora 40+、Arch / Manjaro、openSUSE 与 macOS；内置 ONNX Runtime 1.24.4 与基础模型，装完即用并自动在后台追新最新模型。",
+    command: `curl -fsSL ${installScriptUrl} | sh`,
   },
-  apt: {
-    label: "Ubuntu / Debian",
-    summary: "支持 Ubuntu 24.04 (noble) / 26.04 (resolute) 与 Debian 13 (trixie)，独立 Signed-By 公钥环，内置私有 ONNX Runtime 1.24.4。",
-    command: `sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL ${repoBase}/otoha-archive-keyring.gpg | sudo tee /etc/apt/keyrings/otoha.gpg >/dev/null
-. /etc/os-release
-sudo tee /etc/apt/sources.list.d/otoha.sources >/dev/null <<EOF
-Types: deb
-URIs: ${repoBase}/apt
-Suites: \${VERSION_CODENAME}
-Components: main
-Architectures: amd64
-Signed-By: /etc/apt/keyrings/otoha.gpg
-EOF
-sudo apt update && sudo apt install -y otoha`,
+  nosudo: {
+    label: "无 root / 不可变系统",
+    summary: "全程不调用 sudo，适配 Fedora Silverblue / Bazzite / SteamOS / NixOS；Fcitx5 插件放于 ~/.otoha/fcitx5 并写入 environment.d，注销重登一次生效。",
+    command: `curl -fsSL ${installScriptUrl} | sh -s -- --no-sudo`,
   },
-  fedora: {
-    label: "Fedora 43–45",
-    summary: "支持 Fedora 43 / 44 / 45，默认开启 gpgcheck=1 与 repo_gpgcheck=1 双重验签，内置私有 ONNX Runtime 1.24.4。",
-    command: `sudo curl -fsSL ${repoBase}/rpm/otoha.repo -o /etc/yum.repos.d/otoha.repo
-sudo dnf install -y otoha`,
+  offline: {
+    label: "纯离线模式",
+    summary: "仅安装内置基础模型，禁用启动后自动联网检查与模型追新。",
+    command: `curl -fsSL ${installScriptUrl} | sh -s -- --offline`,
   },
 };
 
@@ -96,7 +75,7 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
         :class="{ 'is-active': activeTab === 'linux' }"
         @click="activeTab = 'linux'"
       >
-        Linux（官方软件源）
+        Linux / macOS（安装脚本）
       </button>
       <button
         type="button"
@@ -117,7 +96,7 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
       </div>
 
       <p class="dl-desc">
-        独立安装，可与系统已有的官方小狼毫同时使用；装好后在 Otoha Studio 的「模型管理」里下载模型即可打字。
+        独立自包含安装，已内置基础神经网络模型与 ONNX Runtime，可与系统已有的官方小狼毫和平共存；装完切到输入法即可直接打字，后台会自动追新最新签名模型。
       </p>
 
       <div class="dl-actions">
@@ -143,17 +122,17 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
 
     <div v-else-if="activeTab === 'linux'" class="dl-panel">
       <div class="dl-panel-head">
-        <h3 class="dl-title">Linux 原生 Fcitx5 5.1+ 套件（x86_64）</h3>
-        <div class="dl-distro-pills" role="tablist" aria-label="选择 Linux 发行版">
+        <h3 class="dl-title">Linux / macOS 统一安装脚本（零包管理器依赖）</h3>
+        <div class="dl-distro-pills" role="tablist" aria-label="选择安装方式">
           <button
-            v-for="(item, key) in distroGuides"
+            v-for="(item, key) in installGuides"
             :key="key"
             type="button"
             role="tab"
-            :aria-selected="activeDistro === key"
+            :aria-selected="activeVariant === key"
             class="dl-distro-pill"
-            :class="{ 'is-active': activeDistro === key }"
-            @click="activeDistro = key as LinuxDistro"
+            :class="{ 'is-active': activeVariant === key }"
+            @click="activeVariant = key as InstallVariant"
           >
             {{ item.label }}
           </button>
@@ -161,30 +140,30 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
       </div>
 
       <p class="dl-desc">
-        {{ distroGuides[activeDistro].summary }}
+        {{ installGuides[activeVariant].summary }}
       </p>
 
       <div class="dl-script-box">
         <div class="dl-script-head">
           <span class="dl-cmd-line">
             <Terminal :size="14" :stroke-width="1.8" class="dl-cmd-icon" />
-            <span>{{ distroGuides[activeDistro].label }} 安装命令</span>
+            <span>{{ installGuides[activeVariant].label }}命令</span>
           </span>
           <button
             type="button"
             class="dl-copy-btn"
-            @click="copyText(`linux-${activeDistro}`, distroGuides[activeDistro].command)"
+            @click="copyText(`linux-${activeVariant}`, installGuides[activeVariant].command)"
           >
-            <Check v-if="copiedKey === `linux-${activeDistro}`" :size="14" />
+            <Check v-if="copiedKey === `linux-${activeVariant}`" :size="14" />
             <Copy v-else :size="14" />
-            <span>{{ copiedKey === `linux-${activeDistro}` ? "已复制" : "复制全部" }}</span>
+            <span>{{ copiedKey === `linux-${activeVariant}` ? "已复制" : "复制全部" }}</span>
           </button>
         </div>
-        <pre class="dl-script-pre"><code class="otoha-num">{{ distroGuides[activeDistro].command }}</code></pre>
+        <pre class="dl-script-pre"><code class="otoha-num">{{ installGuides[activeVariant].command }}</code></pre>
       </div>
 
       <p class="dl-footnote">
-        装好后运行 <code>otohactl service install</code>（或 <code>systemctl --user enable --now otoha-worker.service</code>），并在 Otoha Studio 内下载模型。完整步骤见 <a href="/guide/install-linux">Linux 安装指南</a>。
+        脚本会自动部署内置基础模型、注册后台服务与自动更新；装完后在 Fcitx5 或 macOS 系统设置中添加「Otoha（音羽）」即可打字。完整步骤见 <a href="/guide/install-linux">Linux 安装指南</a>。
       </p>
     </div>
 
@@ -240,7 +219,7 @@ const psVerifyCmd = win ? `Get-FileHash .\\${win.filename} -Algorithm SHA256` : 
           <div class="dl-verify-meta">
             <span>精确体积：<strong class="otoha-num">{{ win.size_bytes.toLocaleString("zh-CN") }}</strong> 字节</span>
             <a :href="win.sha256_url" rel="noopener noreferrer">下载 .sha256 文件</a>
-            <a :href="`${repoBase}/otoha-archive-keyring.asc`" rel="noopener noreferrer">下载官方 GPG 公钥 (.asc)</a>
+            <a href="https://github.com/sakura-madoromi/otoha-ime/blob/main/packaging/otoha-release-keys.json" target="_blank" rel="noopener noreferrer">查看官方 OpenPGP 公钥环</a>
             <a href="/security/verification">独立 GPG 验签教程</a>
           </div>
         </div>

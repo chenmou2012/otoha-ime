@@ -57,12 +57,6 @@ pub struct UpdaterPersistedState {
     /// Windows 已下载并校验完成的安装包信息。
     #[serde(default)]
     pub staged_app_update: Option<StagedAppUpdate>,
-    /// 最近一次已同步到 `otoha-runtime` 的远程短词直出开关状态。
-    #[serde(default)]
-    pub last_synced_short_lexicon_enabled: Option<bool>,
-    /// 最近一次已同步到 `otoha-runtime` 的远程短词直出默认字数上限。
-    #[serde(default)]
-    pub last_synced_short_lexicon_max_chars: Option<u8>,
     /// 最近一次更新检测或下载失败的错误摘要（供短生命周期 `otohactl` 跨进程透出至 Studio 界面）。
     #[serde(default)]
     pub last_error: Option<String>,
@@ -71,7 +65,7 @@ pub struct UpdaterPersistedState {
 impl UpdaterPersistedState {
     /// 归一化运行态字段并强制执行平台安全约束。
     pub fn sanitize(&mut self, telemetry_enabled: bool) {
-        if !cfg!(windows) {
+        if !crate::updater::platform::can_auto_update_app() {
             self.staged_app_update = None;
         }
         if telemetry_enabled && self.client_id.is_none() {
@@ -152,10 +146,6 @@ struct LegacyStudioUpdaterFile {
     cached_envelope: Option<SignedCatalogEnvelope>,
     #[serde(default)]
     staged_app_update: Option<StagedAppUpdate>,
-    #[serde(default)]
-    last_synced_short_lexicon_enabled: Option<bool>,
-    #[serde(default)]
-    last_synced_short_lexicon_max_chars: Option<u8>,
 }
 
 fn default_true() -> bool {
@@ -253,8 +243,6 @@ pub fn migrate_legacy_studio_updater_if_needed(
         failed_model_attempts: legacy.failed_model_attempts,
         cached_envelope: legacy.cached_envelope,
         staged_app_update: legacy.staged_app_update,
-        last_synced_short_lexicon_enabled: legacy.last_synced_short_lexicon_enabled,
-        last_synced_short_lexicon_max_chars: legacy.last_synced_short_lexicon_max_chars,
         last_error: None,
     };
     state.sanitize(cfg.telemetry_enabled);

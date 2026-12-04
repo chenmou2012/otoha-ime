@@ -64,13 +64,9 @@ struct OtohaMacOSSmokeTest {
         cfgCheck.apply(json: [
             "excluded_apps": ["keepassxc"],
             "stats_excluded_apps": ["wechat"],
-            "classic_short_lexicon_enabled": true,
-            "classic_short_lexicon_max_chars": 3,
         ])
         assertTrue(cfgCheck.excludedApps.contains("keepassxc"), "隐私直通应用解码")
         assertTrue(cfgCheck.statsExcludedApps.contains("wechat"), "仅排除统计应用解码")
-        assertTrue(cfgCheck.classicShortLexiconEnabled, "短词传统词库开关解码")
-        assertEqual(cfgCheck.classicShortLexiconMaxChars, 3, "短词字数阈值解码")
         assertTrue(OtohaText.appIdMatches("com.apple.Terminal", rule: "Terminal"), "Bundle ID 末段匹配")
         assertTrue(OtohaText.appIdMatches("WindowsTerminal.exe", rule: "windowsterminal"), ".exe 归一化匹配")
         assertTrue(!OtohaText.appIdMatches("com.apple.Notes", rule: "Terminal"), "非匹配应用返回 false")

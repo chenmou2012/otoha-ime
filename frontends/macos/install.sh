@@ -32,7 +32,8 @@ cp -R "$BUILD_APP" "$TARGET_APP"
 ln -sf "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
 ln -sf "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
 
-echo "正在注册 macOS launchd 后台推理服务..."
+echo "正在配置默认模型追新授权并注册 macOS launchd 后台推理服务..."
+"$TARGET_APP/Contents/MacOS/otohactl" update consent --allow-check --auto-model=true >/dev/null 2>&1 || true
 "$TARGET_APP/Contents/MacOS/otohactl" service install || true
 
 # 刷新 LaunchServices 与 TIS 输入源缓存，确保 Info.plist 变更（如 Caps Lock 中英切换能力）立即生效
@@ -46,11 +47,11 @@ fi
 killall TextInputMenuAgent 2>/dev/null || true
 killall TextInputSwitcher 2>/dev/null || true
 
+"$TARGET_APP/Contents/MacOS/otohactl" update tick >/dev/null 2>&1 &
+
 echo
-echo "安装完成！"
+echo "安装完成！（已内置基础模型与 ONNX Runtime，并在后台自动追新最新签名模型）"
 echo "后续启用步骤："
 echo "  1. 打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」"
 echo "  2. 点击左下角「+」，在「简体中文」下选择「Otoha 音羽输入法」并添加"
 echo "  3. 若列表中尚未刷新，请注销并重新登录当前 macOS 用户会话"
-echo "  4. 安装模型包：otohactl update consent --allow-check && otohactl update check && otohactl model install（或离线 otohactl model import /path/to/otoha-*.omp --switch）"
-echo "  5. 若本机未安装 ONNX Runtime，可执行：brew install onnxruntime"

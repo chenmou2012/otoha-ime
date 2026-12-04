@@ -219,13 +219,13 @@ function saveCustomEndpoint() {
           </div>
         </div>
 
-        <!-- 已下载待安装的 Windows 安装包 -->
+        <!-- 已下载待安装的程序升级包（Windows / Linux / macOS 统一入口） -->
         <div
           v-if="state.can_auto_update_app && stagedApp"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-signal/40 bg-signal-bg px-3.5 py-2.5 text-xs"
         >
           <div class="text-text">
-            v{{ stagedApp.version }} 安装包已校验就绪，可随时执行升级。
+            v{{ stagedApp.version }} 程序升级包已校验就绪，可随时应用升级。
           </div>
           <button
             type="button"
@@ -233,35 +233,27 @@ function saveCustomEndpoint() {
             class="rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
             @click="emit('apply-windows-update', stagedApp.version)"
           >
-            立即安装（UAC）
+            {{ state.os === "windows" ? "立即安装（UAC）" : "立即升级并重启" }}
           </button>
         </div>
 
-        <!-- Linux 升级命令行提示 -->
+        <!-- 非自托管安装模式（如本地源码调试构建）的脚本升级提示 -->
         <div
-          v-if="state.os === 'linux' && preferredApp?.linux_hint"
+          v-if="!state.can_auto_update_app && state.app_update_available"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
         >
-          <span>Linux 主程序请通过系统包管理器升级（模型支持在「模型管理」直接热更新）：</span>
+          <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「模型管理」直接热更新）：</span>
           <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-            <span>{{ preferredApp.linux_hint }}</span>
+            <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
             <button
               type="button"
               class="text-text-muted hover:text-primary"
-              @click="copyText('linux_hint', preferredApp.linux_hint)"
+              @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
             >
-              <Check v-if="copiedCmd === 'linux_hint'" class="h-3.5 w-3.5 text-signal" />
+              <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
               <Copy v-else class="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>
-
-        <!-- macOS 升级提示 -->
-        <div
-          v-else-if="state.os === 'macos' && state.app_update_available"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
-        >
-          <span>macOS 主程序请下载新版安装包或运行 frontends/macos/install.sh 升级（模型支持在「模型管理」直接热更新）。</span>
         </div>
 
         <!-- 下载进度条 -->

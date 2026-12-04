@@ -1,4 +1,4 @@
-//! 平台适配层：Linux 严格禁止程序本体覆盖更新，Windows 支持 UAC 静默升级与一键拉起官方卸载器。
+//! 平台适配层：Windows（UAC 安装器）、Linux（`~/.otoha` 原子切换）与 macOS（`Otoha.app` 原子替换）程序更新与卸载桥接。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -41,9 +41,27 @@ pub fn current_arch() -> &'static str {
     }
 }
 
-/// 当前平台是否允许自动下载并执行程序本体更新（Linux 明确禁用）。
+/// 当前平台是否允许自动下载并执行程序本体更新：
+/// - Windows：始终支持（经 UAC 拉起已验签安装程序）；
+/// - Linux：当通过 `install.sh` 安装到 `~/.otoha/`（存在 `install-manifest.json`）时支持原子升级；
+/// - macOS：当 `~/Library/Input Methods/Otoha.app` 存在时支持原子替换升级。
 pub fn can_auto_update_app() -> bool {
-    cfg!(windows)
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        super::portable::is_self_managed_linux_install()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        super::portable::is_self_managed_macos_install()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
 }
 
 /// 当前平台是否允许在 Otoha Studio 控制面板内直接拉起卸载程序。
@@ -102,7 +120,7 @@ fn shell_execute(verb: &str, file: &str, params: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// 拉起已通过 SHA-256 核验的 Windows Inno Setup 安装包（UAC 提权、跳过默认模型重下，并按需拉回 Studio）。
+/// 拉起已通过 SHA-256 核验的 Windows Inno Setup 安装包（UAC 提权，并按需拉回 Studio）。
 pub fn launch_windows_installer(installer_path: &Path, relaunch_studio: bool) -> Result<()> {
     #[cfg(windows)]
     {
@@ -111,39 +129,54 @@ pub fn launch_windows_installer(installer_path: &Path, relaunch_studio: bool) ->
         }
         let path_str = strip_windows_verbatim_prefix(&installer_path.to_string_lossy());
         let params = if relaunch_studio {
-            "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /MERGETASKS=\"!downloadmodel\" /RELAUNCHSTUDIO=1"
+            "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /RELAUNCHSTUDIO=1"
         } else {
-            "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /MERGETASKS=\"!downloadmodel\""
+            "/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART"
         };
         shell_execute("runas", &path_str, Some(params))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
         let _ = (installer_path, relaunch_studio);
         Err(anyhow::Error::new(CtlError::unsupported(
-            "macOS 端暂不支持程序本体自动覆盖更新，请使用新版安装包或运行 frontends/macos/install.sh 升级",
-        )))
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (installer_path, relaunch_studio);
-        Err(anyhow::Error::new(CtlError::unsupported(
-            "Linux 端不支持程序本体自动更新，请使用系统包管理器（pacman / apt / dnf）升级 otoha",
+            "当前平台不是 Windows，无法调用 Inno Setup 安装程序",
         )))
     }
 }
 
-/// 返回 Linux 当前发行版推荐的包管理器升级提示命令。
-pub fn linux_upgrade_command_hint() -> &'static str {
-    if Path::new("/etc/arch-release").is_file() {
-        "sudo pacman -Syu otoha"
-    } else if Path::new("/etc/debian_version").is_file() {
-        "sudo apt update && sudo apt upgrade otoha"
-    } else if Path::new("/etc/fedora-release").is_file() {
-        "sudo dnf upgrade otoha"
-    } else {
-        "请使用系统包管理器（pacman / apt / dnf）升级 otoha 套件"
+/// 按当前平台应用已通过二次 SHA-256 核验的暂存程序包（Windows / Linux / macOS）。
+pub fn apply_platform_app_update(
+    staged_path: &Path,
+    version: &str,
+    endpoint: &str,
+    relaunch_studio: bool,
+) -> Result<String> {
+    #[cfg(windows)]
+    {
+        let _ = endpoint;
+        launch_windows_installer(staged_path, relaunch_studio)?;
+        Ok(format!("已启动 Windows v{version} 安装升级程序"))
     }
+    #[cfg(target_os = "linux")]
+    {
+        super::portable::apply_linux_portable_update(staged_path, version, endpoint, relaunch_studio)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        super::portable::apply_macos_portable_update(staged_path, version, endpoint, relaunch_studio)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (staged_path, version, endpoint, relaunch_studio);
+        Err(anyhow::Error::new(CtlError::unsupported(
+            "当前操作系统暂不支持自动应用程序更新",
+        )))
+    }
+}
+
+/// 返回 Linux / macOS 通用安装脚本升级提示命令。
+pub fn linux_upgrade_command_hint() -> &'static str {
+    "curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh"
 }
 
 /// 在 Windows 上查找官方卸载程序（优先读取 HKLM Uninstall 注册表以兼容 `unins001.exe`，再回退至安装目录 `unins000.exe`）。
@@ -250,13 +283,13 @@ pub fn launch_windows_uninstaller() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         Err(anyhow::Error::new(CtlError::unsupported(
-            "macOS 端请运行仓库内 frontends/macos/uninstall.sh 或手动移除 ~/Library/Input Methods/Otoha.app 卸载",
+            "macOS 端请运行 curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --uninstall 卸载",
         )))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         Err(anyhow::Error::new(CtlError::unsupported(
-            "Linux 端请通过系统包管理器（pacman / apt / dnf）卸载 otoha",
+            "Linux 端请运行 curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --uninstall 卸载",
         )))
     }
 }

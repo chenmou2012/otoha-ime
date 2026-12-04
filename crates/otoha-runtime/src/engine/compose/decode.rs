@@ -11,8 +11,8 @@ use crate::{
     engine::{
         lexicon::Lexicon,
         neural::{
-            BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY,
-            MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses,
+            BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY, Model,
+            merge_multi_path_hypotheses_with_penalty,
         },
         pinyin::{
             ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path_with_learning,
@@ -284,18 +284,31 @@ fn decode_full_multipath(
 
     let primary_len = plan.active_paths[0].len();
     let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
+    let mp_threshold = model.recommended_multipath_threshold();
+    let extra_penalty = model.recommended_extra_syllable_penalty();
     let mut merged_paths = vec![(0usize, primary_len, primary)];
-    // 为多路径简拼还音预留合理备选预算；快速连续击键时由 is_cancelled() 立即抢占退出。
-    let alt_budget = if cfg!(debug_assertions) {
+    // 为第 1 条最强备选切分预留 65 ms 完整预算以保长句精度，第 2 条及以后备选路径收紧至 35 ms 避免 3× 尾延迟尖峰；
+    // 快速连续击键时由 is_cancelled() 立即抢占退出。
+    let primary_alt_budget = if cfg!(debug_assertions) {
         Duration::from_millis(300)
     } else {
         Duration::from_millis(65)
     };
+    let secondary_alt_budget = if cfg!(debug_assertions) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_millis(35)
+    };
 
     for (idx, alt) in plan.active_paths.iter().skip(1).take(max_extra).enumerate() {
-        if alt.len() > primary_len && primary_score >= MULTIPATH_PRIMARY_SCORE_THRESHOLD {
+        if alt.len() > primary_len && primary_score >= mp_threshold {
             continue;
         }
+        let alt_budget = if idx == 0 {
+            primary_alt_budget
+        } else {
+            secondary_alt_budget
+        };
         let elapsed = received_at.elapsed();
         if is_cancelled()
             || elapsed >= alt_budget
@@ -341,7 +354,7 @@ fn decode_full_multipath(
         merged_paths.pop().unwrap().2
     } else {
         let keep = model.beam_width() + plan.active_paths.len() - 1;
-        merge_multi_path_hypotheses(merged_paths, keep)
+        merge_multi_path_hypotheses_with_penalty(merged_paths, keep, extra_penalty)
     }
 }
 
@@ -353,7 +366,6 @@ pub(super) fn run_neural_decoding(
     plan: &DecodePlan,
     target_end: usize,
     abbr_enabled: bool,
-    bypass_neural_for_short: bool,
     fuzzy_opt: Option<&FuzzyPinyinConfig>,
     cfg: &RuntimeConfig,
     private: bool,
@@ -370,16 +382,14 @@ pub(super) fn run_neural_decoding(
     let fuzzy_mask = fuzzy_config_mask(cfg);
     // 开启全局隐私模式时彻底禁用跨会话 LRU 缓存（本句内会话状态在提交/清空时立刻 zeroize）
     let no_cache = private || cfg.privacy_mode;
-    // 仅在启用神经引擎、未命中短词直出开关且非隐私直通上下文时复用会话缓存（用于 Tab 轮换与低分差提示刷新）。
-    let cached_exact_hyps: Option<Vec<Hypothesis>> =
-        if !private && cfg.enabled && !bypass_neural_for_short && (req.cycle_index > 0 || req.allow_hint)
-        {
-            session
-                .find_complete_exact(req.seg_start, &req.raw, active_scheme)
-                .map(|e| e.hypotheses.clone())
-        } else {
-            None
-        };
+    // 仅在启用神经引擎且非隐私直通上下文时复用会话精确缓存（覆盖 Tab 轮换、低分差提示及退格回退）。
+    let cached_exact_hyps: Option<Vec<Hypothesis>> = if !private && cfg.enabled {
+        session
+            .find_complete_exact(req.seg_start, &req.raw, active_scheme, &req.confirmed)
+            .map(|e| e.hypotheses.clone())
+    } else {
+        None
+    };
 
     let continuing = req.seg_start > 0
         && !req.confirmed.is_empty()
@@ -387,9 +397,10 @@ pub(super) fn run_neural_decoding(
         && req.full_raw == session.full_raw
         && session.full_scheme == active_scheme;
 
+    let was_session_hit = cached_exact_hyps.is_some();
     let mut hypotheses = if let Some(hit) = cached_exact_hyps {
         hit
-    } else if !cfg.enabled || private || bypass_neural_for_short {
+    } else if !cfg.enabled || private {
         Vec::new()
     } else if continuing {
         decode_continuing_suffix(
@@ -431,7 +442,7 @@ pub(super) fn run_neural_decoding(
     let mut final_paths = plan.active_paths.clone();
     let mut final_end = target_end;
     let mut fallback_partial = false;
-    if hypotheses.is_empty() && cfg.enabled && !private && !continuing && !bypass_neural_for_short {
+    if hypotheses.is_empty() && cfg.enabled && !private && !continuing {
         if let Some(fb) = session.find_complete_longest_prefix(req.seg_start, &req.raw, active_scheme)
         {
             hypotheses = fb.hypotheses.clone();
@@ -439,11 +450,12 @@ pub(super) fn run_neural_decoding(
             final_end = req.seg_start + fb.seg_raw.len();
             fallback_partial = true;
         }
-    } else if !hypotheses.is_empty() && !private {
+    } else if !hypotheses.is_empty() && !private && !was_session_hit {
         session.record_complete(
             req.seg_start,
             &req.raw,
             active_scheme,
+            &req.confirmed,
             plan.active_paths.clone(),
             hypotheses.clone(),
         );

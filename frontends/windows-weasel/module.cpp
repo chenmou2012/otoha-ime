@@ -10,6 +10,7 @@
 #include <rime_api.h>
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -180,6 +181,69 @@ OTOHA_RIME_EXPORT int otoha_rime_query_layout_vertical(uintptr_t id) noexcept {
   }
 }
 
+/// 轻量 C ABI 导出：生成与 Linux/macOS 一致的悬浮/行内预编辑展示串与 UTF-8 字节偏移，
+/// 避免高亮部分前缀候选时 librime 重复拼接未覆盖原始编码及尾随 `^`。
+/// 返回写入 `out_utf8` 的字节数（不含末尾 NUL）；返回 0 表示不覆盖并回退默认 Rime 预编辑。
+OTOHA_RIME_EXPORT size_t otoha_rime_display_preedit(uintptr_t id, char* out_utf8, size_t out_cap,
+                                                    size_t* out_sel_start, size_t* out_sel_end,
+                                                    size_t* out_cursor_pos) noexcept {
+  if (!out_utf8 || out_cap == 0) return 0;
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session || !is_otoha_schema(session->schema())) return 0;
+    auto* ctx = session->context();
+    if (!ctx || ctx->input().empty() || ctx->composition().empty()) return 0;
+    auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
+    if (it == g_rt.contexts.end()) return 0;
+    const auto& st = it->second;
+
+    const std::string& full_raw = ctx->input();
+    const auto& comp = ctx->composition();
+    const auto& last_seg = comp.back();
+    if (!last_seg.HasTag("otoha_abc") || last_seg.end != full_raw.size() ||
+        last_seg.start > last_seg.end) {
+      return 0;
+    }
+    const std::string seg_raw = full_raw.substr(last_seg.start, last_seg.end - last_seg.start);
+    std::string display_tail;
+    if (!st.last_display_preedit.empty() && last_seg.start == st.last_display_seg_start &&
+        seg_raw == st.last_display_raw) {
+      display_tail = st.last_display_preedit;
+    } else if (last_seg.menu) {
+      // 退格重开前一段时 librime 可能直接复用旧段菜单而不重调 Query，此时从首条整段候选恢复 display_preedit。
+      if (auto c0 = last_seg.menu->GetCandidateAt(0)) {
+        if (c0->start() == last_seg.start && c0->end() == last_seg.end && !c0->preedit().empty()) {
+          display_tail = c0->preedit();
+        }
+      }
+    }
+    if (display_tail.empty()) return 0;
+
+    std::string confirmed;
+    for (const auto& s : comp) {
+      if (s.end <= last_seg.start) {
+        if (auto c = s.GetSelectedCandidate()) confirmed += c->text();
+      }
+    }
+
+    const size_t clamped_caret = std::clamp(ctx->caret_pos(), last_seg.start, last_seg.end);
+    const auto [vis_tail, tail_cursor] = otoha::compute_preedit_display_and_cursor(
+        seg_raw, display_tail, clamped_caret - last_seg.start);
+    const std::string full = confirmed + vis_tail;
+    if (full.empty() || full.size() + 1 > out_cap) return 0;
+
+    std::memcpy(out_utf8, full.data(), full.size());
+    out_utf8[full.size()] = '\0';
+    if (out_sel_start) *out_sel_start = confirmed.size();
+    if (out_sel_end) *out_sel_end = full.size();
+    if (out_cursor_pos) *out_cursor_pos = confirmed.size() + tail_cursor;
+    return full.size();
+  } catch (...) {
+    return 0;
+  }
+}
+
 /// 轻量 C ABI 导出：供 Weasel 停手定时器揭示低分差 `⇥` 轻提示（`generation == 0` 时按已过延迟判断）。
 OTOHA_RIME_EXPORT int otoha_rime_reveal_hint(uintptr_t id, uint64_t generation) noexcept {
   try {
@@ -199,7 +263,8 @@ OTOHA_RIME_EXPORT int otoha_rime_reveal_hint(uintptr_t id, uint64_t generation) 
     }
     if (generation != 0 && st.hint_generation != generation) return 0;
     if (generation == 0 && st.hint_armed_at_us > 0) {
-      const int64_t elapsed_ms = (now_us() - st.hint_armed_at_us) / 1000;
+      const int64_t elapsed_ms =
+          (static_cast<int64_t>(otoha::monotonic_us()) - st.hint_armed_at_us) / 1000;
       if (elapsed_ms + 40 < static_cast<int64_t>(st.hint_delay_ms)) return 0;
     }
     const auto& last_seg = ctx->composition().back();

@@ -30,6 +30,13 @@ pub fn run() -> Result<()> {
     match args[1].as_str() {
         "check" => check::run(&PathBuf::from(&args[2])),
         "import" => import::run(&PathBuf::from(&args[2]), args.get(3).map(String::as_str)),
+        "unpack-omp" => {
+            ensure!(
+                args.len() == 4,
+                "用法: otoha-runtime unpack-omp <MODEL.omp> <DEST_DIR>"
+            );
+            import::run_unpack_omp(&PathBuf::from(&args[2]), &PathBuf::from(&args[3]))
+        }
         "infer" => infer::run(&PathBuf::from(&args[2])),
         "serve" => {
             ensure!(

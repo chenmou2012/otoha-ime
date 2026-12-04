@@ -534,100 +534,21 @@ async fn remote_feature_flags_sync_preserves_local_override_and_validates_range(
         );
     }
 
-    // 2. 服务端开启 short_lexicon_only（缺省 max_chars 默认 2）
-    let mut cat_on = make_sample_catalog(2, &base_url, &omp_bytes, "0.4.0");
-    cat_on["feature_flags"] = json!({
-        "short_lexicon_only": { "enabled": true }
+    // 2. 服务端下发 short_lexicon_only: { enabled: false } 或省略时均可正常验签解析（新客户端不再应用短词绕过）
+    let mut cat_off = make_sample_catalog(2, &base_url, &omp_bytes, "0.4.0");
+    cat_off["feature_flags"] = json!({
+        "short_lexicon_only": { "enabled": false }
     });
-    *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_on);
-
-    let tmp = std::env::temp_dir().join(format!("otoha-ff-test-{}", uuid::Uuid::new_v4()));
-    let svc = UpdaterService::new_custom(
-        tmp.join("offline.sock").to_string_lossy().into_owned(),
-        tmp.join("config.json"),
-        tmp.join("updater_state.json"),
-        tmp.join("cache"),
-        "0.4.0".to_owned(),
-        base_url.clone(),
-        keys,
-        true,
-    )
-    .unwrap();
-    svc.submit_consent(ConsentSubmission {
-        update_check_enabled: true,
-        telemetry_enabled: false,
-        auto_update_model: Some(false),
-    })
-    .unwrap();
-
-    svc.check_now("otoha-20261202y", "0.4.0", true)
-        .await
-        .unwrap();
-    let (patch1, en1, max1) = svc
-        .compute_runtime_feature_flag_patch(false)
-        .expect("首次同步应生成开启补丁");
-    assert!(en1);
-    assert_eq!(max1, 2);
+    let env_off = make_signed_envelope(&signing_key, "k1", cat_off);
+    let verified_off = verify_catalog_envelope_with_keys(&env_off, &keys, 0, true).unwrap();
     assert_eq!(
-        patch1,
-        json!({
-            "classic_short_lexicon_enabled": true,
-            "classic_short_lexicon_max_chars": 2
-        })
+        verified_off
+            .feature_flags
+            .short_lexicon_only
+            .as_ref()
+            .map(|f| f.enabled),
+        Some(false)
     );
-    svc.mark_runtime_feature_flags_synced(en1, max1);
-
-    // 3. 稳态 6 小时周期轮询不应重复下发补丁，从而保护用户本地调成的 1..=4 字阈值
-    assert!(svc.compute_runtime_feature_flag_patch(true).is_none());
-
-    // 3b. 用户在设置中手动关闭开关后，稳态 6 小时周期轮询必须尊重本地关闭，不得强制重新开启
-    assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
-
-    // 4. 服务端将远程推荐阈值调整为 3 字（seq=3），若用户保持开启则仅下发 max_chars 变更
-    let mut cat_max3 = make_sample_catalog(3, &base_url, &omp_bytes, "0.4.0");
-    cat_max3["feature_flags"] = json!({
-        "short_lexicon_only": { "enabled": true, "max_chars": 3 }
-    });
-    *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_max3);
-    svc.check_now("otoha-20261202y", "0.4.0", true)
-        .await
-        .unwrap();
-    let (patch2, en2, max2) = svc
-        .compute_runtime_feature_flag_patch(true)
-        .expect("远程 max_chars 调整应生成补丁");
-    assert!(en2);
-    assert_eq!(max2, 3);
-    assert_eq!(patch2, json!({ "classic_short_lexicon_max_chars": 3 }));
-    svc.mark_runtime_feature_flags_synced(en2, max2);
-
-    // 4b. 若用户此时处于手动关闭状态且远程再次改推荐阈值为 4 字（seq=4），依然保持关闭不强行打开
-    let mut cat_max4 = make_sample_catalog(4, &base_url, &omp_bytes, "0.4.0");
-    cat_max4["feature_flags"] = json!({
-        "short_lexicon_only": { "enabled": true, "max_chars": 4 }
-    });
-    *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_max4);
-    svc.check_now("otoha-20261202y", "0.4.0", true)
-        .await
-        .unwrap();
-    assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
-    // 用户后续若手动切回自选字数（开启状态），稳态轮询不应再拿旧的 4 字变更覆盖其自选值
-    assert!(svc.compute_runtime_feature_flag_patch(true).is_none());
-
-    // 5. 服务端关闭或移除 feature_flags（seq=5），应下发关闭补丁恢复纯神经推理
-    let cat_off = make_sample_catalog(5, &base_url, &omp_bytes, "0.4.0");
-    *placeholder_env.lock().unwrap() = make_signed_envelope(&signing_key, "k1", cat_off);
-    svc.check_now("otoha-20261202y", "0.4.0", true)
-        .await
-        .unwrap();
-    let (patch3, en3, _) = svc
-        .compute_runtime_feature_flag_patch(true)
-        .expect("服务端移除 feature_flags 应生成关闭补丁");
-    assert!(!en3);
-    assert_eq!(patch3, json!({ "classic_short_lexicon_enabled": false }));
-    svc.mark_runtime_feature_flags_synced(en3, 2);
-    assert!(svc.compute_runtime_feature_flag_patch(false).is_none());
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -828,4 +749,183 @@ async fn workflow_cycle_releases_task_lock_before_snapshot_and_clears_error() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+fn unique_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("otoha-ctl-{tag}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+fn build_test_tar_gz(path: &std::path::Path, entries: &[(&str, &[u8], u32)]) {
+    use flate2::{Compression, write::GzEncoder};
+    let file = std::fs::File::create(path).unwrap();
+    let gz = GzEncoder::new(file, Compression::fast());
+    let mut builder = tar::Builder::new(gz);
+    for (rel, data, mode) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(*mode);
+        header.set_cksum();
+        builder.append_data(&mut header, *rel, *data).unwrap();
+    }
+    let gz = builder.into_inner().unwrap();
+    gz.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_portable_update_flips_symlink_skips_unchanged_addon_and_prunes_old() {
+    use super::portable::{InstallManifest, apply_linux_portable_update_with};
+
+    let root = unique_tmp_dir("linux-portable-ok");
+    let otoha_home = root.join("otoha_home");
+    let fake_sys_addon = root.join("sys_fcitx5");
+    std::fs::create_dir_all(otoha_home.join("releases/0.3.0/bin")).unwrap();
+    std::fs::create_dir_all(otoha_home.join("releases/0.4.1/bin")).unwrap();
+    std::fs::create_dir_all(&fake_sys_addon).unwrap();
+    let so_bytes = b"same-libotoha-elf-payload";
+    std::fs::write(fake_sys_addon.join("libotoha.so"), so_bytes).unwrap();
+    std::os::unix::fs::symlink("releases/0.4.1", otoha_home.join("current")).unwrap();
+
+    let manifest = InstallManifest {
+        schema_version: 1,
+        install_mode: "system_addon".to_owned(),
+        current_version: "0.4.1".to_owned(),
+        fcitx5_addon_dir: Some(fake_sys_addon.to_string_lossy().into_owned()),
+        updated_at: "2026-12-01T00:00:00Z".to_owned(),
+    };
+    std::fs::write(
+        otoha_home.join("install-manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let tar_path = root.join("otoha-0.5.0-linux-x86_64.tar.gz");
+    build_test_tar_gz(
+        &tar_path,
+        &[
+            ("otoha-0.5.0-linux-x86_64/bin/otoha-runtime", b"new-rt", 0o755),
+            ("otoha-0.5.0-linux-x86_64/bin/otohactl", b"new-ctl", 0o755),
+            ("otoha-0.5.0-linux-x86_64/lib/fcitx5/libotoha.so", so_bytes, 0o755),
+        ],
+    );
+
+    let msg = apply_linux_portable_update_with(
+        &otoha_home,
+        &tar_path,
+        "0.5.0",
+        false,
+        |rel| {
+            assert!(rel.join("bin/otoha-runtime").is_file());
+            Ok(())
+        },
+        || panic!("正常升级不应触发回滚"),
+    )
+    .expect("libotoha.so 未变时应免提权完成原子升级");
+
+    assert!(msg.contains("免提权"), "预期提示免提权，实际：{msg}");
+    assert_eq!(
+        std::fs::read_link(otoha_home.join("current")).unwrap(),
+        std::path::PathBuf::from("releases/0.5.0")
+    );
+    assert!(otoha_home.join("releases/0.4.1").is_dir(), "上一版本回滚槽应保留");
+    assert!(!otoha_home.join("releases/0.3.0").exists(), "更旧历史版本应自动裁剪");
+
+    let updated: InstallManifest = serde_json::from_str(
+        &std::fs::read_to_string(otoha_home.join("install-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(updated.current_version, "0.5.0");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_portable_update_user_only_updates_addon_and_rolls_back_on_failure() {
+    use super::portable::{InstallManifest, apply_linux_portable_update_with, safe_extract_tar_gz};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let root = unique_tmp_dir("linux-portable-rb");
+    let otoha_home = root.join("otoha_home");
+    let user_fcitx5 = otoha_home.join("fcitx5");
+    std::fs::create_dir_all(otoha_home.join("releases/0.4.1/bin")).unwrap();
+    std::fs::create_dir_all(&user_fcitx5).unwrap();
+    std::fs::write(user_fcitx5.join("libotoha.so"), b"old-so").unwrap();
+    std::os::unix::fs::symlink("releases/0.4.1", otoha_home.join("current")).unwrap();
+
+    let manifest = InstallManifest {
+        schema_version: 1,
+        install_mode: "user_only".to_owned(),
+        current_version: "0.4.1".to_owned(),
+        fcitx5_addon_dir: Some(user_fcitx5.to_string_lossy().into_owned()),
+        updated_at: "2026-12-01T00:00:00Z".to_owned(),
+    };
+    std::fs::write(
+        otoha_home.join("install-manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let tar_path = root.join("otoha-0.5.1-linux-x86_64.tar.gz");
+    build_test_tar_gz(
+        &tar_path,
+        &[
+            ("bin/otoha-runtime", b"broken-rt", 0o755),
+            ("bin/otohactl", b"broken-ctl", 0o755),
+            ("lib/fcitx5/libotoha.so", b"new-so", 0o755),
+        ],
+    );
+
+    let rolled_back = Arc::new(AtomicBool::new(false));
+    let rb_flag = Arc::clone(&rolled_back);
+    let err = apply_linux_portable_update_with(
+        &otoha_home,
+        &tar_path,
+        "0.5.1",
+        false,
+        |_| anyhow::bail!("模拟新版健康检查超时"),
+        move || {
+            rb_flag.store(true, Ordering::SeqCst);
+        },
+    )
+    .unwrap_err();
+
+    assert!(err.to_string().contains("自动回滚"), "错误应提示自动回滚：{err}");
+    assert!(rolled_back.load(Ordering::SeqCst), "健康检查失败应触发回滚重启回调");
+    assert_eq!(
+        std::fs::read_link(otoha_home.join("current")).unwrap(),
+        std::path::PathBuf::from("releases/0.4.1")
+    );
+    assert_eq!(std::fs::read(user_fcitx5.join("libotoha.so")).unwrap(), b"new-so");
+
+    // 路径穿越归档必须被拒绝
+    let evil_tar = root.join("evil.tar.gz");
+    {
+        use flate2::{Compression, write::GzEncoder};
+        let file = std::fs::File::create(&evil_tar).unwrap();
+        let gz = GzEncoder::new(file, Compression::fast());
+        let mut builder = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        let payload = b"pwned";
+        header.set_size(payload.len() as u64);
+        header.set_mode(0o644);
+        // 直接写入原始名称绕过 tar::Builder 校验，构造真实恶意归档
+        let raw_name = b"../escape.txt";
+        header.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
+        header.set_cksum();
+        builder.append(&header, &payload[..]).unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let extract_out = root.join("evil_out");
+    let evil_err = safe_extract_tar_gz(&evil_tar, &extract_out, false).unwrap_err();
+    assert!(evil_err.to_string().contains("路径穿越"), "应拒绝路径穿越：{evil_err}");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

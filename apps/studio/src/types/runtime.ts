@@ -42,8 +42,14 @@ export interface RuntimeConfig {
   fuzzy_pinyin: FuzzyPinyinConfig;
   beam_width: number;
   beam_prune_gap: number;
+  beam_prune_gap_auto?: boolean;
   max_segmentation_paths: number;
   second_sentence_margin: number;
+  second_sentence_margin_auto?: boolean;
+  effective_beam_width?: number;
+  model_recommended_beam_width?: number;
+  effective_beam_prune_gap?: number;
+  effective_second_sentence_margin?: number;
   max_word_candidates: number;
   partial_completion_enabled: boolean;
   abbr_pinyin_enabled: boolean;
@@ -75,10 +81,6 @@ export interface RuntimeConfig {
   /** 仅排除本地打字统计的应用列表（照常使用中文输入）。 */
   stats_excluded_apps: string[];
   scheme_uses_semicolon: boolean;
-  /** 临时特性开关（由更新服务签名目录控制）：开启后 <= x 字输入直出传统词库。 */
-  classic_short_lexicon_enabled: boolean;
-  /** 短词直出传统词库的最大字数阈值（1–4 字，默认 2 字）。 */
-  classic_short_lexicon_max_chars: number;
 }
 
 export interface StatusPayload {
@@ -129,6 +131,10 @@ export interface ModelInfo {
   size_bytes: number;
   active: boolean;
   valid: boolean;
+  /** 模型来源：user（用户目录）或 bundled（随安装包内置只读）。 */
+  source?: "user" | "bundled" | string;
+  /** 是否为只读内置模型。 */
+  read_only?: boolean;
 }
 
 export interface KeyCapMeta {

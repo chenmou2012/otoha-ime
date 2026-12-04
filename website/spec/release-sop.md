@@ -15,12 +15,10 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 
 | 产物类别 | 构建方式与位置 | 分发目标 | 校验与签名机制 |
 | :--- | :--- | :--- | :--- |
-| 源码标签归档 `vX.Y.Z.tar.gz` | 推送 `vX.Y.Z` 标签后由 GitHub 自动生成 | GitHub Tag / AUR / Linux 容器构建源 | SSH FIDO2 签名提交 + 归档 SHA-256 |
-| Windows 安装包 `Otoha-Setup-X.Y.Z-x64.exe` | GitHub Actions [`release.yml`](https://github.com/sakura-madoromi/otoha-ime/blob/main/.github/workflows/release.yml)（`windows-2022`） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `Otoha-Setup-X.Y.Z-x64.sha256`、`SHA256SUMS.txt`、更新目录离线签名 |
-| Arch Linux `pacman` 源 | `packaging/repos/build-arch.sh`（干净 Arch 容器） | Cloudflare R2 `repos/archlinux/x86_64/` | 包体 `.pkg.tar.zst.sig` + 实体化 `otoha.db.sig` / `otoha.files.sig` |
-| Ubuntu / Debian `APT` 源 | `packaging/repos/build-apt.sh`（`noble` / `resolute` / `trixie`，启用 `Acquire-By-Hash: yes`） | Cloudflare R2 `repos/apt/` | `InRelease` + `Release.gpg` + 不可变 `by-hash/` 索引 |
-| Fedora `DNF / RPM` 源 | `packaging/repos/build-rpm.sh`（Fedora `43` / `44` / `45`） | Cloudflare R2 `repos/rpm/` | `rpmsign` 包签名 + `repomd.xml.asc` |
-| AUR 包声明 | `packaging/aur/otoha/{PKGBUILD,.SRCINFO}` | `otoha-ime` 仓库（及 AUR 同步） | 回填 `vX.Y.Z.tar.gz` 真实 SHA-256 |
+| Windows 自包含安装包 `Otoha-Setup-X.Y.Z-x64.exe` | GitHub Actions [`release.yml`](https://github.com/sakura-madoromi/otoha-ime/blob/main/.github/workflows/release.yml)（`windows-2022`，内置基础模型） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `SHA256SUMS.txt` + 更新目录 OpenPGP 签名 |
+| Linux 便携包 `otoha-X.Y.Z-linux-x86_64.tar.gz` | GitHub Actions `release.yml`（`ubuntu-24.04`，含私有 ORT 1.24.4 与 `libotoha.so`） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `SHA256SUMS.txt` + 更新目录 OpenPGP 签名 |
+| macOS 自包含包 `Otoha-X.Y.Z-macos-arm64.tar.gz` | GitHub Actions `release.yml`（`macos-latest`，含 ORT 与基础模型） | Cloudflare R2 `releases/vX.Y.Z/` + GitHub Release | `SHA256SUMS.txt` + 更新目录 OpenPGP 签名 |
+| 统一安装脚本 `install.sh` | `tools/install.sh`（同步至 `website/public/install.sh`） | Cloudflare R2 `install.sh` + 官网 + GitHub Release | 与 `packaging/default-model.json` 一致性校验 |
 | 更新与统计 Worker | `services/update-server/`（仅后端变更时部署） | Cloudflare Workers（`otoha-api.xyber-nova.space`） | 本地隔离配置部署，严禁将真实 `wrangler.toml` 入库 |
 | 签名更新目录与公告 | `services/update-server/tools/sign-catalog.mjs` | `PUT /v1/admin/catalog`（D1 + 边缘缓存） | 单调递增 `catalog_seq` + OpenPGP 主钥分离签名 |
 | 官网与下载页数据 | `website/scripts/sync-catalog.mjs` + VitePress | `website/data/releases.json` | 与签名目录单源同步 + VitePress 零死链构建 |
@@ -44,8 +42,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 - **Rust 工作区**：`crates/otoha-protocol/Cargo.toml`、`crates/otoha-runtime/Cargo.toml`、`crates/otoha-ctl/Cargo.toml`、`apps/studio/src-tauri/Cargo.toml`，随后执行 `cargo update --workspace --offline` 刷新 `Cargo.lock`。
 - **原生输入法前端**：`frontends/fcitx5/CMakeLists.txt`、`frontends/fcitx5/otoha-addon.conf`、`frontends/windows-weasel/otoha.schema.yaml`、`frontends/macos/Info.plist`（`CFBundleShortVersionString` 与 `CFBundleVersion`）、`frontends/macos/Tests/ipc_smoke_test.swift`。
 - **Otoha Studio 与更新服务**：`apps/studio/package.json`、`apps/studio/src-tauri/tauri.conf.json`、`services/update-server/package.json`，以及 Studio 离线默认回退文案（`apps/studio/src/App.vue`、`apps/studio/src/views/ModelsView.vue`、`apps/studio/src/components/ui/ConsentDialog.vue`）。
-- **安装包与工作流默认值**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
-- **AUR 包声明**：`packaging/aur/otoha/PKGBUILD` 与 `.SRCINFO` 先将 `pkgver` 设为 `X.Y.Z`、`vX.Y.Z.tar.gz` 的哈希暂置 `'SKIP'`（待推送 Tag 后立即回填真实 SHA-256，切勿填写虚构哈希）。
+- **安装包、安装脚本与默认模型清单**：`packaging/windows/otoha-setup.iss`（`MyAppVersion`）、`packaging/windows/build-installer.ps1`（`$Version`）、`tools/install.sh`、`website/public/install.sh`（`OTOHA_DEFAULT_VERSION`）、`packaging/default-model.json`（如需更新基础模型）、`.github/workflows/release.yml`（`workflow_dispatch` 默认值）、`README.md`。
 
 > **不要改动协议与模型兼容下限**：既有 `.omp` 模型的 `min_runtime_version`（如 `"0.4.0"`）、OMP `v1.0` 规范版本及更新目录 `schema_version: 1` 属于向后兼容契约，小版本发版一律保持不变。`website/data/releases.json` 建议在 Windows 安装包构建完成后再同步真实大小与 SHA-256，避免官网短暂暴露失效链接。
 
@@ -118,45 +115,9 @@ rm -rf "$tmp_dir"
 curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://otoha-api.xyber-nova.space/v1/catalog
 ```
 
-## 5. 第三步：并行构建多平台产物、同步 R2 与发布 Release
+## 5. 第三步：同步三端构建产物至 Cloudflare R2 并转正 GitHub Release
 
-标签推送后，可以**同时**监控 GitHub Actions Windows 构建与执行本地 Linux 多发行版容器打包。
-
-### 5.1 拉取官方源码归档并回填 AUR 哈希
-
-```bash
-mkdir -p /tmp/otoha-repo-cache
-curl -fL --retry 3 \
-  "https://github.com/sakura-madoromi/otoha-ime/archive/refs/tags/vX.Y.Z.tar.gz" \
-  -o "/tmp/otoha-repo-cache/otoha-ime-X.Y.Z.tar.gz"
-sha256sum "/tmp/otoha-repo-cache/otoha-ime-X.Y.Z.tar.gz"
-```
-
-将输出的 64 位十六进制哈希回填至 `packaging/aur/otoha/PKGBUILD` 与 `packaging/aur/otoha/.SRCINFO`（替换临时 `'SKIP'`）。
-
-### 5.2 构建、签名、发布并在线验收 Linux 多发行版 R2 软件源
-
-为避免并发竞争 Cargo / pnpm 缓存锁，按顺序运行容器构建脚本（共享 `/tmp/otoha-repo-cache` 缓存，二次构建很快）：
-
-```bash
-# 1. 干净容器依次构建 Arch / Ubuntu (noble, resolute) & Debian (trixie) / Fedora (43, 44, 45)
-bash packaging/repos/build-arch.sh
-bash packaging/repos/build-apt.sh
-bash packaging/repos/build-rpm.sh
-
-# 2. 宿主机统一 OpenPGP 签名与建库（私钥永不挂载进容器，RPM 经 agent-extra-socket 代签）
-bash packaging/repos/sign-repos.sh
-
-# 3. 发布至 Cloudflare R2（自动保证先传不可变软件包、后传索引元数据，避免悬空索引）
-bash packaging/repos/publish-r2.sh
-
-# 4. 在 7 个全新官方发行版容器中直接从线上 R2 安装、验签、跑推理与体检
-bash packaging/repos/verify-live-repos.sh
-```
-
-### 5.3 下载 Windows 构建产物、同步 R2 并转正 GitHub Release
-
-等待 GitHub Actions `Release` 流水线绿灯完成：
+等待 GitHub Actions `Release` 流水线并行产出 Windows / Linux / macOS 三端产物、`install.sh` 与 `SHA256SUMS.txt`：
 
 ```bash
 # 查看并等待 Release 流水线完成
@@ -257,7 +218,7 @@ node website/scripts/sync-catalog.mjs \
 (cd website && pnpm typecheck && pnpm build)
 
 # 4. 使用 jj 提交并推送 main（不影响 vX.Y.Z 标签指向）
-jj --no-pager describe -m "chore(release): 同步 vX.Y.Z AUR 源码哈希与官网下载清单"
+jj --no-pager describe -m "chore(release): 同步 vX.Y.Z 官网下载清单"
 jj --no-pager bookmark set main -r @
 jj --no-pager new
 jj --no-pager sign -r main
@@ -267,5 +228,5 @@ jj --no-pager git push --bookmark main
 ## 8. 应急响应与回滚预案
 
 - **模型短词或线上特性异常**：无需重发程序，直接通过签名目录开启或调整 `feature_flags` 并下发公告；在线客户端将在下一轮 6 小时定时 `ETag` 轮询或手动检查内自动同步生效。
-- **程序新版本出现严重回归**：在签名目录中递增 `catalog_seq`，将问题版本标记为 `yanked: true`，把 `apps.preferred_version` 与 `apps.preferred_by_channel.stable` 切回上一稳定版本后重新 GPG 签名推送；Windows 自动下载与官网下载页将立即停止分发问题版本。
-- **Linux 软件源异常**：保留旧版软件包或在本地重新生成目标版本的签名索引后，执行 `packaging/repos/sign-repos.sh && packaging/repos/publish-r2.sh` 覆盖短缓存元数据（60 秒内全网生效），再用 `verify-live-repos.sh` 复检。
+- **程序新版本出现严重回归**：在签名目录中递增 `catalog_seq`，将问题版本标记为 `yanked: true`，把 `apps.preferred_version` 与 `apps.preferred_by_channel.stable` 切回上一稳定版本后重新 GPG 签名推送；三端自动更新与官网下载页将立即停止分发问题版本。
+- **Linux 便携升级失败**：`otohactl update apply` 会在重启后 5 秒内自动检查新进程健康状态，失败即原子回退 `~/.otoha/current` 至上一版本槽位；也可重新运行 `install.sh --version <old_ver>` 指定版本恢复。

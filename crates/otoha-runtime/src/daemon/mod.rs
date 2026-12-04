@@ -153,8 +153,7 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
     let config_store = Arc::new(ConfigStore::load(config_path, initial_model_id));
     let (_, initial_cfg) = config_store.snapshot();
     if let Some(ref mut mdl) = model_opt {
-        mdl.set_beam_width(initial_cfg.beam_width);
-        mdl.set_beam_prune_gap(initial_cfg.beam_prune_gap);
+        mdl.apply_runtime_config(&initial_cfg);
     }
 
     let user_phrases = Arc::new(UserPhraseStore::load(default_user_phrases_path()));
@@ -189,6 +188,7 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
         started_at: Instant::now(),
     });
     shared.sync_scheme_semicolon_flag();
+    shared.sync_decoding_derived_flags();
     worker::spawn_inference_worker(model_opt, initial_meta, shared.clone());
     ipc::run_server(&endpoint, shared)
 }

@@ -16,25 +16,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::fs;
 
-/// 将已验签目录中的远程特性开关通过本地 IPC 同步至 `otoha-runtime`。
-pub fn sync_remote_feature_flags(endpoint: &str, updater: &UpdaterService) -> bool {
-    let Ok(cfg_resp) = ipc::get_config(endpoint) else {
-        return false;
-    };
-    let current_enabled = cfg_resp["config"]["classic_short_lexicon_enabled"]
-        .as_bool()
-        .unwrap_or(false);
-    let Some((patch, target_enabled, target_max_chars)) =
-        updater.compute_runtime_feature_flag_patch(current_enabled)
-    else {
-        return false;
-    };
-    if let Ok(resp) = ipc::update_config(endpoint, patch)
-        && resp["ok"].as_bool().unwrap_or(false)
-    {
-        updater.mark_runtime_feature_flags_synced(target_enabled, target_max_chars);
-        return true;
-    }
+/// 历史远程短词开关已在 1205h 世代正式退场，新版本始终走神经网络预测，不再下发该特性补丁。
+pub fn sync_remote_feature_flags(_endpoint: &str, _updater: &UpdaterService) -> bool {
     false
 }
 
@@ -258,10 +241,10 @@ pub async fn run_update_tick(
     } else if report.snapshot.app_update_available
         && let Some(rel) = &report.snapshot.preferred_app_release
     {
-        let hint = if cfg!(windows) {
+        let hint = if report.snapshot.can_auto_update_app {
             "可在 Otoha Studio 或运行 otohactl update apply 完成升级。"
         } else {
-            "请使用系统包管理器或运行 otohactl update apply 查看升级命令。"
+            "请运行官方安装脚本升级：curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh"
         };
         notify::send_desktop_notification(
             &format!("发现 Otoha 新版本 v{}", rel.version),

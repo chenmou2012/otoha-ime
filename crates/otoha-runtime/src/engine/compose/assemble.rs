@@ -97,157 +97,6 @@ fn append_abbr_phrase_candidates(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_multi_path_short_lexicon(
-    candidates: &mut Vec<ComposedCandidate>,
-    seen: &mut HashSet<String>,
-    final_paths: &[Vec<ParsedSyllable>],
-    seg_start: usize,
-    target_end: usize,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
-    lex: &Lexicon,
-    rules: &LexiconRulesOverlay,
-    learning: Option<&LearningIndex>,
-) {
-    // 多路径切分直出传统词库时，合并各路径精确词条（含小预算模糊音展开），仅已毕业词条可参与排序提升
-    let now_ts = crate::storage::learning::types::unix_now_secs();
-    type MultiHit = (f64, String, String, usize, Option<(String, String)>);
-    type ObsHit = (String, String, usize, (String, String));
-    let mut multi_hits: Vec<MultiHit> = Vec::new();
-    let mut hit_seen: HashSet<(String, String)> = HashSet::new();
-    let mut observing_hits: Vec<ObsHit> = Vec::new();
-    for path in final_paths {
-        if !(2..=4).contains(&path.len()) {
-            continue;
-        }
-        let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
-        let syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
-        let preedit = syls.join(" ");
-        let end_pos = path.last().map(|s| s.end).unwrap_or(target_end);
-        let static_list = lex.query_phrases(&ids, 20);
-        let max_log = static_list
-            .iter()
-            .map(|e| (e.weight.max(1) as f64).ln())
-            .fold(0.0f64, f64::max);
-        let oov_base = (max_log - 1.0).max(1.0);
-        let active_list = learning
-            .map(|idx| idx.lookup_exact_active_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts))
-            .unwrap_or_default();
-        for (orig_rank, e) in static_list.into_iter().enumerate() {
-            if rules.is_blocked(&syls, e.text) {
-                continue;
-            }
-            let mut score = (e.weight.max(1) as f64).ln();
-            let mut learned_meta: Option<(String, String)> = None;
-            if orig_rank >= crate::storage::learning::types::OLEX_COMMON_TOP_RANK
-                && let Some(rec) = active_list.iter().find(|r| r.word == e.text)
-            {
-                score = oov_base + (2.0 * rec.lexicon_score(now_ts)).min(5.5);
-                learned_meta = Some((rec.pinyin_key.clone(), rec.word.clone()));
-            }
-            hit_seen.insert((preedit.clone(), e.text.to_owned()));
-            multi_hits.push((
-                score,
-                e.text.to_owned(),
-                preedit.clone(),
-                end_pos,
-                learned_meta,
-            ));
-        }
-        for rec in active_list {
-            if rules.is_blocked(&syls, &rec.word)
-                || hit_seen.contains(&(preedit.clone(), rec.word.clone()))
-            {
-                continue;
-            }
-            let score = oov_base + (2.2 * rec.lexicon_score(now_ts)).min(6.0);
-            hit_seen.insert((preedit.clone(), rec.word.clone()));
-            multi_hits.push((
-                score,
-                rec.word.clone(),
-                preedit.clone(),
-                end_pos,
-                Some((rec.pinyin_key.clone(), rec.word.clone())),
-            ));
-        }
-        if let Some(idx) = learning {
-            for rec in idx
-                .lookup_exact_observing_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts)
-                .into_iter()
-                .take(2)
-            {
-                if !rules.is_blocked(&syls, &rec.word)
-                    && !hit_seen.contains(&(preedit.clone(), rec.word.clone()))
-                {
-                    observing_hits.push((
-                        rec.word.clone(),
-                        preedit.clone(),
-                        end_pos,
-                        (rec.pinyin_key.clone(), rec.word.clone()),
-                    ));
-                }
-            }
-        }
-    }
-    multi_hits.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut emitted = 0usize;
-    for (_, text, preedit, end_pos, learned_meta) in multi_hits {
-        if seen.insert(text.clone()) {
-            let (lpy, lword) = match learned_meta {
-                Some((pk, lw)) => (Some(pk), Some(lw)),
-                None => (None, None),
-            };
-            candidates.push(ComposedCandidate {
-                text,
-                comment: String::new(),
-                preedit,
-                start: seg_start,
-                end: end_pos,
-                source: "otoha_lex".into(),
-                underline_bytes: 0,
-                canonical_text: None,
-                learned_pinyin_key: lpy,
-                learned_word: lword,
-            });
-            emitted += 1;
-            if emitted == 1 {
-                for (obs_text, obs_pre, obs_end, (obs_py, obs_w)) in observing_hits.drain(..) {
-                    if seen.insert(obs_text.clone()) {
-                        candidates.push(ComposedCandidate {
-                            text: obs_text,
-                            comment: String::new(),
-                            preedit: obs_pre,
-                            start: seg_start,
-                            end: obs_end,
-                            source: "otoha_lex".into(),
-                            underline_bytes: 0,
-                            canonical_text: None,
-                            learned_pinyin_key: Some(obs_py),
-                            learned_word: Some(obs_w),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    for (obs_text, obs_pre, obs_end, (obs_py, obs_w)) in observing_hits {
-        if seen.insert(obs_text.clone()) {
-            candidates.push(ComposedCandidate {
-                text: obs_text,
-                comment: String::new(),
-                preedit: obs_pre,
-                start: seg_start,
-                end: obs_end,
-                source: "otoha_lex".into(),
-                underline_bytes: 0,
-                canonical_text: None,
-                learned_pinyin_key: Some(obs_py),
-                learned_word: Some(obs_w),
-            });
-        }
-    }
-}
-
 fn resolve_active_display_path_index(
     apply_hyps: &[Hypothesis],
     final_paths: &[Vec<ParsedSyllable>],
@@ -280,11 +129,10 @@ fn resolve_active_display_path_index(
 pub(super) fn finalize_composed_outcome(
     req: &ComposeRequest,
     cfg: &RuntimeConfig,
+    second_sentence_margin: f32,
     is_double_pinyin: bool,
     parsed_restored: bool,
     parsed_raw_tokens: &[String],
-    active_paths_count: usize,
-    bypass_neural_for_short: bool,
     target_end: usize,
     fuzzy_opt: Option<&FuzzyPinyinConfig>,
     decode: &DecodeResult,
@@ -325,6 +173,7 @@ pub(super) fn finalize_composed_outcome(
             decode.final_end,
             decode.fallback_partial,
             cfg,
+            second_sentence_margin,
             req.cycle_index,
             req.allow_hint,
         );
@@ -457,22 +306,6 @@ pub(super) fn finalize_composed_outcome(
             rules,
             learning,
         );
-    } else if bypass_neural_for_short
-        && !parsed_restored
-        && active_paths_count > 1
-        && !decode.fallback_partial
-    {
-        append_multi_path_short_lexicon(
-            &mut out.candidates,
-            &mut seen,
-            &decode.final_paths,
-            req.seg_start,
-            target_end,
-            fuzzy_opt,
-            lex,
-            rules,
-            learning,
-        );
     }
 
     // 补充工具触发候选（如 date/time/rq/sj/uuid）
@@ -505,47 +338,6 @@ pub(super) fn finalize_composed_outcome(
         policy,
         learning,
     );
-
-    // 短词直出传统词库时保留轻量 Emoji 候选体验（插在首选词之后）
-    if bypass_neural_for_short
-        && cfg.tools_enabled.emoji
-        && !parsed_restored
-        && !decode.fallback_partial
-        && let Some(first) = out.candidates.first().cloned()
-        && first.source == "otoha_lex"
-        && first.text.chars().count() <= 4
-    {
-        let mut insert_at = 1usize;
-        let mut added = 0usize;
-        for em in lex
-            .lookup_emoji(&first.text)
-            .into_iter()
-            .chain(lookup_builtin_symbols(&first.text).iter().copied())
-        {
-            if seen.insert(em.to_owned()) {
-                out.candidates.insert(
-                    insert_at,
-                    ComposedCandidate {
-                        text: em.to_owned(),
-                        comment: first.text.clone(),
-                        preedit: first.preedit.clone(),
-                        start: first.start,
-                        end: first.end,
-                        source: "otoha_emoji".into(),
-                        underline_bytes: 0,
-                        canonical_text: None,
-                        learned_pinyin_key: None,
-                        learned_word: None,
-                    },
-                );
-                insert_at += 1;
-                added += 1;
-                if added >= 3 {
-                    break;
-                }
-            }
-        }
-    }
 
     if out.candidates.is_empty() {
         out.candidates.push(ComposedCandidate {

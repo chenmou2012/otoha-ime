@@ -14,7 +14,7 @@ pub use crate::package::manifest::{
 pub use beam::{BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY, Model};
 pub use engram::{
     ALT_EQUAL_LEN_TIEBREAK, EXTRA_SYLLABLE_PENALTY, MULTIPATH_PRIMARY_SCORE_THRESHOLD, hashes,
-    merge_multi_path_hypotheses,
+    merge_multi_path_hypotheses, merge_multi_path_hypotheses_with_penalty,
 };
 pub use ort_loader::{OrtLoadedInfo, loaded_ort_info, ort_dylib_candidates, probe_ort_info};
 pub use scratch::PredictOutput;
@@ -63,6 +63,12 @@ pub struct ModelInfo {
     pub size_bytes: u64,
     pub active: bool,
     pub valid: bool,
+    /// 模型来源标识：`"user"`（用户可写目录）或 `"bundled"`（随安装包内置只读目录）。
+    #[serde(default)]
+    pub source: String,
+    /// 是否位于随安装包内置的只读目录。
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 
@@ -331,6 +337,8 @@ impl LoadedPack {
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .with_config_entry("session.inter_op.allow_spinning", "0")
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
+                .with_config_entry("session.set_denormal_as_zero", "1")
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .commit_from_file(file_path)?)
         };
         let encoder = make(&enc_path)?;
@@ -417,6 +425,7 @@ impl LoadedPack {
         let beam_width = std::env::var("OTOHA_BEAM_WIDTH")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&w| w > 0)
             .or_else(|| rec.and_then(|r| r.beam_width))
             .map(|w| w.clamp(1, 16))
             .unwrap_or(configured_beam_width());
@@ -439,6 +448,11 @@ impl LoadedPack {
             m.engram.bucket_sizes.len(),
             enc_engram_cols,
         );
+        let head_dim = m.config.hidden / m.config.heads;
+        let empty_kv = ort::value::Tensor::<f32>::new(
+            &ort::memory::Allocator::default(),
+            [1i64, m.config.heads as i64, 0, head_dim as i64],
+        )?;
         let model = Model {
             encoder,
             decoder,
@@ -451,7 +465,9 @@ impl LoadedPack {
             cross_names,
             past_names,
             present_names,
+            empty_kv,
             lm_head,
+            simd_arch: pulp::Arch::new(),
             scratch,
         };
         Ok(Self {
@@ -489,14 +505,16 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     sum
 }
 
-/// 按优先级枚举多个模型目录（通常为用户可写目录优先、系统只读目录兜底），同名模型仅保留最先发现的一份。
+/// 按优先级枚举多个模型目录（`dirs[0]` 为用户可写目录，其余为随包内置只读目录），同名模型仅保留最先发现的一份。
 ///
 /// 不兼容当前运行时版本或不符合 OMP v1.0 规范的模型目录仍会展示并标注 `compatible: false` 及中文原因，
 /// 便于用户在 Otoha Studio 中清晰排查。
 pub fn list_models_multi(dirs: &[PathBuf], active_id: &str, active_sha: &str) -> Vec<ModelInfo> {
     let mut out = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    for models_dir in dirs {
+    for (dir_idx, models_dir) in dirs.iter().enumerate() {
+        let is_bundled = dir_idx > 0;
+        let source = if is_bundled { "bundled" } else { "user" };
         let Ok(entries) = fs::read_dir(models_dir) else {
             continue;
         };
@@ -542,6 +560,8 @@ pub fn list_models_multi(dirs: &[PathBuf], active_id: &str, active_sha: &str) ->
                         size_bytes,
                         active,
                         valid: compat.compatible,
+                        source: source.to_owned(),
+                        read_only: is_bundled,
                     });
                 }
                 Err(e) => {
@@ -564,6 +584,8 @@ pub fn list_models_multi(dirs: &[PathBuf], active_id: &str, active_sha: &str) ->
                         size_bytes,
                         active: false,
                         valid: false,
+                        source: source.to_owned(),
+                        read_only: is_bundled,
                     });
                 }
             }
@@ -573,7 +595,8 @@ pub fn list_models_multi(dirs: &[PathBuf], active_id: &str, active_sha: &str) ->
         b.active
             .cmp(&a.active)
             .then_with(|| b.compatible.cmp(&a.compatible))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.read_only.cmp(&b.read_only))
+            .then_with(|| b.id.cmp(&a.id))
     });
     out
 }

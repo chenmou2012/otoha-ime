@@ -19,10 +19,17 @@ fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
-echo "[1/4] 编译 otoha-runtime 与控制面 otohactl（release）..."
+BUNDLE_MODEL=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-bundle-model) BUNDLE_MODEL=0 ;;
+  esac
+done
+
+echo "[1/5] 编译 otoha-runtime 与控制面 otohactl（release）..."
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
-KEYS_JSON="$ROOT/packaging/aur/otoha/otoha-release-keys.json"
+KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
 CTL_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
 CTL_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
 if [[ -z "$CTL_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
@@ -69,7 +76,8 @@ if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then
   fi
 fi
 
-# 若宿主机存在 libonnxruntime.dylib，一并打包至 Frameworks 便于离线即用
+# 内嵌 ONNX Runtime 1.24.4 动态库至 Frameworks（优先复用本地或 Homebrew，缺失时自动从微软 NuGet 拉取，零 Homebrew 依赖）
+ORT_VER="1.24.4"
 ORT_SRC="${ORT_DYLIB_PATH:-}"
 if [[ -z "$ORT_SRC" ]]; then
   for cand in \
@@ -81,13 +89,46 @@ if [[ -z "$ORT_SRC" ]]; then
     fi
   done
 fi
+if [[ -z "$ORT_SRC" || ! -f "$ORT_SRC" ]]; then
+  ARCH_NOW="$(uname -m)"
+  if [[ "$ARCH_NOW" == "arm64" ]]; then
+    NUGET_RID="osx-arm64"
+  else
+    NUGET_RID="osx-x64"
+  fi
+  ORT_CACHE="$BUILD_DIR/ort-$ORT_VER-$NUGET_RID"
+  ORT_DYLIB_CACHED="$ORT_CACHE/libonnxruntime.dylib"
+  if [[ ! -f "$ORT_DYLIB_CACHED" ]]; then
+    mkdir -p "$ORT_CACHE"
+    NUPKG="$ORT_CACHE/microsoft.ml.onnxruntime.$ORT_VER.nupkg"
+    echo "    宿主机未找到 libonnxruntime.dylib，正在从微软 NuGet 下载 $ORT_VER ($NUGET_RID)..."
+    curl -fL --retry 3 "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VER/microsoft.ml.onnxruntime.$ORT_VER.nupkg" -o "$NUPKG"
+    python3 - "$NUPKG" "$NUGET_RID" "$ORT_DYLIB_CACHED" <<'PY'
+import sys, zipfile
+nupkg, rid, out = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(nupkg) as z:
+    entry = f"runtimes/{rid}/native/libonnxruntime.dylib"
+    with z.open(entry) as fi, open(out, "wb") as fo:
+        fo.write(fi.read())
+PY
+    rm -f "$NUPKG"
+  fi
+  ORT_SRC="$ORT_DYLIB_CACHED"
+fi
 if [[ -n "$ORT_SRC" && -f "$ORT_SRC" ]]; then
   echo "    内嵌 ONNX Runtime 动态库：$ORT_SRC"
   cp -L "$ORT_SRC" "$FRAMEWORKS_DIR/libonnxruntime.dylib"
   chmod 755 "$FRAMEWORKS_DIR/libonnxruntime.dylib"
 fi
 
-echo "[3/4] 编译 Swift InputMethodKit 前端（Otoha）..."
+echo "[3/5] 预解包默认自包含基础模型..."
+if [[ "$BUNDLE_MODEL" -eq 1 ]]; then
+  bash "$ROOT/tools/stage-default-model.sh" "$RESOURCES_DIR/models" --runtime-bin "$MACOS_BIN_DIR/otoha-runtime"
+else
+  echo "    已通过 --no-bundle-model 跳过基础模型内嵌。"
+fi
+
+echo "[4/5] 编译 Swift InputMethodKit 前端（Otoha）..."
 SDK_PATH="$(xcrun --show-sdk-path)"
 swiftc \
   -O \
@@ -107,7 +148,7 @@ swiftc \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"
 
-echo "[4/4] 对 Otoha.app 执行本地 ad-hoc 签名..."
+echo "[5/5] 对 Otoha.app 执行本地 ad-hoc 签名..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "构建完成：$APP_BUNDLE"

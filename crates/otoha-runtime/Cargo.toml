@@ -16,6 +16,7 @@ libloading = "0.9"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+pulp = { version = "0.22", features = ["x86-v4"] }
 tar = { version = "0.4", default-features = false }
 ruzstd = "0.8"
 

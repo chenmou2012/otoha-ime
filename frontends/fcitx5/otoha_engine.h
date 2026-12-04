@@ -75,6 +75,9 @@ class OtohaState : public fcitx::InputContextProperty {
   bool shift_pressed_alone_ = false;
   uint64_t shift_press_us_ = 0;
   fcitx::KeySym shift_sym_ = FcitxKey_None;
+  bool pre_shift_escape_ = false;
+  uint64_t pre_shift_press_us_ = 0;
+  fcitx::KeySym pre_shift_sym_ = FcitxKey_None;
   otoha::QuoteState quotes_;
   bool last_key_was_digit_ = false;
   std::string recent_ascii_tail_;
@@ -161,7 +164,10 @@ class OtohaEngine final : public fcitx::InputMethodEngineV2 {
                            size_t candidate_index, const std::string& trailing_punct,
                            bool punct_auto_commit, const ComposedItem& picked);
   void reportAbortTelemetry(fcitx::InputContext* ic, OtohaState* st);
-  void applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st);
+  void applyAppInitialMode(fcitx::InputContext* ic, OtohaState* st, bool force_chinese = false);
+  void switchAsciiMode(fcitx::InputContext* ic, OtohaState* st, bool new_ascii_mode,
+                       bool commit_raw);
+  bool isShiftOwnedByFcitx5(fcitx::KeySym sym) const;
   void flushEnTurnIfPending(OtohaState* st);
   void reportAppModeEvent(const std::string& app, bool sensitive, bool is_en, bool strong);
   static bool isSensitive(fcitx::InputContext* ic);

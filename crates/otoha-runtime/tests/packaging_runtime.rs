@@ -326,3 +326,80 @@ fn standby_mode_skips_incompatible_packs_and_serves_schemes_diagnostics_cleanly(
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn bundled_models_sort_after_user_models_and_descending_by_id_even_when_readonly() {
+    let root = unique_tmp_dir("bundled-priority");
+    let user_dir = root.join("user_models");
+    let bundled_dir = root.join("bundled_models");
+
+    write_fake_omp_model(
+        &user_dir.join("otoha-20261205a"),
+        "otoha-20261205a",
+        &"1".repeat(64),
+        100,
+        "0.4.0",
+    );
+    write_fake_omp_model(
+        &user_dir.join("otoha-20261210a"),
+        "otoha-20261210a",
+        &"2".repeat(64),
+        200,
+        "0.4.0",
+    );
+    write_fake_omp_model(
+        &bundled_dir.join("otoha-20261202y"),
+        "otoha-20261202y",
+        &"3".repeat(64),
+        150,
+        "0.4.0",
+    );
+    write_fake_omp_model(
+        &bundled_dir.join("otoha-20261208a"),
+        "otoha-20261208a",
+        &"4".repeat(64),
+        180,
+        "0.4.0",
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bundled_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    let list = list_models_multi(&[user_dir.clone(), bundled_dir.clone()], "", "");
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "otoha-20261210a",
+            "otoha-20261205a",
+            "otoha-20261208a",
+            "otoha-20261202y",
+        ]
+    );
+    assert_eq!(list[0].source, "user");
+    assert!(!list[0].read_only);
+    assert_eq!(list[1].source, "user");
+    assert!(!list[1].read_only);
+    assert_eq!(list[2].source, "bundled");
+    assert!(list[2].read_only);
+    assert_eq!(list[3].source, "bundled");
+    assert!(list[3].read_only);
+
+    // 仅存在只读内置目录且用户目录为空时，仍按降序返回内置模型且不写盘
+    let empty_user = root.join("empty_user");
+    let bundled_only = list_models_multi(&[empty_user, bundled_dir.clone()], "", "");
+    assert_eq!(bundled_only.len(), 2);
+    assert_eq!(bundled_only[0].id, "otoha-20261208a");
+    assert_eq!(bundled_only[0].source, "bundled");
+    assert!(bundled_only[0].read_only);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&bundled_dir, fs::Permissions::from_mode(0o755));
+    }
+    let _ = fs::remove_dir_all(&root);
+}

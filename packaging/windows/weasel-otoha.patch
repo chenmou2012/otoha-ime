@@ -1,8 +1,8 @@
 diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
-index 3f4e59d..9a00bed 100644
+index 3f4e59d..a9a33f8 100644
 --- a/RimeWithWeasel/RimeWithWeasel.cpp
 +++ b/RimeWithWeasel/RimeWithWeasel.cpp
-@@ -41,12 +41,94 @@ int expand_ibus_modifier(int m) {
+@@ -41,12 +41,130 @@ int expand_ibus_modifier(int m) {
    return (m & 0xff) | ((m & 0xff00) << 16);
  }
  
@@ -14,6 +14,7 @@ index 3f4e59d..9a00bed 100644
 +using OtohaSetSensitiveFn = void (*)(uintptr_t, int);
 +using OtohaQueryLayoutVerticalFn = int (*)(uintptr_t);
 +using OtohaRevealHintFn = int (*)(uintptr_t, uint64_t);
++using OtohaDisplayPreeditFn = size_t (*)(uintptr_t, char*, size_t, size_t*, size_t*, size_t*);
 +
 +constexpr DWORD OTOHA_CLIENT_CAP_SENSITIVE = 0x80000000u;
 +constexpr int OTOHA_HINT_POLL_MASK = 0x8000;
@@ -88,6 +89,41 @@ index 3f4e59d..9a00bed 100644
 +  return fn;
 +}
 +
++static OtohaDisplayPreeditFn GetOtohaDisplayPreeditFn() {
++  static OtohaDisplayPreeditFn fn = []() -> OtohaDisplayPreeditFn {
++    HMODULE mod = ::GetModuleHandleW(L"rime.dll");
++    return mod ? reinterpret_cast<OtohaDisplayPreeditFn>(
++                     ::GetProcAddress(mod, "otoha_rime_display_preedit"))
++               : nullptr;
++  }();
++  return fn;
++}
++
++static bool TryGetOtohaDisplayPreedit(RimeSessionId session_id,
++                                      std::string& out_preedit,
++                                      int& out_sel_start,
++                                      int& out_sel_end,
++                                      int& out_cursor_pos) {
++  if (!session_id)
++    return false;
++  auto fn = GetOtohaDisplayPreeditFn();
++  if (!fn)
++    return false;
++  char buf[4096];
++  size_t sel_start = 0;
++  size_t sel_end = 0;
++  size_t cursor_pos = 0;
++  const size_t n = fn(static_cast<uintptr_t>(session_id), buf, sizeof(buf),
++                      &sel_start, &sel_end, &cursor_pos);
++  if (n == 0 || n >= sizeof(buf))
++    return false;
++  out_preedit.assign(buf, n);
++  out_sel_start = static_cast<int>(sel_start);
++  out_sel_end = static_cast<int>(sel_end);
++  out_cursor_pos = static_cast<int>(cursor_pos);
++  return true;
++}
++
  static void CleanOldLogs() {
    char ymd[12] = {0};
    time_t now = time(NULL);
@@ -98,7 +134,7 @@ index 3f4e59d..9a00bed 100644
    std::string dir = WeaselLogPath().string();
    if (!fs::exists(fs::path(dir)))
      return;
-@@ -137,7 +219,7 @@ void RimeWithWeaselHandler::_Setup() {
+@@ -137,7 +255,7 @@ void RimeWithWeaselHandler::_Setup() {
    weasel_traits.distribution_name = distribution_name.c_str();
    weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
    weasel_traits.distribution_version = WEASEL_VERSION;
@@ -107,7 +143,7 @@ index 3f4e59d..9a00bed 100644
    std::string log_dir = WeaselLogPath().u8string();
    weasel_traits.log_dir = log_dir.c_str();
    rime_api->setup(&weasel_traits);
-@@ -311,6 +393,35 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
+@@ -311,6 +429,35 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
    if (m_disabled)
      return FALSE;
    RimeSessionId session_id = to_session_id(ipc_id);
@@ -143,7 +179,7 @@ index 3f4e59d..9a00bed 100644
    Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                         expand_ibus_modifier(keyEvent.mask));
    // vim_mode when keydown only
-@@ -358,7 +469,14 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
+@@ -358,7 +505,14 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
               << ", index = " << index;
    if (m_disabled)
      return;
@@ -159,7 +195,7 @@ index 3f4e59d..9a00bed 100644
  }
  
  bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
-@@ -390,12 +508,44 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
+@@ -390,12 +544,44 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
               << ", client_caps = " << client_caps;
    if (m_disabled)
      return;
@@ -204,7 +240,7 @@ index 3f4e59d..9a00bed 100644
    if (m_ui)
      m_ui->Hide();
    m_active_session = 0;
-@@ -496,7 +646,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
+@@ -496,7 +682,8 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
  }
  
  void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
@@ -214,7 +250,7 @@ index 3f4e59d..9a00bed 100644
    cinfo.candies.resize(ctx.menu.num_candidates);
    cinfo.comments.resize(ctx.menu.num_candidates);
    cinfo.labels.resize(ctx.menu.num_candidates);
-@@ -515,6 +666,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
+@@ -515,6 +702,22 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
        cinfo.labels[i].str = std::to_wstring((i + 1) % 10);
      }
    }
@@ -237,7 +273,7 @@ index 3f4e59d..9a00bed 100644
    cinfo.highlighted = ctx.menu.highlighted_candidate_index;
    cinfo.currentPage = ctx.menu.page_no;
    cinfo.is_last_page = ctx.menu.is_last_page;
-@@ -555,7 +722,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -555,7 +758,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
  }
  
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -246,7 +282,7 @@ index 3f4e59d..9a00bed 100644
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
    if (hMutex) {
      CloseHandle(hMutex);
-@@ -738,14 +905,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+@@ -738,14 +941,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
      else if (m_message_value == "failure") {
        if (GetThreadUILanguage() ==
            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
@@ -264,16 +300,86 @@ index 3f4e59d..9a00bed 100644
      }
    } else if (m_message_type == "schema") {
      tips = /*L"【" + */ status.schema_name /* + L"】"*/;
-@@ -866,7 +1033,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -830,6 +1033,21 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+   if (rime_api->get_context(session_id, &ctx)) {
+     if (is_composing) {
+       actions.insert("ctx");
++      std::string otoha_preedit;
++      int otoha_sel_start = 0;
++      int otoha_sel_end = 0;
++      int otoha_cursor_pos = 0;
++      const bool has_otoha_preedit =
++          TryGetOtohaDisplayPreedit(session_id, otoha_preedit, otoha_sel_start,
++                                    otoha_sel_end, otoha_cursor_pos);
++      const char* eff_preedit =
++          has_otoha_preedit ? otoha_preedit.c_str() : ctx.composition.preedit;
++      const int eff_sel_start =
++          has_otoha_preedit ? otoha_sel_start : ctx.composition.sel_start;
++      const int eff_sel_end =
++          has_otoha_preedit ? otoha_sel_end : ctx.composition.sel_end;
++      const int eff_cursor_pos =
++          has_otoha_preedit ? otoha_cursor_pos : ctx.composition.cursor_pos;
+       switch (session_status.style.preedit_type) {
+         case UIStyle::PREVIEW:
+           if (ctx.commit_text_preview != NULL) {
+@@ -848,27 +1066,24 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+           // no preview, fall back to composition
+         case UIStyle::COMPOSITION:
+           messages.push_back(std::string("ctx.preedit=") +
+-                             escape_string<char>(ctx.composition.preedit) +
++                             escape_string<char>(eff_preedit) +
+                              '\n');
+-          if (ctx.composition.sel_start <= ctx.composition.sel_end) {
++          if (eff_sel_start <= eff_sel_end) {
+             messages.push_back(
+                 std::string("ctx.preedit.cursor=") +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.sel_start)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_sel_start)) +
+                 ',' +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.sel_end)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_sel_end)) +
+                 ',' +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.cursor_pos)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_cursor_pos)) +
+                 '\n');
+           }
            break;
          case UIStyle::PREVIEW_ALL:
            CandidateInfo cinfo;
 -          _GetCandidateInfo(cinfo, ctx);
 +          _GetCandidateInfo(cinfo, ctx, session_id);
            std::string topush = std::string("ctx.preedit=") +
-                                escape_string<char>(ctx.composition.preedit) +
+-                               escape_string<char>(ctx.composition.preedit) +
++                               escape_string<char>(eff_preedit) +
                                 "  [";
-@@ -910,7 +1077,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+           for (auto i = 0; i < ctx.menu.num_candidates; i++) {
+             std::string label =
+@@ -890,17 +1105,14 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+                       escape_string(comment);
+           }
+           messages.push_back(topush + " ]\n");
+-          if (ctx.composition.sel_start <= ctx.composition.sel_end) {
++          if (eff_sel_start <= eff_sel_end) {
+             messages.push_back(
+                 std::string("ctx.preedit.cursor=") +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.sel_start)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_sel_start)) +
+                 ',' +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.sel_end)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_sel_end)) +
+                 ',' +
+-                std::to_string(utf8towcslen(ctx.composition.preedit,
+-                                            ctx.composition.cursor_pos)) +
++                std::to_string(utf8towcslen(eff_preedit, eff_cursor_pos)) +
+                 '\n');
+           }
+           break;
+@@ -910,7 +1122,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
        CandidateInfo cinfo;
        std::wstringstream ss;
        boost::archive::text_woarchive oa(ss);
@@ -282,7 +388,57 @@ index 3f4e59d..9a00bed 100644
  
        oa << cinfo;
  
-@@ -1471,7 +1638,7 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
+@@ -1457,21 +1669,47 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
+   RIME_STRUCT(RimeContext, ctx);
+   if (rime_api->get_context(session_id, &ctx)) {
+     if (ctx.composition.length > 0) {
+-      weasel_context.preedit.str = u8tow(ctx.composition.preedit);
+-      if (ctx.composition.sel_start < ctx.composition.sel_end) {
+-        TextAttribute attr;
+-        attr.type = HIGHLIGHTED;
+-        attr.range.start =
+-            utf8towcslen(ctx.composition.preedit, ctx.composition.sel_start);
+-        attr.range.end =
+-            utf8towcslen(ctx.composition.preedit, ctx.composition.sel_end);
+-
+-        weasel_context.preedit.attributes.push_back(attr);
++      std::string otoha_preedit;
++      int otoha_sel_start = 0;
++      int otoha_sel_end = 0;
++      int otoha_cursor_pos = 0;
++      if (TryGetOtohaDisplayPreedit(session_id, otoha_preedit, otoha_sel_start,
++                                    otoha_sel_end, otoha_cursor_pos)) {
++        // 悬浮窗预编辑仅在光标位于段中时插入竖线提示编辑位，正常末尾不追加 `^` 或冗余尾串。
++        if (otoha_cursor_pos >= 0 &&
++            static_cast<size_t>(otoha_cursor_pos) < otoha_preedit.size()) {
++          otoha_preedit.insert(static_cast<size_t>(otoha_cursor_pos), "|");
++          if (otoha_sel_end >= otoha_cursor_pos)
++            ++otoha_sel_end;
++        }
++        weasel_context.preedit.str = u8tow(otoha_preedit.c_str());
++        if (otoha_sel_start < otoha_sel_end) {
++          TextAttribute attr;
++          attr.type = HIGHLIGHTED;
++          attr.range.start =
++              utf8towcslen(otoha_preedit.c_str(), otoha_sel_start);
++          attr.range.end =
++              utf8towcslen(otoha_preedit.c_str(), otoha_sel_end);
++
++          weasel_context.preedit.attributes.push_back(attr);
++        }
++      } else {
++        weasel_context.preedit.str = u8tow(ctx.composition.preedit);
++        if (ctx.composition.sel_start < ctx.composition.sel_end) {
++          TextAttribute attr;
++          attr.type = HIGHLIGHTED;
++          attr.range.start =
++              utf8towcslen(ctx.composition.preedit, ctx.composition.sel_start);
++          attr.range.end =
++              utf8towcslen(ctx.composition.preedit, ctx.composition.sel_end);
++
++          weasel_context.preedit.attributes.push_back(attr);
++        }
+       }
      }
      if (ctx.menu.num_candidates) {
        CandidateInfo& cinfo(weasel_context.cinfo);
@@ -1193,21 +1349,25 @@ index 590d3b8..bdb0ad8 100644
          std::wstring dir = _GetRootDir();
          std::thread th([dir, this]() {
 diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
-index 696d3cc..81214bd 100644
+index 696d3cc..09b750d 100644
 --- a/WeaselTSF/WeaselTSF.h
 +++ b/WeaselTSF/WeaselTSF.h
-@@ -170,6 +170,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -170,6 +170,14 @@ class WeaselTSF : public ITfTextInputProcessorEx,
    BOOL _InitKeyEventSink();
    void _UninitKeyEventSink();
    void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
 +  bool _IsPasswordInput(ITfContext* pContext);
 +  void _ScheduleHintTimer(ITfContext* pContext);
 +  void _CancelHintTimer();
++
++ public:
 +  void _OnHintTimer();
++
++ private:
  
    BOOL _InitPreservedKey();
    void _UninitPreservedKey();
-@@ -233,4 +237,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -233,4 +241,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
    BOOL _async_edit = false;
    BOOL _committed = false;
    BOOL _isToOpenClose = false;

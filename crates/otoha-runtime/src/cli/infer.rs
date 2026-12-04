@@ -3,7 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
-    inference::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
+    inference::{Model, merge_multi_path_hypotheses_with_penalty},
     omp_archive::StagedModelDir,
 };
 use anyhow::Result;
@@ -37,11 +37,11 @@ pub(super) fn run(model_arg: &Path) -> Result<()> {
                 Ok(primary) => {
                     let primary_len = py.len();
                     let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
+                    let mp_threshold = model.recommended_multipath_threshold();
+                    let extra_penalty = model.recommended_extra_syllable_penalty();
                     let mut paths = vec![(0usize, primary_len, primary)];
                     for (i, alt) in alternatives.iter().enumerate() {
-                        if alt.len() > primary_len
-                            && primary_score >= MULTIPATH_PRIMARY_SCORE_THRESHOLD
-                        {
+                        if alt.len() > primary_len && primary_score >= mp_threshold {
                             continue;
                         }
                         if let Ok(ah) = model.predict_with_prefix(alt, prefix.as_deref(), || false)
@@ -52,7 +52,11 @@ pub(super) fn run(model_arg: &Path) -> Result<()> {
                     let merged = if paths.len() == 1 {
                         paths.pop().unwrap().2
                     } else {
-                        merge_multi_path_hypotheses(paths, model.beam_width() + alternatives.len())
+                        merge_multi_path_hypotheses_with_penalty(
+                            paths,
+                            model.beam_width() + alternatives.len(),
+                            extra_penalty,
+                        )
                     };
                     json!({"hypotheses":merged,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
                 }

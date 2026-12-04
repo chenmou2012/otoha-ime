@@ -5,7 +5,7 @@
 use crate::{
     composer::run_compose,
     daemon::state::{ActiveModelMeta, JobPayload, RuntimeState, reply_superseded, send_json},
-    inference::{MULTIPATH_PRIMARY_SCORE_THRESHOLD, Model, merge_multi_path_hypotheses},
+    inference::{Model, merge_multi_path_hypotheses_with_penalty},
     protocol::{ComposeResult, ComposedCandidate, Hypothesis, PredictResult, VERSION, validate},
 };
 use anyhow::Result;
@@ -26,6 +26,7 @@ fn apply_pending_swap(
         *shared.active_pack.write().unwrap() = Some(swap.pack);
         shared.clear_all_caches();
         shared.sync_scheme_semicolon_flag();
+        shared.sync_decoding_derived_flags();
         let _ = swap.applied_tx.send(());
     }
 }
@@ -123,8 +124,7 @@ pub fn spawn_inference_worker(
                 }
                 continue;
             };
-            active_model.set_beam_width(cfg.beam_width);
-            active_model.set_beam_prune_gap(cfg.beam_prune_gap);
+            active_model.apply_runtime_config(&cfg);
 
             match &job.payload {
                 JobPayload::Compose(req) => {
@@ -319,13 +319,13 @@ pub fn spawn_inference_worker(
                             }
                             let primary_len = req.pinyin.len();
                             let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
+                            let mp_threshold = active_model.recommended_multipath_threshold();
+                            let extra_penalty = active_model.recommended_extra_syllable_penalty();
                             let mut paths = Vec::with_capacity(1 + req.alternatives.len());
                             paths.push((0usize, primary_len, primary));
                             let alt_budget = Duration::from_millis(35);
                             for (idx, alt) in req.alternatives.iter().take(max_extra).enumerate() {
-                                if alt.len() > primary_len
-                                    && primary_score >= MULTIPATH_PRIMARY_SCORE_THRESHOLD
-                                {
+                                if alt.len() > primary_len && primary_score >= mp_threshold {
                                     continue;
                                 }
                                 let elapsed_total = job.received_at.elapsed();
@@ -354,7 +354,11 @@ pub fn spawn_inference_worker(
                                 return Ok(paths.pop().unwrap().2);
                             }
                             let keep = active_model.beam_width() + req.alternatives.len();
-                            Ok(merge_multi_path_hypotheses(paths, keep))
+                            Ok(merge_multi_path_hypotheses_with_penalty(
+                                paths,
+                                keep,
+                                extra_penalty,
+                            ))
                         },
                     );
 

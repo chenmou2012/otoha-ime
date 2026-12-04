@@ -21,6 +21,7 @@ param(
   [string]$BoostRoot = "",
   [string]$WeaselStageDir = "",
   [string]$PrebuiltBinDir = "",
+  [string]$LocalOmpPath = "",
   [switch]$SkipWeaselBuild,
   [switch]$UseXmake
 )
@@ -38,7 +39,7 @@ if (Test-Path $StageDir) {
   Remove-Item -Recurse -Force $StageDir
 }
 New-Item -ItemType Directory -Force -Path $WorkDir, $StageDir, $DistDir | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "bin"), (Join-Path $StageDir "weasel"), (Join-Path $StageDir "licenses") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "bin"), (Join-Path $StageDir "weasel"), (Join-Path $StageDir "models"), (Join-Path $StageDir "licenses") | Out-Null
 
 # 1 & 3. 编译或复用预构建 otoha-runtime.exe、otohactl.exe、otoha-launch.exe 与 otoha-studio.exe
 $HasPrebuiltRust = (
@@ -84,7 +85,7 @@ if ($HasPrebuiltRust) {
     if ($LASTEXITCODE -ne 0) { throw "编译 otoha-launch 失败" }
 
     # 仅在编译 otohactl.exe 时注入更新服务地址与受信任 OpenPGP 公钥环
-    $KeysJsonPath = Join-Path $RepoRoot "packaging\aur\otoha\otoha-release-keys.json"
+    $KeysJsonPath = Join-Path $RepoRoot "packaging\otoha-release-keys.json"
     if ([string]::IsNullOrWhiteSpace($SavedUrl)) {
       $env:OTOHA_UPDATE_BASE_URL = "https://otoha-api.xyber-nova.space"
     } else {
@@ -158,6 +159,32 @@ if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir) -and (Test-Path (Join-Pat
   }
 }
 
+# 2.5. 归集微软 Visual C++ 2015-2022 应用本地运行库（onnxruntime.dll 在干净 Windows 10/11 上的必需依赖）
+$VcCrtDlls = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll")
+$VcSearchDirs = @()
+if (-not [string]::IsNullOrWhiteSpace($PrebuiltBinDir)) {
+  $VcSearchDirs += $PrebuiltBinDir
+}
+$VcRedistGlob = Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName -Descending
+foreach ($d in $VcRedistGlob) {
+  $VcSearchDirs += $d.FullName
+}
+$VcSearchDirs += (Join-Path $env:SystemRoot "System32")
+foreach ($dllName in $VcCrtDlls) {
+  $foundDll = $null
+  foreach ($dir in $VcSearchDirs) {
+    $cand = Join-Path $dir $dllName
+    if (Test-Path $cand) {
+      $foundDll = $cand
+      break
+    }
+  }
+  if (-not $foundDll) {
+    throw "未找到 onnxruntime.dll 所需的 Visual C++ 运行库 $dllName（已搜索：$($VcSearchDirs -join '; ')）"
+  }
+  Copy-Item -Force $foundDll (Join-Path $StageDir "bin\$dllName")
+}
+
 Write-Host "==> [3/5] Rust 运行时、控制面 otohactl / otoha-launch 与 Otoha Studio 二进制已归集完毕"
 
 # 4. 编译或复用独立零冲突版 Rime + Weasel 0.17.4
@@ -187,8 +214,44 @@ if (Test-Path (Join-Path $StageDir "weasel\licenses")) {
 Copy-Item -Force (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "licenses\LICENSE-OTOHA-GPL-3.0.txt")
 Copy-Item -Force (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "licenses\NOTICE.md")
 
-# 5. 调用 Inno Setup 6 生成一键安装包
-Write-Host "==> [5/5] 调用 Inno Setup 6 生成安装包..."
+# 4.5. 读取 packaging/default-model.json，校验 SHA-256 并使用内置 otoha-runtime.exe unpack-omp 预解包基础模型
+$ModelManifestPath = Join-Path $RepoRoot "packaging\default-model.json"
+if (-not (Test-Path $ModelManifestPath)) {
+  throw "缺少默认基础模型清单：$ModelManifestPath"
+}
+$DefaultModel = Get-Content -Raw -Encoding UTF8 $ModelManifestPath | ConvertFrom-Json
+$ModelId = [string]$DefaultModel.model_id
+$ModelFile = [string]$DefaultModel.omp_filename
+$ModelUrl = [string]$DefaultModel.download_url
+$ModelSha = ([string]$DefaultModel.sha256).ToLowerInvariant()
+Write-Host "==> [4.5/5] 准备默认自包含基础模型 $ModelId ..."
+
+$OmpCacheDir = Join-Path $WorkDir "deps\models"
+New-Item -ItemType Directory -Force -Path $OmpCacheDir | Out-Null
+if (-not [string]::IsNullOrWhiteSpace($LocalOmpPath)) {
+  if (-not (Test-Path $LocalOmpPath)) { throw "指定的 LocalOmpPath 不存在：$LocalOmpPath" }
+  $OmpPath = $LocalOmpPath
+} else {
+  $OmpPath = Join-Path $OmpCacheDir $ModelFile
+  if (-not (Test-Path $OmpPath)) {
+    Write-Host "  正在下载默认基础模型包 $ModelUrl ..."
+    $TmpOmp = "$OmpPath.part"
+    Invoke-WebRequest -Uri $ModelUrl -OutFile $TmpOmp
+    Move-Item -Force $TmpOmp $OmpPath
+  }
+}
+$ActualOmpSha = (Get-FileHash -Algorithm SHA256 -Path $OmpPath).Hash.ToLowerInvariant()
+if ($ActualOmpSha -ne $ModelSha) {
+  throw "默认基础模型 SHA-256 校验失败（预期 $ModelSha，实际 $ActualOmpSha）：$OmpPath"
+}
+$StagedModelDir = Join-Path $StageDir "models\$ModelId"
+& (Join-Path $StageDir "bin\otoha-runtime.exe") unpack-omp $OmpPath $StagedModelDir
+if ($LASTEXITCODE -ne 0) {
+  throw "使用 otoha-runtime.exe unpack-omp 预解包基础模型失败（退出码 $LASTEXITCODE）"
+}
+
+# 5. 调用 Inno Setup 6 生成自包含安装包
+Write-Host "==> [5/5] 调用 Inno Setup 6 生成自包含安装包..."
 $Iscc = $null
 foreach ($cand in @(
   (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
@@ -205,7 +268,7 @@ if (-not $Iscc) {
 }
 
 $IssPath = Join-Path $ScriptDir "otoha-setup.iss"
-& $Iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutputDir=$DistDir" $IssPath
+& $Iscc "/DMyAppVersion=$Version" "/DDefaultModelId=$ModelId" "/DStageDir=$StageDir" "/DOutputDir=$DistDir" $IssPath
 if ($LASTEXITCODE -ne 0) { throw "ISCC 打包失败（退出码 $LASTEXITCODE）" }
 
 $SetupExe = Join-Path $DistDir "Otoha-Setup-$Version-x64.exe"

@@ -461,16 +461,15 @@ pub(super) fn compose_partial_tail(
                 }
             }
         } else {
-            // 多音节 + 未完尾段：仅在启用神经引擎、未命中短词词库直出开关且非隐私上下文时复用神经缓存。
+            // 多音节 + 未完尾段：仅在启用神经引擎且非隐私上下文时复用神经缓存。
             type CachedNeuralSlice = (Vec<Hypothesis>, Vec<Vec<ParsedSyllable>>, usize, bool);
-            let neural_cached: Option<CachedNeuralSlice> =
-                if !private
-                    && cfg.enabled
-                    && !cfg.should_use_classic_short_lexicon(parsed.paths[0].len())
-                {
-                    if let Some(cached) =
-                        session.find_complete_exact(req.seg_start, seg_prefix_raw, active_scheme)
-                    {
+            let neural_cached: Option<CachedNeuralSlice> = if !private && cfg.enabled {
+                    if let Some(cached) = session.find_complete_exact(
+                        req.seg_start,
+                        seg_prefix_raw,
+                        active_scheme,
+                        &req.confirmed,
+                    ) {
                         Some((
                             cached.hypotheses.clone(),
                             cached.paths.clone(),
@@ -532,6 +531,7 @@ pub(super) fn compose_partial_tail(
 
             let mut cached_items: Vec<ComposedCandidate> = Vec::new();
             if let Some((hyps, paths, end_pos, exact_prefix)) = neural_cached {
+                let second_margin = model.resolve_second_sentence_margin(cfg);
                 let (mut items, _, _, _) = rank_neural_candidates(
                     &hyps,
                     &paths,
@@ -540,6 +540,7 @@ pub(super) fn compose_partial_tail(
                     end_pos,
                     true,
                     cfg,
+                    second_margin,
                     0,
                     false,
                 );

@@ -49,9 +49,15 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 
 ## 快速开始
 
-- Linux（Arch Linux / Ubuntu 24.04 & 26.04 / Debian 13 / Fedora 43–45）：通过官方 OpenPGP 签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`（包含 `otoha-runtime`、`otoha-ctl`、`otoha-studio` 和 `fcitx5-otoha`），运行 `otohactl service install`（或手动执行 `systemctl --user enable --now otoha-worker.service`），然后在 Fcitx5 设置中添加「Otoha（音羽）」。安装命令见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)，源构建脚本见 [packaging/repos/README.md](packaging/repos/README.md)。
-- Windows 10 / 11：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载 `Otoha-Setup-0.4.1-x64.exe` 安装，按 `Win + Space` 切换即可。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
-- 安装完成后打开 Otoha Studio，进入「模型管理」下载并启用首选 `.omp` 模型，或通过 `otohactl` 命令行导入：
+- **Linux / macOS（零包管理器依赖，装完即用）**：运行统一安装脚本（自动拉取预编译二进制、内置 ONNX Runtime 与基础模型包、注册后台服务并启动后自动追新最新模型）：
+
+```bash
+curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
+```
+
+  Linux 端装完后在 Fcitx5 配置中添加「Otoha（音羽）」即可打字（无 root / 不可变发行版可加 `-s -- --no-sudo`，纯离线可加 `-s -- --offline`，卸载加 `-s -- --uninstall`）。详见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)。
+- **Windows 10 / 11**：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载自包含安装包 `Otoha-Setup-0.4.1-x64.exe`（已内置基础模型与 ONNX Runtime），安装后按 `Win + Space` 切换即可直接打字，后台会自动检查并热更新最新签名模型。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
+- 如需手动导入本地 `.omp` 模型包或切换版本，可在 Otoha Studio「模型管理」操作，或通过命令行：
 
 ```bash
 otohactl model import path/to/otoha-20261202y.omp

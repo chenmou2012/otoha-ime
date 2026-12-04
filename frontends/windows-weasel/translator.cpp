@@ -97,6 +97,9 @@ class OtohaTranslator : public rime::Translator {
     for (auto& it : st.last_items) otoha::zeroize_string(it.text);
     st.last_items.clear();
     st.last_underline_count = 0;
+    otoha::zeroize_string(st.last_display_preedit);
+    st.last_display_seg_start = 0;
+    otoha::zeroize_string(st.last_display_raw);
 
     const std::string& full_raw = ctx->input();
     const std::string app = ctx->get_property("client_app");
@@ -212,7 +215,7 @@ class OtohaTranslator : public rime::Translator {
         if (!is_cycle_refresh) {
           st.hint_revealed = hint_ok && (hint_delay == 0);
           ++st.hint_generation;
-          st.hint_armed_at_us = now_us();
+          st.hint_armed_at_us = static_cast<int64_t>(otoha::monotonic_us());
         }
         if (st.hint_revealed) st.saw_hint_shown = true;
       } else {
@@ -224,6 +227,9 @@ class OtohaTranslator : public rime::Translator {
            !res["display_preedit"].get_ref<const std::string&>().empty())
               ? res["display_preedit"].get<std::string>()
               : input;
+      st.last_display_preedit = display_preedit;
+      st.last_display_seg_start = segment.start;
+      st.last_display_raw = input;
 
       if (res.contains("prev_syllable_cut") && res["prev_syllable_cut"].is_number_unsigned()) {
         st.last_prev_syllable_cut = res["prev_syllable_cut"].get<size_t>();
@@ -271,10 +277,12 @@ class OtohaTranslator : public rime::Translator {
           const size_t c_start = item.value("start", segment.start);
           const size_t c_end = item.value("end", segment.end);
           const size_t ul_bytes = item.value("underline_bytes", size_t(0));
+          // 部分前缀候选仅写入其自身覆盖段拼音，避免 librime 在其后重复拼接未覆盖原始编码。
+          const std::string own_preedit = (c_end >= segment.end) ? display_preedit : cand_preedit;
           auto cand = rime::New<OtohaCandidate>(
               source, c_start, c_end, text, comment, std::move(cand_preedit),
               std::move(canonical_text), std::move(learned_pinyin_key), std::move(learned_word));
-          cand->set_preedit(display_preedit);
+          cand->set_preedit(own_preedit);
           cand->set_quality(quality);
           quality -= 1.0;
           cands.push_back(std::move(cand));

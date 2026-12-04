@@ -29,6 +29,7 @@ impl ConfigStore {
             .ok()
             .and_then(|b| serde_json::from_slice::<RuntimeConfig>(&b).ok())
             .unwrap_or_default();
+        cfg.migrate_legacy_decoding_defaults();
         if !initial_model_id.is_empty() {
             cfg.active_model_id = initial_model_id;
         }
@@ -61,6 +62,29 @@ impl ConfigStore {
         let mut g = self.inner.lock().unwrap();
         if g.config.scheme_uses_semicolon != uses {
             g.config.scheme_uses_semicolon = uses;
+            g.version += 1;
+        }
+    }
+
+    /// 刷新由当前活跃模型清单派生出的实际生效解码参数，供 Studio 与 `otohactl` 展示。
+    pub fn sync_decoding_derived_fields(
+        &self,
+        effective_beam_width: usize,
+        model_recommended_beam_width: usize,
+        effective_beam_prune_gap: f32,
+        effective_second_sentence_margin: f32,
+    ) {
+        let mut g = self.inner.lock().unwrap();
+        let changed = g.config.effective_beam_width != effective_beam_width
+            || g.config.model_recommended_beam_width != model_recommended_beam_width
+            || (g.config.effective_beam_prune_gap - effective_beam_prune_gap).abs() > 1e-5
+            || (g.config.effective_second_sentence_margin - effective_second_sentence_margin).abs()
+                > 1e-5;
+        if changed {
+            g.config.effective_beam_width = effective_beam_width;
+            g.config.model_recommended_beam_width = model_recommended_beam_width;
+            g.config.effective_beam_prune_gap = effective_beam_prune_gap;
+            g.config.effective_second_sentence_margin = effective_second_sentence_margin;
             g.version += 1;
         }
     }

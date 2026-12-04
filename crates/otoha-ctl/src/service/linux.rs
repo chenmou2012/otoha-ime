@@ -109,6 +109,27 @@ fn run_systemctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// 返回 `~/.otoha/current/bin/<name>` 稳定软链路径（若存在且可执行），避免 systemd 单元锁死在单个版本号目录。
+fn stable_otoha_current_bin(name: &str) -> Option<PathBuf> {
+    let base = if let Ok(custom) = std::env::var("OTOHA_HOME")
+        && !custom.trim().is_empty()
+    {
+        PathBuf::from(custom.trim())
+    } else {
+        let home = std::env::var("HOME").ok()?;
+        if home.is_empty() {
+            return None;
+        }
+        PathBuf::from(home).join(".otoha")
+    };
+    let cand = base.join("current/bin").join(name);
+    if is_executable_file(&cand) {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
 /// 按优先级查找 Linux `otoha-runtime` 可执行文件。
 pub fn locate_runtime_bin() -> Result<PathBuf> {
     if let Ok(env_bin) = std::env::var("OTOHA_RUNTIME_BIN")
@@ -119,6 +140,9 @@ pub fn locate_runtime_bin() -> Result<PathBuf> {
             return Ok(p);
         }
         bail!("OTOHA_RUNTIME_BIN 指向的可执行文件不存在：{env_bin}");
+    }
+    if let Some(stable) = stable_otoha_current_bin("otoha-runtime") {
+        return Ok(stable);
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -298,7 +322,8 @@ fn ensure_absolute_exec(path: &Path, label: &str) -> Result<String> {
 pub fn install_services(enable_timer: bool) -> Result<String> {
     let runtime_bin = locate_runtime_bin()?;
     let runtime_abs = ensure_absolute_exec(&runtime_bin, "otoha-runtime")?;
-    let ctl_path = PathBuf::from(current_ctl_bin_string());
+    let ctl_path = stable_otoha_current_bin("otohactl")
+        .unwrap_or_else(|| PathBuf::from(current_ctl_bin_string()));
     let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
 
     let use_sys_worker = is_packaged_worker_bin(&runtime_abs);
@@ -356,7 +381,8 @@ pub fn sync_update_timer(enabled: bool) -> Result<String> {
         return Ok("当前会话未检测到 systemd --user，已跳过定时器同步".to_owned());
     }
     if enabled {
-        let ctl_path = PathBuf::from(current_ctl_bin_string());
+        let ctl_path = stable_otoha_current_bin("otohactl")
+            .unwrap_or_else(|| PathBuf::from(current_ctl_bin_string()));
         let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
         let use_sys_ctl = is_packaged_ctl_bin(&ctl_abs);
         let update_svc_content = UPDATE_SERVICE_TEMPLATE

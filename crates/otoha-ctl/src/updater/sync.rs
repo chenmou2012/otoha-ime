@@ -7,7 +7,6 @@ use super::{
 };
 use crate::updater::{
     platform::{can_auto_update_app, current_arch, current_os},
-    state::mutate_persisted_state,
     types::{
         AppReleaseEntry, BinaryAsset, CatalogPayload, HeartbeatPayload, ModelReleaseEntry,
         SignedCatalogEnvelope,
@@ -27,87 +26,6 @@ pub(super) enum FetchCatalogResult {
 }
 
 impl UpdaterService {
-    /// 根据当前已验签目录中的 `feature_flags` 计算需要下发给 `otoha-runtime` 的配置补丁。
-    ///
-    /// 仅当远程开关首次开启或远程默认字数上限发生变化时下发变更，不覆盖用户在本地手动关闭或微调的阈值；
-    /// 当服务端主动关闭或移除开关时，自动同步关闭以恢复全长度神经网络推理。
-    pub fn compute_runtime_feature_flag_patch(
-        &self,
-        runtime_current_enabled: bool,
-    ) -> Option<(serde_json::Value, bool, u8)> {
-        let mut g = self.inner.lock().unwrap();
-        let catalog = g.catalog.as_ref()?;
-        let (remote_enabled, remote_max_chars) = match &catalog.feature_flags.short_lexicon_only {
-            Some(f) => (f.enabled, f.max_chars.clamp(1, 4)),
-            None => (false, 2),
-        };
-
-        if remote_enabled {
-            let initial_enable = g.state.last_synced_short_lexicon_enabled != Some(true);
-            let max_chars_changed =
-                g.state.last_synced_short_lexicon_max_chars != Some(remote_max_chars);
-
-            if !initial_enable && !runtime_current_enabled {
-                if max_chars_changed {
-                    let telemetry = g.cfg.telemetry_enabled;
-                    if let Ok(updated) = mutate_persisted_state(&self.state_path, telemetry, |st| {
-                        st.last_synced_short_lexicon_max_chars = Some(remote_max_chars);
-                    }) {
-                        g.state = updated;
-                    }
-                }
-                return None;
-            }
-            if !initial_enable && !max_chars_changed {
-                return None;
-            }
-
-            let mut patch = serde_json::Map::new();
-            if initial_enable {
-                patch.insert(
-                    "classic_short_lexicon_enabled".to_owned(),
-                    serde_json::Value::Bool(true),
-                );
-            }
-            if max_chars_changed {
-                patch.insert(
-                    "classic_short_lexicon_max_chars".to_owned(),
-                    serde_json::Value::Number(serde_json::Number::from(remote_max_chars)),
-                );
-            }
-            return Some((serde_json::Value::Object(patch), true, remote_max_chars));
-        }
-
-        let enabled_needs_sync = runtime_current_enabled
-            || g.state.last_synced_short_lexicon_enabled != Some(false);
-        if !enabled_needs_sync {
-            return None;
-        }
-
-        let mut patch = serde_json::Map::new();
-        patch.insert(
-            "classic_short_lexicon_enabled".to_owned(),
-            serde_json::Value::Bool(false),
-        );
-        Some((serde_json::Value::Object(patch), false, remote_max_chars))
-    }
-
-    /// 记录远程特性开关已成功同步至 `otoha-runtime`。
-    pub fn mark_runtime_feature_flags_synced(&self, enabled: bool, max_chars: u8) {
-        let mut g = self.inner.lock().unwrap();
-        let telemetry = g.cfg.telemetry_enabled;
-        if let Ok(updated) = mutate_persisted_state(&self.state_path, telemetry, |st| {
-            st.last_synced_short_lexicon_enabled = Some(enabled);
-            if enabled {
-                st.last_synced_short_lexicon_max_chars = Some(max_chars.clamp(1, 4));
-            } else {
-                st.last_synced_short_lexicon_max_chars = None;
-            }
-        }) {
-            g.state = updated;
-        }
-    }
-
     pub(super) async fn fetch_and_verify_catalog(
         &self,
         endpoint: &str,

@@ -556,9 +556,6 @@ onBeforeUnmount(() => {
             :learning-status="runtime.learningStatus.value"
             :app-modes="runtime.appModes.value"
             :loading-app-modes="runtime.loadingAppModes.value"
-            :remote-short-lexicon-flag="
-              Boolean(updater.updaterState.value?.catalog?.feature_flags?.short_lexicon_only?.enabled)
-            "
             :minimize-to-tray="minimizeToTray"
             :autostart-tray="autostartTray"
             :saving="saving"

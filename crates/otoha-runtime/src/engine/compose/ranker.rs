@@ -195,6 +195,7 @@ pub(super) fn rank_neural_candidates(
     target_end: usize,
     is_partial: bool,
     cfg: &RuntimeConfig,
+    second_sentence_margin: f32,
     active_sentence_idx: usize,
     allow_hint_display: bool,
 ) -> (Vec<ComposedCandidate>, usize, bool, Option<f32>) {
@@ -336,11 +337,11 @@ pub(super) fn rank_neural_candidates(
     if active_idx == 0
         && !is_partial
         && p0_len <= 3
-        && cfg.second_sentence_margin > 0.0
+        && second_sentence_margin > 0.0
         && sentences.len() >= 2
     {
         for s in sentences.iter().skip(1) {
-            if s.score < top_score - cfg.second_sentence_margin {
+            if s.score < top_score - second_sentence_margin {
                 break;
             }
             if !seen.insert(s.text.clone()) {

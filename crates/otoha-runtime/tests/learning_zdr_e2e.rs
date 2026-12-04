@@ -618,12 +618,10 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
     assert_eq!(tab_learned["entries"][0]["pinyin_key"], "yin yu");
     assert_eq!(tab_learned["entries"][0]["stage"], "observing");
 
-    // 7. 模糊音（in/ing）+ 2 字短词词库直出 + 双拼（flypy）尾段续写 + 候选栏原地遗忘标记全验证
+    // 7. 模糊音（in/ing）+ 2 字短词神经预测 + 双拼（flypy）尾段续写 + 候选栏原地遗忘标记全验证
     let _ = cli.call(json!({
         "type": "update_config",
         "patch": {
-            "classic_short_lexicon_enabled": true,
-            "classic_short_lexicon_max_chars": 2,
             "fuzzy_pinyin": {
                 "enabled": true,
                 "in_ing": true
@@ -631,7 +629,7 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
         }
     }));
 
-    // 7a. 观察态「音羽」(yin yu) 在输入模糊音 yingyu（2 字短词直出）时应温和露出并携带原存储键 yin yu
+    // 7a. 观察态「音羽」(yin yu) 在输入模糊音 yingyu 时应温和露出并携带原存储键 yin yu
     let fuzzy_obs = cli.compose(7, 60, "yingyu");
     let obs_cand = fuzzy_obs["candidates"]
         .as_array()

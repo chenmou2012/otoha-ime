@@ -71,6 +71,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     syncPrivacy(*st, sens, excl);
     st->quotes_.reset();
     st->shift_pressed_alone_ = false;
+    st->pre_shift_escape_ = false;
     st->en_turn_chars_ = 0;
     st->en_turn_last_us_ = 0;
     st->pending_early_switch_ = 0;
@@ -89,8 +90,14 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   const fcitx::Key key = event.key();
   const fcitx::KeySym sym = key.sym();
 
-  // 2. 裸 Shift 短按切换中英文模式（超过 500ms 或组合键不触发）
+  // 2. 裸 Shift 短按切换中英文模式（超过 500ms 或组合键不触发；
+  // 若该侧 Shift 已被 Fcitx5 占用为 Trigger/AltTrigger，则交由框架与 PreInputMethod 统一管理，
+  // 防止 251–500ms 放行落入引擎后误翻「英」并污染 10 分钟手动记忆）
   if (sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R) {
+    if (isShiftOwnedByFcitx5(sym)) {
+      st->shift_pressed_alone_ = false;
+      return;
+    }
     const bool other_mod = key.states().testAny(
         fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
     if (!event.isRelease()) {
@@ -106,30 +113,7 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     if (st->shift_pressed_alone_ && st->shift_sym_ == sym) {
       st->shift_pressed_alone_ = false;
       if (otoha::monotonic_us() - st->shift_press_us_ <= 500000ULL) {
-        flushEnTurnIfPending(st);
-        if (!st->raw_.empty()) {
-          const std::string tail = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-          const std::string commit_text =
-              st->confirmed_.empty() ? st->raw_ : (st->confirmed_ + tail);
-          clearSession(ic, st, true);
-          ic->commitString(commit_text);
-        }
-        st->ascii_mode_ = !st->ascii_mode_;
-        st->last_key_was_digit_ = false;
-        st->quotes_.reset();
-        otoha::zeroize_string(st->recent_ascii_tail_);
-        if (!st->active_app_.empty()) {
-          const uint64_t now = otoha::monotonic_us();
-          if (!cfg_.privacy_mode) {
-            manual_app_modes_[st->active_app_] = {st->ascii_mode_, now};
-          }
-          if (!st->app_had_input_ && st->app_activated_us_ > 0 && now >= st->app_activated_us_ &&
-              now - st->app_activated_us_ <= otoha::kEarlyAppModeSwitchWindowUs) {
-            st->pending_early_switch_ = st->ascii_mode_ ? 1 : -1;
-          }
-        }
-        ic->updateProperty(&factory_);
-        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        switchAsciiMode(ic, st, !st->ascii_mode_, true);
         event.filterAndAccept();
       }
     }

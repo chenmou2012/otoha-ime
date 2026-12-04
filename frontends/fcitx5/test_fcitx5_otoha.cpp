@@ -370,7 +370,12 @@ void writeFile(const fs::path& dst, const std::string& content) {
 
 }  // namespace
 
-int main() {
+int runMultiImShiftRegressionTest();
+
+int main(int argc, char** cli_argv) {
+  if (argc >= 2 && std::string(cli_argv[1]) == "--multi") {
+    return runMultiImShiftRegressionTest();
+  }
   const fs::path root =
       fs::temp_directory_path() / ("otoha-fcitx5-test-" + std::to_string(::getpid()));
   fs::remove_all(root);
@@ -782,9 +787,207 @@ int main() {
   server.stop();
   fs::remove_all(root);
   if (!all_passed) {
-    std::cerr << "fcitx5-otoha 集成测试未完成\n";
+    std::cerr << "fcitx5-otoha 单输入法集成测试未完成\n";
     return 1;
   }
-  std::cout << "fcitx5-otoha 全量无头 Fcitx5 5.1 集成测试通过！\n";
+  std::cout << "fcitx5-otoha 单输入法集成测试通过！\n";
+  return 0;
+}
+
+// =========================================================================
+// 多输入法回归测试（testim + otoha + 默认 AltTriggerKeys=Shift_L）：
+// 在独立进程中启动真实 Fcitx5 5.1 实例，验证彻底消除 En ↔ 英 死循环、
+// 251–500ms 左 Shift 误触与一键英→音脱困。
+// =========================================================================
+int runMultiImShiftRegressionTest() {
+  const fs::path multi_root =
+      fs::temp_directory_path() / ("otoha-fcitx5-multi-test-" + std::to_string(::getpid()));
+  fs::remove_all(multi_root);
+  const fs::path multi_data = multi_root / "share";
+  const fs::path multi_cfg = multi_root / "config";
+  const fs::path multi_addon = multi_root / "lib";
+  const fs::path multi_sock = multi_root / "worker.sock";
+
+  copyFile(fs::path(OTOHA_TEST_BUILD_DIR) / "libotoha.so", multi_addon / "libotoha.so");
+  copyFile(fs::path(OTOHA_TEST_SOURCE_DIR) / "otoha-addon.conf",
+           multi_data / "fcitx5/addon/otoha.conf");
+  copyFile(fs::path(OTOHA_TEST_SOURCE_DIR) / "otoha-im.conf",
+           multi_data / "fcitx5/inputmethod/otoha.conf");
+  writeFile(multi_data / "fcitx5/addon/testfrontend.conf",
+            "[Addon]\nName=TestFrontend\nCategory=Frontend\nLibrary=libtestfrontend\nType=SharedLibrary\n");
+  writeFile(multi_data / "fcitx5/addon/testui.conf",
+            "[Addon]\nName=TestUI\nCategory=UI\nLibrary=libtestui\nType=SharedLibrary\n");
+  writeFile(multi_data / "fcitx5/addon/testim.conf",
+            "[Addon]\nName=TestIM\nCategory=InputMethod\nLibrary=libtestim\nType=SharedLibrary\n");
+  writeFile(multi_data / "fcitx5/inputmethod/testim.conf",
+            "[InputMethod]\nName=TestIM\nIcon=input-keyboard\nLabel=En\nLangCode=en\nAddon=testim\n");
+  writeFile(multi_cfg / "fcitx5/profile",
+            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=otoha\n\n"
+            "[Groups/0/Items/0]\nName=testim\nLayout=\n\n"
+            "[Groups/0/Items/1]\nName=otoha\nLayout=\n\n"
+            "[GroupOrder]\n0=Default\n");
+  writeFile(multi_cfg / "fcitx5/config",
+            "[Hotkey]\nModifierOnlyKeyTimeout=250\n\n"
+            "[Hotkey/TriggerKeys]\n0=Control+space\n\n"
+            "[Hotkey/AltTriggerKeys]\n0=Shift_L\n\n"
+            "[Behavior]\nActiveByDefault=True\n");
+
+  const std::string multi_addon_dirs = multi_addon.string() +
+                                       ":/usr/lib/fcitx5:/usr/lib64/fcitx5"
+                                       ":/usr/lib/x86_64-linux-gnu/fcitx5"
+                                       ":/usr/lib/aarch64-linux-gnu/fcitx5";
+  const std::string multi_data_dirs = multi_data.string() + ":/usr/share";
+  ::setenv("FCITX_ADDON_DIRS", multi_addon_dirs.c_str(), 1);
+  ::setenv("XDG_DATA_DIRS", multi_data_dirs.c_str(), 1);
+  ::setenv("XDG_DATA_HOME", (multi_root / "xdg_data").c_str(), 1);
+  ::setenv("XDG_CONFIG_HOME", multi_cfg.c_str(), 1);
+  ::setenv("OTOHA_WORKER_SOCKET", multi_sock.c_str(), 1);
+  ::setenv("OTOHA_NO_AUTOSTART", "1", 1);
+  ::setenv("OTOHA_NO_NOTIFY", "1", 1);
+
+  MockRuntimeServer multi_server(multi_sock.string());
+  multi_server.start();
+  multi_server.setLearnedAppMode("term_en", "en");
+  multi_server.setLearnedAppMode("term_en2", "en");
+
+  char marg0[] = "test_fcitx5_otoha_multi";
+  char marg1[] = "--disable=all";
+  char marg2[] = "--enable=testfrontend,testui,testim,otoha";
+  char* margv[] = {marg0, marg1, marg2, nullptr};
+
+  fcitx::Instance multi_instance(3, margv);
+  multi_instance.addonManager().registerDefaultLoader(nullptr);
+  fcitx::EventDispatcher multi_dispatcher;
+  multi_dispatcher.attach(&multi_instance.eventLoop());
+
+  bool multi_passed = false;
+  multi_dispatcher.schedule([&]() {
+    auto* tf = multi_instance.addonManager().addon("testfrontend", true);
+    OTOHA_CHECK(tf != nullptr);
+
+    auto tap_key = [&](const fcitx::ICUUID& u, fcitx::KeySym sym, fcitx::KeyStates rel_state,
+                       int hold_ms = 0) {
+      tf->call<fcitx::ITestFrontend::keyEvent>(u, fcitx::Key(sym), false);
+      if (hold_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+      }
+      tf->call<fcitx::ITestFrontend::keyEvent>(u, fcitx::Key(sym, rel_state), true);
+    };
+
+    auto u_app = tf->call<fcitx::ITestFrontend::createInputContext>("multiapp");
+    auto* ic_app = multi_instance.inputContextManager().findByUUID(u_app);
+    OTOHA_CHECK(ic_app != nullptr);
+    ic_app->focusIn();
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "otoha");
+
+    // M1. 左 Shift 按住 280ms 后抬起：
+    // - Fcitx5 >= 5.1.12（支持 ModifierOnlyKeyTimeout=250）：框架超时放行，Otoha 绝不误翻「英」态；
+    // - Fcitx5 < 5.1.12（如 Ubuntu 24.04 5.1.7，无超时门限）：框架按 AltTrigger 切到 testim，再按一次回 otoha 必为「音」。
+    tap_key(u_app, FcitxKey_Shift_L, fcitx::KeyState::Shift, 280);
+    if (multi_instance.inputMethod(ic_app) == "testim") {
+      tap_key(u_app, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    }
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_app, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_app, fcitx::Key(FcitxKey_Escape), false);
+
+    // M2. 正常短按左 Shift：音 -> testim (En) -> 音
+    tap_key(u_app, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "testim");
+    tap_key(u_app, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_app, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_app, fcitx::Key(FcitxKey_Escape), false);
+
+    // M3. 右 Shift（未归属 Fcitx5）切入内部「英」态并写入 10 分钟手动记忆后，短按一次左 Shift 应直接回到「音」而非被切去 En
+    tap_key(u_app, FcitxKey_Shift_R, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "otoha");
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_app, fcitx::Key(FcitxKey_w), false));
+    tap_key(u_app, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_app) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_app, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_app, fcitx::Key(FcitxKey_Escape), false);
+
+    // M4. 已学习为英文的应用聚焦落入「英」态：Shift_L+A 输入大写不误切，单按一次左 Shift 直接进「音」
+    auto u_t1 = tf->call<fcitx::ITestFrontend::createInputContext>("term_en");
+    auto* ic_t1 = multi_instance.inputContextManager().findByUUID(u_t1);
+    OTOHA_CHECK(ic_t1 != nullptr);
+    ic_app->focusOut();
+    ic_t1->focusIn();
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t1) == "otoha");
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t1, fcitx::Key(FcitxKey_w), false));
+    // Shift_L + A 组合键不触发切回中文
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t1, fcitx::Key(FcitxKey_Shift_L), false);
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(
+        u_t1, fcitx::Key(FcitxKey_A, fcitx::KeyState::Shift), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t1, fcitx::Key(FcitxKey_A, fcitx::KeyState::Shift),
+                                             true);
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t1, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t1, fcitx::Key(FcitxKey_w), false));
+    // 单按一次左 Shift 直接从「英」切回「音」
+    tap_key(u_t1, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t1) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t1, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t1, fcitx::Key(FcitxKey_Escape), false);
+
+    // M5. 在已学习为英文的应用里，从 testim (En) 通过 Trigger (Ctrl+Space) 或 AltTrigger (Shift_L)
+    // 显式切入 otoha，必须直接进入「音」而非被应用记忆拉回「英」
+    auto u_t2 = tf->call<fcitx::ITestFrontend::createInputContext>("term_en2");
+    auto* ic_t2 = multi_instance.inputContextManager().findByUUID(u_t2);
+    OTOHA_CHECK(ic_t2 != nullptr);
+    ic_t1->focusOut();
+    ic_t2->focusIn();
+    // 聚焦时按应用学习落入「英」态；经 Ctrl+Space 切至 testim (En)，再经 Ctrl+Space 显式切回 otoha -> 必进「音」
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), false);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "testim");
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), false);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_Escape), false);
+
+    // 再用 Shift_R 切回「英」（刷新 10 分钟手动记忆为 true），经 Ctrl+Space 切到 testim 再切回 otoha -> 仍必进「音」
+    tap_key(u_t2, FcitxKey_Shift_R, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(!tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), false);
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), true);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "testim");
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), false);
+    tf->call<fcitx::ITestFrontend::keyEvent>(
+        u_t2, fcitx::Key(FcitxKey_space, fcitx::KeyState::Ctrl), true);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_Escape), false);
+
+    // 验证 AltTrigger (Shift_L) 完整循环：otoha (音) -> Shift_L -> testim (En) -> Shift_L -> otoha (音)
+    tap_key(u_t2, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "testim");
+    tap_key(u_t2, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "otoha");
+    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_Escape), false);
+
+    ic_t2->focusOut();
+    tf->call<fcitx::ITestFrontend::destroyInputContext>(u_t2);
+    tf->call<fcitx::ITestFrontend::destroyInputContext>(u_t1);
+    tf->call<fcitx::ITestFrontend::destroyInputContext>(u_app);
+    multi_passed = true;
+    multi_instance.exit();
+  });
+
+  multi_instance.exec();
+  multi_server.stop();
+  fs::remove_all(multi_root);
+  if (!multi_passed) {
+    std::cerr << "fcitx5-otoha 多输入法 Shift 回归测试未完成\n";
+    return 1;
+  }
+  std::cout << "fcitx5-otoha 多输入法 Shift 回归测试通过！\n";
   return 0;
 }

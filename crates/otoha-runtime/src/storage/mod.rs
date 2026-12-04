@@ -57,7 +57,7 @@ pub fn default_data_dir() -> PathBuf {
     }
 }
 
-/// 返回按优先级排列的只读系统模型目录（Windows 安装目录与 Unix 共享目录）。
+/// 返回按优先级排列的只读系统/内置模型目录（自托管安装目录、Windows 安装目录、macOS App Bundle 与 Unix 共享目录）。
 pub fn system_models_dirs() -> Vec<PathBuf> {
     if std::env::var("OTOHA_NO_SYSTEM_MODELS").as_deref() == Ok("1") {
         return Vec::new();
@@ -67,10 +67,23 @@ pub fn system_models_dirs() -> Vec<PathBuf> {
         && let Some(exe_dir) = exe.parent()
     {
         dirs.push(exe_dir.join("../models"));
+        dirs.push(exe_dir.join("../../../models"));
         dirs.push(exe_dir.join("../share/otoha/models"));
         #[cfg(target_os = "macos")]
         {
             dirs.push(exe_dir.join("../Resources/models"));
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(home_override) = std::env::var("OTOHA_HOME")
+            && !home_override.trim().is_empty()
+        {
+            dirs.push(PathBuf::from(home_override.trim()).join("models"));
+        } else if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            dirs.push(PathBuf::from(home).join(".otoha/models"));
         }
     }
     #[cfg(target_os = "macos")]
