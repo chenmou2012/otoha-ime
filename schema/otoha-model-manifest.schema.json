@@ -48,6 +48,7 @@
           "decoder_engram_hanzi",
           "decoder_engram_dual_modal",
           "encoder_engram",
+          "context_v2",
           "olex_v1",
           "lexicon_rules_v1"
         ]
@@ -84,6 +85,29 @@
         "neural_license": { "type": "string", "minLength": 1 },
         "encoder": { "$ref": "#/$defs/onnxComponent" },
         "decoder": { "$ref": "#/$defs/onnxComponent" },
+        "context_encoder": {
+          "oneOf": [
+            { "$ref": "#/$defs/onnxComponent" },
+            { "type": "null" }
+          ]
+        },
+        "context_null_k": {
+          "type": ["object", "null"],
+          "required": ["path", "sha256", "size_bytes", "format", "layers", "heads", "head_dim"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "size_bytes": { "type": "integer", "minimum": 4 },
+            "format": { "type": "string", "enum": ["raw_f32_le"] },
+            "layers": { "type": "integer", "minimum": 1, "maximum": 64 },
+            "layer_order": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "heads": { "type": "integer", "minimum": 1, "maximum": 64 },
+            "head_dim": { "type": "integer", "minimum": 4, "maximum": 512 }
+          }
+        },
         "lm_head": {
           "type": "object",
           "required": ["path", "sha256", "size_bytes", "format", "layout", "rows", "cols", "has_bias"],
@@ -221,6 +245,42 @@
           "type": "array",
           "minItems": 1,
           "items": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+    "context": {
+      "type": ["object", "null"],
+      "required": [
+        "ctx_layers",
+        "ctx_hidden",
+        "ctx_heads",
+        "max_ctx_len",
+        "enc_ctx_layers",
+        "dec_ctx_layers",
+        "cross_attn_null_kv",
+        "base_vocab_size",
+        "extra_tokens"
+      ],
+      "properties": {
+        "ctx_layers": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "ctx_hidden": { "type": "integer", "minimum": 16, "maximum": 4096 },
+        "ctx_heads": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "max_ctx_len": { "type": "integer", "minimum": 4, "maximum": 256 },
+        "enc_ctx_layers": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 64 }
+        },
+        "dec_ctx_layers": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 64 }
+        },
+        "cross_attn_null_kv": { "type": "boolean", "const": true },
+        "base_vocab_size": { "type": "integer", "minimum": 16, "maximum": 65536 },
+        "extra_tokens": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "type": "string" }
         }
       }
     },

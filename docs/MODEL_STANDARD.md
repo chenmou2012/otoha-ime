@@ -1,5 +1,7 @@
 # Otoha 模型包标准规范（OMP v1.0）
 
+> 注：面向纯原生推理引擎的单文件 SafeTensors 规范 **OMP v2.0** 见 [`MODEL_STANDARD_V2.md`](./MODEL_STANDARD_V2.md)；`otoha-runtime` 同时兼容 `OMP v1.0` 与 `OMP v2.0`。
+
 - 规范名称：Otoha Model Package Standard（`OMP`）
 - 规范版本：`1.0`
 - 适用运行时：`otoha-runtime >= 0.4.0`
@@ -106,6 +108,7 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 | `decoder_engram_hanzi` | 解码端纯汉字多阶 n-gram 哈希记忆表 | 是 |
 | `decoder_engram_dual_modal` | 解码端双分支记忆表（纯汉字 2-gram + 跨模态前汉字与当前拼音） | 是 |
 | `encoder_engram` | 编码端多窗口纯拼音哈希记忆表（编码器附加 `encoder_hashes` 输入） | 是 |
+| `context_v2` | 上下文消歧扩展：融合增量前文编码器（`context_encoder.onnx`）、0 号 `Null-KV` 常量（`context_null_k.bin`）与编解码器前文跨注意力注入 | 是 |
 | `olex_v1` | 随包 `OLEX v1` 常驻二进制经典词库 | 是 |
 | `lexicon_rules_v1` | 随包 `lexicon_rules.json` 声明式提权、屏蔽与多音字合法字规则 | 是 |
 
@@ -142,6 +145,16 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 - 后 `V * 4` 字节是 `float32[V]` 输出偏置向量。
 
 每步解码只对当前音节合法汉字集合 `legal[syllable_id]`（开启模糊音时取模糊音节并集）计算点积与 Log-Softmax，使输出落在合法读音范围内。
+
+### 4.4 上下文消歧扩展（`context_v2`，可选）
+
+当 `required_capabilities` 包含 `context_v2` 且顶层提供 `context` 对象时，模型包额外携带：
+
+- `context_encoder.onnx`（`components.context_encoder`）：融合增量因果前文编码器与全注入层 KV 投影。
+  - 输入：`new_ctx_base_emb`（`float32[1, ΔC, H]`，由运行时从 `lm_head.bin` 查表填充，扩展控制符位填零）、`new_ctx_ids`（`int64[1, ΔC]`）、`past_ctx_{i}_{k,v}`（`float32[1, ctx_heads, P, ctx_hd]`）。
+  - 输出：`present_ctx_{i}_{k,v}`（`float32[1, ctx_heads, P + ΔC, ctx_hd]`）、`new_enc_ctx_{l}_{k,v}` 与 `new_dec_ctx_{l}_{k,v}`（`float32[1, heads, ΔC, hd]`）。
+- `context_null_k.bin`（`components.context_null_k`）：按 `enc_ctx_layers` 接 `dec_ctx_layers` 顺序存放的小端 FP32 常量（`[n_layers, heads, 1, hd]`），固化为各注入层前文缓存的 0 号槽（对应 `V` 的 0 号槽恒为零）。
+- 对应 `encoder.onnx` 额外接收 `enc_ctx_{l}_{k,v}: float32[1, heads, 1 + C, hd]`，`decoder.onnx` 额外接收 `dec_ctx_{l}_{k,v}: float32[1, heads, 1 + C, hd]`（固定 `batch = 1`，跨全部候选束共享）；无前文（`C = 0`）时仅传入 0 号槽（长度 `1`）即可零误差退化为无前文模式。
 
 ## 5. 经典词库与规则规范
 

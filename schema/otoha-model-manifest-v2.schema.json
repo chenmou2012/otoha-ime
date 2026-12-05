@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://otoha.xyber-nova.space/schema/otoha-model-manifest-v2.schema.json",
+  "title": "Otoha Model Package (OMP v2.0) Manifest Schema",
+  "type": "object",
+  "required": [
+    "spec_version",
+    "min_runtime_version",
+    "required_capabilities",
+    "metadata",
+    "checkpoint_sha256",
+    "components",
+    "arch",
+    "tokens",
+    "syllables",
+    "legal"
+  ],
+  "properties": {
+    "spec_version": { "const": "2.0" },
+    "package_kind": { "const": "model" },
+    "min_runtime_version": { "type": "string", "minLength": 5 },
+    "max_runtime_version": { "type": ["string", "null"] },
+    "required_capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "contains": { "const": "omp_v2_safetensors" },
+      "items": { "type": "string" }
+    },
+    "syllable_scheme": { "type": "string", "const": "otoha_pinyin_v1" },
+    "metadata": {
+      "type": "object",
+      "required": ["model_id", "display_name", "license"],
+      "properties": {
+        "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "display_name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "license": { "type": "string", "minLength": 1 },
+        "architecture": { "type": "string" },
+        "created_at": { "type": "string" },
+        "homepage": { "type": "string" }
+      }
+    },
+    "checkpoint_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "step": { "type": "integer", "minimum": 0 },
+    "components": {
+      "type": "object",
+      "required": ["neural_license", "weights"],
+      "properties": {
+        "neural_license": { "type": "string", "minLength": 1 },
+        "weights": {
+          "type": "object",
+          "required": ["path", "sha256", "size_bytes", "format"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "size_bytes": { "type": "integer", "minimum": 16 },
+            "format": { "const": "safetensors" }
+          }
+        }
+      }
+    },
+    "arch": {
+      "type": "object",
+      "required": [
+        "family",
+        "hidden",
+        "vocab_size",
+        "syllable_vocab_size",
+        "max_length",
+        "encoder",
+        "decoder"
+      ],
+      "properties": {
+        "family": { "const": "otoha_seq2seq_v2" },
+        "hidden": { "type": "integer", "minimum": 16 },
+        "vocab_size": { "type": "integer", "minimum": 16, "maximum": 65536 },
+        "syllable_vocab_size": { "type": "integer", "minimum": 3 },
+        "max_length": { "type": "integer", "minimum": 8, "maximum": 256 },
+        "rope_base": { "type": "number", "exclusiveMinimum": 0 },
+        "norm_eps": { "type": "number", "exclusiveMinimum": 0 },
+        "rms_eps": { "type": "number", "exclusiveMinimum": 0 },
+        "encoder": {
+          "type": "object",
+          "required": ["layers", "heads", "ffn_dim"],
+          "properties": {
+            "layers": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "heads": { "type": "integer", "minimum": 1 },
+            "kv_heads": { "type": "integer", "minimum": 1 },
+            "ffn_dim": { "type": "integer", "minimum": 16 },
+            "norm": { "enum": ["layernorm", "rmsnorm"] },
+            "activation": { "enum": ["swiglu"] },
+            "qk_norm": { "type": "boolean" },
+            "gated_attention": { "type": "boolean" },
+            "value_residual": { "type": "boolean" },
+            "conv_kernel": { "type": "integer", "minimum": 0 },
+            "layer_mix": { "type": "boolean" },
+            "engram_layer": { "type": "integer", "minimum": -1 }
+          }
+        },
+        "decoder": {
+          "type": "object",
+          "required": ["layers", "heads", "ffn_dim"],
+          "properties": {
+            "layers": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "heads": { "type": "integer", "minimum": 1 },
+            "kv_heads": { "type": "integer", "minimum": 1 },
+            "ffn_dim": { "type": "integer", "minimum": 16 },
+            "norm": { "enum": ["layernorm", "rmsnorm"] },
+            "activation": { "enum": ["swiglu"] },
+            "qk_norm": { "type": "boolean" },
+            "gated_attention": { "type": "boolean" },
+            "value_residual": { "type": "boolean" },
+            "cross_alignment_radius": { "type": "integer", "minimum": 0 },
+            "engram_layer": { "type": "integer", "minimum": -1 },
+            "engram_mode": { "enum": ["", "hanzi", "dual_modal"] },
+            "engram_max_ngram": { "type": "integer", "minimum": 0 },
+            "engram_heads": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "tokens": { "type": "array", "minItems": 16, "maxItems": 65536, "items": { "type": "string" } },
+    "syllables": { "type": "array", "minItems": 3, "items": { "type": "string" } },
+    "legal": { "type": "object" },
+    "engram": { "type": ["object", "null"] },
+    "encoder_engram": { "type": ["object", "null"] },
+    "context": { "type": ["object", "null"] },
+    "lexicon": {
+      "type": ["object", "null"],
+      "required": [
+        "path",
+        "sha256",
+        "size_bytes",
+        "olex_version",
+        "required_sections",
+        "syllable_normalization",
+        "license"
+      ]
+    },
+    "recommended_decoding": { "type": ["object", "null"] },
+    "quantization": { "type": ["object", "null"] },
+    "extensions": { "type": ["object", "null"] }
+  }
+}
