@@ -13,10 +13,13 @@ final class OtohaSharedEngine {
     let ipc = OtohaIPCClient()
     let panel = CandidatePanelController()
     let modeToast = ModeToastController()
+    /// 进程级集中式 256 槽前文总结构体（委托共享 Rust 核心 otoha-session，物理清零且绝不落盘）。
+    let ctxStore: OpaquePointer? = otoha_ctx_store_new()
 
     var config = LiveConfig()
     var configVersion: UInt64 = 0
     var connectedSynced = false
+    var hasConfigSnapshot = false
     /// 连接代次：每次断连递增，使所有已创建控制器（含非活跃实例）在重连后自动重新同步隐私状态。
     var connectionEpoch: UInt64 = 1
     var lastConfigPollTime: TimeInterval = 0
@@ -29,12 +32,6 @@ final class OtohaSharedEngine {
     /// 记录上一次观测到的系统输入源 ID，仅在从外部输入源（如 ABC）切入 Otoha 时视为显式切入。
     var lastSelectedInputSourceId: String = ""
     weak var activeController: OtohaInputController?
-
-    struct ManualAppMode {
-        var asciiMode: Bool
-        var updatedUptime: TimeInterval
-    }
-    var manualAppModes: [String: ManualAppMode] = [:]
 
     private var nextWireId: UInt64 = 1
     private var nextRequestId: UInt64 = 1
@@ -54,6 +51,12 @@ final class OtohaSharedEngine {
             queue: .main
         ) { [weak self] _ in
             self?.handleSystemInputSourceChanged()
+        }
+    }
+
+    deinit {
+        if let store = ctxStore {
+            otoha_ctx_store_free(store)
         }
     }
 
@@ -93,63 +96,87 @@ final class OtohaSharedEngine {
     }
 
     func applyConfig(json: [String: Any], version: UInt64?) {
-        let prevOverrides = config.appModeOverrides
+        let prevPriv = config.privacyMode
+        let prevCtx = config.contextDisambiguationEnabled
         config.apply(json: json)
         if let ver = version {
             configVersion = ver
         }
-        if config.privacyMode {
-            manualAppModes.removeAll()
-        } else if prevOverrides != config.appModeOverrides {
-            let eraseMatching: (String) -> Void = { [weak self] rule in
-                guard let self = self else { return }
-                let staleKeys = self.manualAppModes.keys.filter { OtohaText.appIdMatches(rule, $0) }
-                for key in staleKeys {
-                    self.manualAppModes.removeValue(forKey: key)
-                }
+        hasConfigSnapshot = true
+        if let store = ctxStore,
+           (config.privacyMode && !prevPriv) || (!config.contextDisambiguationEnabled && prevCtx)
+        {
+            otoha_ctx_store_clear_all(store)
+        }
+    }
+
+    func sendContextWarmup(appId: String, wireId: UInt64, sensitive: Bool) {
+        guard let store = ctxStore,
+              config.contextDisambiguationEnabled,
+              !config.privacyMode,
+              !sensitive,
+              !config.isAppExcluded(appId),
+              ipc.isConnected
+        else { return }
+        var buf = [CChar](repeating: 0, count: 512)
+        let n = appId.withCString { aPtr in
+            buf.withUnsafeMutableBufferPointer { dst in
+                otoha_ctx_store_focus_in(store, aPtr, appId.utf8.count, wireId, 0, dst.baseAddress, dst.count)
             }
-            for (app, mode) in config.appModeOverrides {
-                if prevOverrides[app] != mode {
-                    eraseMatching(app)
-                }
-            }
-            for app in prevOverrides.keys where config.appModeOverrides[app] == nil {
-                eraseMatching(app)
-            }
+        }
+        guard n > 0 else { return }
+        let ctx = String(decoding: buf.prefix(n).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        for i in 0..<n { buf[i] = 0 }
+        var msg: [String: Any] = [
+            "type": "context_warmup",
+            "session": wireId,
+            "context_before_cursor": ctx,
+        ]
+        if !appId.isEmpty {
+            msg["app"] = appId
+        }
+        if !ipc.sendOnly(msg) {
+            onDisconnect()
         }
     }
 
     func recordManualAppMode(appId: String, asciiMode: Bool) {
-        guard !appId.isEmpty, !config.privacyMode else { return }
-        manualAppModes[appId] = ManualAppMode(
-            asciiMode: asciiMode,
-            updatedUptime: ProcessInfo.processInfo.systemUptime
-        )
+        guard !appId.isEmpty, !config.privacyMode, !config.isAppExcluded(appId) else { return }
+        guard ipc.isConnected else { return }
+        let msg: [String: Any] = [
+            "type": "app_mode_manual",
+            "app": appId,
+            "mode": asciiMode ? "en" : "zh",
+        ]
+        if !ipc.sendOnly(msg) {
+            onDisconnect()
+        }
     }
 
     func resolveInitialAsciiMode(appId: String) -> Bool? {
         guard !appId.isEmpty else { return nil }
-        let now = ProcessInfo.processInfo.systemUptime
-        if !config.privacyMode, let manual = manualAppModes[appId] {
-            if now >= manual.updatedUptime
-                && now - manual.updatedUptime <= OtohaText.manualAppModeRetentionSec
-            {
-                return manual.asciiMode
-            }
-            manualAppModes.removeValue(forKey: appId)
-        }
-        if let ov = config.lookupAppModeOverride(appId) {
-            return ov == "en"
-        }
-        if !config.privacyMode && config.autoAppModeEnabled && ipc.isConnected {
-            if let reply = ipc.roundtrip(["type": "app_mode_query", "app": appId], timeoutMs: 20) {
+        if ipc.isConnected {
+            switch ipc.roundtripResult(
+                ["type": "app_mode_query", "app": appId],
+                timeoutMs: OtohaIPCClient.configSyncTimeoutMs()
+            ) {
+            case .ok(let reply):
+                let src = (reply["source"] as? String) ?? ""
+                if src == "default" && !config.autoAppModeEnabled {
+                    return nil
+                }
                 if let mode = reply["mode"] as? String {
                     if mode == "en" { return true }
                     if mode == "zh" { return false }
                 }
-            } else {
+            case .timedOut:
+                onDisconnect()
+            case .disconnected:
                 onDisconnect()
             }
+        }
+        if let ov = config.lookupAppModeOverride(appId) {
+            return ov == "en"
         }
         return nil
     }
@@ -179,7 +206,19 @@ final class OtohaSharedEngine {
 
         let now = ProcessInfo.processInfo.systemUptime
         if !connectedSynced || (forcePoll && now - lastConfigPollTime >= 0.5) {
-            guard let reply = ipc.roundtrip(["type": "get_config"], timeoutMs: 40) else {
+            let reply: [String: Any]
+            switch ipc.roundtripResult(
+                ["type": "get_config"],
+                timeoutMs: OtohaIPCClient.configSyncTimeoutMs()
+            ) {
+            case .ok(let dict):
+                reply = dict
+            case .timedOut:
+                // 超时时传输层已关闭旧连接（0s 冷却），先复位同步状态再立即重连，保证后续 privacy 同步送达。
+                onDisconnect()
+                lastConfigPollTime = now
+                return hasConfigSnapshot && ipc.ensureConnected()
+            case .disconnected:
                 onDisconnect()
                 return false
             }
@@ -211,14 +250,22 @@ final class OtohaSharedEngine {
             NSWorkspace.shared.open(URL(fileURLWithPath: app))
             return
         }
-        let binCandidates = [
+        var binCandidates: [String] = []
+        if let otohaHome = ProcessInfo.processInfo.environment["OTOHA_HOME"], !otohaHome.isEmpty {
+            binCandidates.append("\(otohaHome)/current/bin/otoha-studio")
+        }
+        binCandidates.append(contentsOf: [
+            "\(home)/.otoha/current/bin/otoha-studio",
             "\(home)/.local/bin/otoha-studio",
             "/usr/local/bin/otoha-studio",
             "/opt/homebrew/bin/otoha-studio",
-        ]
+        ])
         for bin in binCandidates where fm.isExecutableFile(atPath: bin) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: bin)
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
             try? p.run()
             return
         }

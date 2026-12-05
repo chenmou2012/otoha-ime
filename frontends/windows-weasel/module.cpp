@@ -49,7 +49,9 @@ static void rime_otoha_finalize() {
     st.clear_all();
   }
   g_rt.contexts.clear();
-  g_rt.manual_app_modes.clear();
+  if (g_rt.ctx_store) {
+    otoha_ctx_store_clear_all(g_rt.ctx_store);
+  }
   g_rt.ipc.disconnect(0);
   g_rt.connected_synced = false;
   g_rt.initialized = false;
@@ -157,12 +159,22 @@ OTOHA_RIME_EXPORT void otoha_rime_set_sensitive(uintptr_t id, int sensitive) noe
     ctx->set_property("otoha_sensitive", is_sens ? "1" : "0");
     if (is_sens) {
       g_rt.sync_privacy(st, true, false);
+      if (g_rt.ctx_store) {
+        const std::string app = ctx->get_property("client_app");
+        otoha_ctx_store_clear_session(g_rt.ctx_store, app.data(), app.size(), st.wire_id);
+      }
+      if (!ctx->input().empty()) {
+        ctx->Clear();
+        g_rt.notify_session_clear(st.wire_id);
+      }
       st.quotes.reset();
-      st.en_turn_chars = 0;
-      st.en_turn_last_us = 0;
+      st.en_turn = OtohaEnTurnState{0, 0};
       st.pending_early_switch = 0;
       st.active_app.clear();
       st.clear_all();
+    } else {
+      const bool excl = g_rt.cfg.is_app_excluded(ctx->get_property("client_app"));
+      g_rt.sync_privacy(st, false, excl);
     }
   } catch (...) {
   }
@@ -288,8 +300,35 @@ OTOHA_RIME_EXPORT int otoha_rime_reveal_hint(uintptr_t id, uint64_t generation) 
   }
 }
 
+/// 轻量 C ABI 导出：查询当前会话待揭示 `⇥` 轻提示的目标延迟（毫秒）；无需启动定时器时返回 0。
+OTOHA_RIME_EXPORT int otoha_rime_hint_delay_ms(uintptr_t id) noexcept {
+  try {
+    std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
+    auto session = rime::Service::instance().GetSession(id);
+    if (!session || !is_otoha_schema(session->schema())) return 0;
+    auto* ctx = session->context();
+    if (!ctx || ctx->input().empty() || ctx->caret_pos() != ctx->input().size() ||
+        ctx->composition().empty()) {
+      return 0;
+    }
+    auto it = g_rt.contexts.find(reinterpret_cast<uintptr_t>(ctx));
+    if (it == g_rt.contexts.end()) return 0;
+    const auto& st = it->second;
+    if (!st.hint_eligible || st.hint_revealed || st.hint_delay_ms <= 0 || st.cycle_index != 0) {
+      return 0;
+    }
+    return std::clamp(st.hint_delay_ms, 1, 2000);
+  } catch (...) {
+    return 0;
+  }
+}
+
 OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message) noexcept {
   static thread_local std::string reply;
+  if (!message) {
+    reply = "{\"ok\":false}";
+    return reply.c_str();
+  }
   try {
     std::lock_guard<std::recursive_mutex> lk(g_rt.mu);
     J arg = J::parse(message);
@@ -306,6 +345,7 @@ OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message)
       auto session = rime::Service::instance().GetSession(id);
       if (!session) throw std::runtime_error("会话不可用");
       auto* ctx = session->context();
+      if (!ctx) throw std::runtime_error("上下文不可用");
       auto& st = get_context_state(ctx, nullptr);
       if (op == "set_privacy") {
         const bool sensitive = arg.value("sensitive", false);
@@ -313,13 +353,22 @@ OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message)
         ctx->set_property("otoha_sensitive", sensitive ? "1" : "0");
         if (sensitive) {
           g_rt.sync_privacy(st, true, false);
+          if (g_rt.ctx_store) {
+            const std::string app = ctx->get_property("client_app");
+            otoha_ctx_store_clear_session(g_rt.ctx_store, app.data(), app.size(), st.wire_id);
+          }
+          if (!ctx->input().empty()) {
+            ctx->Clear();
+            g_rt.notify_session_clear(st.wire_id);
+          }
           st.quotes.reset();
-          st.en_turn_chars = 0;
-          st.en_turn_last_us = 0;
+          st.en_turn = OtohaEnTurnState{0, 0};
           st.pending_early_switch = 0;
           st.active_app.clear();
           st.clear_all();
         } else {
+          const bool excl = g_rt.cfg.is_app_excluded(ctx->get_property("client_app"));
+          g_rt.sync_privacy(st, false, excl);
           sync_session_page_size_locked(session);
         }
       } else if (op == "focus_out") {
@@ -421,7 +470,7 @@ OTOHA_RIME_EXPORT const char* otoha_rime_call(uintptr_t id, const char* message)
       }
     }
     reply = out.dump();
-  } catch (const std::exception&) {
+  } catch (...) {
     reply = "{\"ok\":false}";
   }
   return reply.c_str();

@@ -1,187 +1,77 @@
-// Otoha 跨前端共享中文标点映射、预编辑光标映射与 UTF-8/UTF-16 边界工具实现。
+// Otoha 跨前端共享中文标点映射、预编辑光标映射与 UTF-8/UTF-16 边界工具实现（委托 otoha-session）。
 //
 // 许可证：GPL-3.0-or-later
 
 #include "preedit_utils.h"
 
+#include "otoha_session.h"
+
 #include <algorithm>
-#include <array>
-#include <cctype>
+#include <cstring>
 
 namespace otoha {
 
 std::string map_cn_punctuation(char ascii_ch, QuoteState* quotes) {
-  switch (ascii_ch) {
-    case ',':
-      return "，";
-    case '.':
-      return "。";
-    case '?':
-      return "？";
-    case '!':
-      return "！";
-    case ':':
-      return "：";
-    case ';':
-      return "；";
-    case '(':
-      return "（";
-    case ')':
-      return "）";
-    case '[':
-      return "【";
-    case ']':
-      return "】";
-    case '<':
-      return "《";
-    case '>':
-      return "》";
-    case '\\':
-      return "、";
-    case '^':
-      return "……";
-    case '_':
-      return "——";
-    case '$':
-      return "￥";
-    case '`':
-      return "·";
-    case '"': {
-      const bool open = quotes ? !quotes->double_open : true;
-      if (quotes) quotes->double_open = open;
-      return open ? "“" : "”";
-    }
-    case '\'': {
-      const bool open = quotes ? !quotes->single_open : true;
-      if (quotes) quotes->single_open = open;
-      return open ? "‘" : "’";
-    }
-    default:
-      return {};
+  return map_cn_punctuation_with_brace_mode(ascii_ch, quotes, OTOHA_BRACE_PUNCT_CORNER);
+}
+
+std::string map_cn_punctuation_with_brace_mode(char ascii_ch, QuoteState* quotes,
+                                               uint8_t brace_mode) {
+  OtohaQuoteState q{};
+  if (quotes) {
+    q.double_open = quotes->double_open;
+    q.single_open = quotes->single_open;
   }
+  char buf[16];
+  const size_t n = otoha_map_cn_punctuation_ex(
+      static_cast<uint8_t>(static_cast<unsigned char>(ascii_ch)), quotes ? &q : nullptr, brace_mode,
+      buf, sizeof(buf));
+  if (quotes) {
+    quotes->double_open = q.double_open;
+    quotes->single_open = q.single_open;
+  }
+  return n > 0 ? std::string(buf, n) : std::string{};
 }
 
 bool is_auto_commit_punct_key(char ascii_ch) {
-  switch (ascii_ch) {
-    case ',':
-    case '.':
-    case ';':
-    case ':':
-    case '!':
-    case '?':
-    case '\\':
-    case '^':
-      return true;
-    default:
-      return false;
-  }
+  return otoha_is_auto_commit_punct_key(
+      static_cast<uint8_t>(static_cast<unsigned char>(ascii_ch)));
 }
 
 void record_recent_ascii_tail(std::string* tail, const std::string& committed_ascii) {
   if (!tail) return;
-  if (committed_ascii.empty()) {
-    tail->clear();
-    return;
+  char buf[32];
+  const size_t init_len = std::min<size_t>(tail->size(), sizeof(buf));
+  if (init_len > 0) {
+    std::memcpy(buf, tail->data() + (tail->size() - init_len), init_len);
   }
-  for (unsigned char ch : committed_ascii) {
-    if (ch >= 0x80) {
-      tail->clear();
-      return;
-    }
-    if (std::isalnum(ch) || ch == '_' || ch == '-') {
-      tail->push_back(static_cast<char>(std::tolower(ch)));
-    } else {
-      tail->clear();
-    }
-  }
-  if (tail->size() > 16) {
-    tail->erase(0, tail->size() - 16);
-  }
+  const size_t out_len = otoha_record_recent_ascii_tail(
+      buf, init_len, sizeof(buf), committed_ascii.data(), committed_ascii.size());
+  tail->assign(buf, out_len);
 }
 
 bool is_protocol_colon_prefix(const std::string& recent_ascii_tail) {
-  if (recent_ascii_tail.empty()) return false;
-  static constexpr std::array<const char*, 12> kSchemes = {
-      "http", "https", "ftp", "ftps", "ssh", "file", "ws", "wss", "mailto", "magnet", "data",
-      "localhost",
-  };
-  for (const char* scheme : kSchemes) {
-    if (recent_ascii_tail == scheme) {
-      return true;
-    }
-  }
-  return false;
+  return otoha_is_protocol_colon_prefix(recent_ascii_tail.data(), recent_ascii_tail.size());
 }
 
 std::pair<std::string, size_t> compute_preedit_display_and_cursor(const std::string& tail,
                                                                   const std::string& display_tail,
                                                                   size_t rel_cursor) {
-  const size_t clamped = std::min(rel_cursor, tail.size());
-  if (display_tail.empty()) {
-    return {tail, clamped};
-  }
-  if (clamped == tail.size()) {
-    return {display_tail, display_tail.size()};
-  }
-  size_t i = 0;
-  size_t j = 0;
-  size_t mapped_cursor = 0;
-  bool cursor_recorded = false;
-  while (i < tail.size() || j < display_tail.size()) {
-    if (!cursor_recorded && i == clamped) {
-      mapped_cursor = j;
-      cursor_recorded = true;
-    }
-    if (j < display_tail.size() && display_tail[j] == '\'' &&
-        (i >= tail.size() || tail[i] != '\'')) {
-      ++j;
-      continue;
-    }
-    if (i >= tail.size() || j >= display_tail.size() || tail[i] != display_tail[j]) {
-      return {tail, clamped};
-    }
-    ++i;
-    ++j;
-  }
-  if (!cursor_recorded) {
-    mapped_cursor = j;
-  }
-  return {display_tail, mapped_cursor};
+  const size_t cap = std::max(tail.size(), display_tail.size()) + 1;
+  std::string out(cap, '\0');
+  const OtohaPreeditCursorResult res = otoha_compute_preedit_display_and_cursor(
+      tail.data(), tail.size(), display_tail.data(), display_tail.size(), rel_cursor, out.data(),
+      cap);
+  out.resize(res.display_len);
+  return {std::move(out), res.mapped_cursor};
 }
 
 size_t clamp_utf8_boundary(const std::string& text, size_t byte_limit) {
-  size_t clamped = std::min(byte_limit, text.size());
-  while (clamped > 0 && clamped < text.size() &&
-         (static_cast<unsigned char>(text[clamped]) & 0xC0) == 0x80) {
-    --clamped;
-  }
-  return clamped;
+  return otoha_clamp_utf8_boundary(text.data(), text.size(), byte_limit);
 }
 
 size_t utf8_prefix_to_utf16_len(const std::string& s, size_t byte_len) {
-  const size_t limit = clamp_utf8_boundary(s, byte_len);
-  size_t i = 0;
-  size_t u16 = 0;
-  while (i < limit) {
-    const unsigned char c = static_cast<unsigned char>(s[i]);
-    if (c < 0x80) {
-      i += 1;
-      u16 += 1;
-    } else if ((c & 0xE0) == 0xC0) {
-      i += 2;
-      u16 += 1;
-    } else if ((c & 0xF0) == 0xE0) {
-      i += 3;
-      u16 += 1;
-    } else if ((c & 0xF8) == 0xF0) {
-      i += 4;
-      u16 += 2;
-    } else {
-      i += 1;
-      u16 += 1;
-    }
-  }
-  return u16;
+  return otoha_utf8_prefix_to_utf16_len(s.data(), s.size(), byte_len);
 }
 
 }  // namespace otoha

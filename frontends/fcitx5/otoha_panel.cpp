@@ -14,12 +14,27 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/text.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <ctime>
 #include <type_traits>
 
 namespace otoha::fcitx5_addon {
 namespace {
+
+/// 运行时动态探测 libFcitx5Core 是否导出 CandidateWord::setComment（Fcitx5 5.1.8+）。
+bool trySetCandidateCommentRuntime(fcitx::CandidateWord* word, const std::string& comment) {
+  if (!word || comment.empty()) return false;
+  using SetCommentFn = void (*)(fcitx::CandidateWord*, fcitx::Text);
+  static const SetCommentFn fn = []() -> SetCommentFn {
+    void* sym = ::dlsym(RTLD_DEFAULT, "_ZN5fcitx13CandidateWord10setCommentENS_4TextE");
+    return reinterpret_cast<SetCommentFn>(sym);
+  }();
+  if (!fn) return false;
+  fn(word, fcitx::Text(comment));
+  return true;
+}
 
 /// 按神经预测下划线字节数构造带分段下划线格式的 Fcitx5 Text。
 fcitx::Text buildCandidateText(const std::string& text, size_t ul_bytes) {
@@ -39,13 +54,12 @@ fcitx::Text buildCandidateText(const std::string& text, size_t ul_bytes) {
 /// 支持神经下划线与鼠标点选的原生候选词条。
 class OtohaCandidateWord final : public fcitx::CandidateWord {
  public:
-  OtohaCandidateWord(OtohaEngine* engine, size_t index, const ComposedItem& item,
-                     bool show_underline)
-      : fcitx::CandidateWord(
-            buildCandidateText(item.text, show_underline ? item.underline_bytes : 0)),
+  OtohaCandidateWord(OtohaEngine* engine, size_t index, const std::string& text,
+                     const std::string& comment, size_t underline_bytes, bool show_underline)
+      : fcitx::CandidateWord(buildCandidateText(text, show_underline ? underline_bytes : 0)),
         engine_(engine),
         index_(index) {
-    attachComment(item.comment);
+    attachComment(comment);
   }
 
   void select(fcitx::InputContext* ic) const override {
@@ -58,11 +72,10 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
   template <typename Base = fcitx::CandidateWord>
   void attachComment(const std::string& comment) {
     if (comment.empty()) return;
-    // Fcitx5 5.1.8+ 提供独立 comment 字段；5.1.7 回退拼接到候选尾部显示
     if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
                                           fcitx::Text>) {
       this->Base::setComment(fcitx::Text(comment));
-    } else {
+    } else if (!trySetCandidateCommentRuntime(this, comment)) {
       fcitx::Text merged = this->text();
       merged.append(" " + comment, fcitx::TextFormatFlag::NoFlag);
       this->setText(std::move(merged));
@@ -77,38 +90,25 @@ class OtohaCandidateWord final : public fcitx::CandidateWord {
 
 void OtohaEngine::showNotice(fcitx::InputContext* ic, OtohaState* st, const std::string& label,
                              const std::string& comment) {
+  if (!st || !st->fsm_) return;
   st->cancelHintTimer();
-  st->candidates_.clear();
-  st->sentence_count_ = 0;
-  st->cycle_index_ = 0;
-  st->hint_eligible_ = false;
-  st->hint_revealed_ = false;
-  st->readonly_notice_ = true;
-  st->display_preedit_ = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-  st->prev_syllable_cut_ = 0;
-  st->has_prev_syllable_cut_ = false;
-
-  ComposedItem item;
-  item.text = label;
-  item.comment = comment;
-  item.preedit = st->raw_.substr(std::min(st->seg_start_, st->raw_.size()));
-  item.source = "otoha_notice";
-  item.start = st->seg_start_;
-  item.end = st->raw_.size();
-  item.underline_bytes = 0;
-  st->candidates_.push_back(std::move(item));
+  otoha_fsm_apply_readonly_notice(st->fsm_, label.data(), label.size(), comment.data(),
+                                  comment.size());
   renderPanel(ic, st);
 }
 
 void OtohaEngine::scheduleHintTimer(fcitx::InputContext* ic, OtohaState* st) {
+  if (!st || !st->fsm_) return;
   st->cancelHintTimer();
-  if (!st->hint_eligible_ || st->hint_revealed_ || st->hint_delay_ms_ <= 0 ||
-      st->cycle_index_ != 0 || st->raw_.empty()) {
+  OtohaFsmStateSummary sum{};
+  if (!otoha_fsm_state_summary(st->fsm_, &sum)) return;
+  if (!sum.hint_eligible || sum.hint_revealed || sum.hint_delay_ms <= 0 || sum.cycle_index != 0 ||
+      !sum.is_composing) {
     return;
   }
   const uint64_t target_gen = st->hint_generation_;
   const uint64_t delay_us =
-      static_cast<uint64_t>(std::clamp(st->hint_delay_ms_, 1, 2000)) * 1000ULL;
+      static_cast<uint64_t>(std::clamp(sum.hint_delay_ms, 1, 2000)) * 1000ULL;
   auto ic_ref = ic->watch();
   st->hint_timer_ = instance_->eventLoop().addTimeEvent(
       CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + delay_us, 10000,
@@ -116,14 +116,12 @@ void OtohaEngine::scheduleHintTimer(fcitx::InputContext* ic, OtohaState* st) {
         auto* target_ic = ic_ref.get();
         if (!target_ic) return true;
         auto* target_st = target_ic->propertyFor(&factory_);
-        if (!target_st || target_st->hint_generation_ != target_gen) return true;
-        if (target_st->raw_.empty() || !target_st->hint_eligible_ || target_st->hint_revealed_ ||
-            target_st->cycle_index_ != 0) {
+        if (!target_st || !target_st->fsm_ || target_st->hint_generation_ != target_gen) {
           return true;
         }
-        target_st->hint_revealed_ = true;
-        target_st->saw_hint_shown_ = true;
-        composeAndRender(target_ic, target_st, true);
+        if (otoha_fsm_on_hint_timer_fired(target_st->fsm_)) {
+          composeAndRender(target_ic, target_st, true);
+        }
         return true;
       });
 }
@@ -131,28 +129,38 @@ void OtohaEngine::scheduleHintTimer(fcitx::InputContext* ic, OtohaState* st) {
 void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
   auto& panel = ic->inputPanel();
   panel.reset();
-  if (st->raw_.empty()) {
+  if (!st || !st->fsm_) {
     ic->updatePreedit();
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
     return;
   }
 
-  const size_t seg_start = std::min(st->seg_start_, st->raw_.size());
-  const std::string tail = st->raw_.substr(seg_start);
-  const size_t clamped_cursor = std::clamp(st->cursor_, seg_start, st->raw_.size());
-  const auto [vis_tail, tail_cursor] =
-      otoha::compute_preedit_display_and_cursor(tail, st->display_preedit_, clamped_cursor - seg_start);
+  OtohaFsmStateSummary sum{};
+  if (!otoha_fsm_state_summary(st->fsm_, &sum) || !sum.is_composing) {
+    ic->updatePreedit();
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    return;
+  }
+
+  const std::string raw = viewToString(otoha_fsm_raw_view(st->fsm_));
+  const std::string confirmed = viewToString(otoha_fsm_confirmed_view(st->fsm_));
+  const std::string display_preedit = viewToString(otoha_fsm_display_preedit_view(st->fsm_));
+
+  const size_t seg_start = std::min(sum.seg_start, raw.size());
+  const std::string tail = raw.substr(seg_start);
+  const size_t clamped_cursor = std::clamp(sum.cursor, seg_start, raw.size());
+  const auto [vis_tail, tail_cursor] = otoha::compute_preedit_display_and_cursor(
+      tail, display_preedit, clamped_cursor - seg_start);
   const bool use_inline =
       cfg_.inline_preedit && ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
 
   fcitx::Text preedit;
-  if (!st->confirmed_.empty()) {
-    preedit.append(st->confirmed_, fcitx::TextFormatFlag::NoFlag);
+  if (!confirmed.empty()) {
+    preedit.append(confirmed, fcitx::TextFormatFlag::NoFlag);
   }
-  // 浮窗内固定展示时去除冗余整段下划线，仅在显式开启行内预编辑时保留下划线以区分正文。
   preedit.append(vis_tail,
                  use_inline ? fcitx::TextFormatFlag::Underline : fcitx::TextFormatFlag::NoFlag);
-  preedit.setCursor(static_cast<int>(st->confirmed_.size() + tail_cursor));
+  preedit.setCursor(static_cast<int>(confirmed.size() + tail_cursor));
 
   if (use_inline) {
     panel.setClientPreedit(preedit);
@@ -174,25 +182,35 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
                            : fcitx::CandidateLayoutHint::Horizontal);
   clist->setCursorPositionAfterPaging(fcitx::CursorPositionAfterPaging::ResetToFirst);
 
-  for (size_t i = 0; i < st->candidates_.size(); ++i) {
-    if (st->readonly_notice_) {
+  for (size_t i = 0; i < sum.candidates_len; ++i) {
+    OtohaFsmCandidateView cv{};
+    if (!otoha_fsm_candidate_at(st->fsm_, i, &cv)) continue;
+    const std::string text = viewToString(cv.text);
+    const std::string comment = viewToString(cv.comment);
+    if (sum.readonly_notice) {
       if constexpr (std::is_constructible_v<fcitx::DisplayOnlyCandidateWord, fcitx::Text,
                                             fcitx::Text>) {
-        clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(st->candidates_[i].text),
-                                                       fcitx::Text(st->candidates_[i].comment));
+        clist->append<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(text), fcitx::Text(comment));
       } else {
-        fcitx::Text merged(st->candidates_[i].text);
-        if (!st->candidates_[i].comment.empty()) {
-          merged.append(" " + st->candidates_[i].comment, fcitx::TextFormatFlag::NoFlag);
+        auto word = std::make_unique<fcitx::DisplayOnlyCandidateWord>(fcitx::Text(text));
+        if (!comment.empty() && !trySetCandidateCommentRuntime(word.get(), comment)) {
+          fcitx::Text merged(text);
+          merged.append(" " + comment, fcitx::TextFormatFlag::NoFlag);
+          word = std::make_unique<fcitx::DisplayOnlyCandidateWord>(std::move(merged));
         }
-        clist->append<fcitx::DisplayOnlyCandidateWord>(std::move(merged));
+        clist->append(std::move(word));
       }
     } else {
-      clist->append<OtohaCandidateWord>(this, i, st->candidates_[i], cfg_.candidate_underline);
+      clist->append<OtohaCandidateWord>(this, i, text, comment, cv.underline_bytes,
+                                        cfg_.candidate_underline);
     }
   }
   if (!clist->empty()) {
-    clist->setGlobalCursorIndex(0);
+    const int total = clist->totalSize();
+    const int sel = (total > 0) ? std::min<int>(static_cast<int>(sum.selected_idx), total - 1) : 0;
+    const int page = (page_size > 0) ? (sel / page_size) : 0;
+    clist->setPage(page);
+    clist->setGlobalCursorIndex(sel);
     panel.setCandidateList(std::move(clist));
   }
 

@@ -14,7 +14,7 @@ fi
 
 # 回退清理：即使 otohactl 已被提前移除，也确保卸载并删除 LaunchAgent plist
 GUI_DOMAIN="gui/$(id -u)"
-for label in space.xyber-nova.otoha.updater space.xyber-nova.otoha.runtime; do
+for label in space.xyber-nova.otoha.updater space.xyber-nova.otoha.runtime space.xyber-nova.otoha.studio; do
   launchctl bootout "${GUI_DOMAIN}/${label}" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/LaunchAgents/${label}.plist"
 done
@@ -24,7 +24,7 @@ pkill -x otoha-runtime 2>/dev/null || true
 sleep 0.2
 
 rm -rf "$HOME/Library/Input Methods/Otoha.app"
-rm -f "$HOME/.local/bin/otoha-runtime" "$HOME/.local/bin/otohactl"
+rm -f "$HOME/.local/bin/otoha-runtime" "$HOME/.local/bin/otohactl" "$HOME/.local/bin/otoha-studio"
 rm -f "$HOME/Library/Caches/otoha/worker.sock"
 rm -f "/tmp/otoha-$(id -u)/worker.sock" "/tmp/otoha/worker.sock"
 

@@ -10,6 +10,7 @@
 #include <rime/translator.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace otoha::weasel {
@@ -107,6 +108,9 @@ class OtohaTranslator : public rime::Translator {
     const bool is_sensitive = st.sensitive || prop_sensitive;
     if (is_sensitive) {
       g_rt.sync_privacy(st, true, false);
+      if (g_rt.ctx_store) {
+        otoha_ctx_store_clear_session(g_rt.ctx_store, app.data(), app.size(), st.wire_id);
+      }
       st.clear_all();
       return nullptr;
     }
@@ -119,6 +123,9 @@ class OtohaTranslator : public rime::Translator {
     const bool is_excluded = g_rt.cfg.is_app_excluded(app);
     g_rt.sync_privacy(st, false, is_excluded);
     if (is_excluded) {
+      if (g_rt.ctx_store) {
+        otoha_ctx_store_clear_session(g_rt.ctx_store, app.data(), app.size(), st.wire_id);
+      }
       st.clear_all();
       return nullptr;
     }
@@ -155,14 +162,62 @@ class OtohaTranslator : public rime::Translator {
              {"allow_hint", req_allow_hint},
              {"client_config_version", g_rt.config_version}};
     if (!app.empty()) msg["app"] = app;
+    if (g_rt.is_context_allowed(app, is_sensitive)) {
+      if (auto* store = g_rt.ensure_ctx_store()) {
+        char ctx_buf[512];
+        size_t ctx_len = 0;
+        const bool want_trace = g_rt.cfg.trace_capture_active && !g_rt.cfg.privacy_mode &&
+                                !is_sensitive && !g_rt.cfg.is_stats_excluded(app);
+        if (!st.ctx_frozen && segment.start == 0) {
+          // 优先读取宿主可选传入的 TSF 光标前正文属性；未传入时走纯键盘双段池与仲裁
+          std::string host_prop = ctx->get_property("otoha_surrounding_left");
+          const bool has_host = !host_prop.empty() ||
+                                ctx->get_property("otoha_surrounding_valid") == "1";
+          if (want_trace) {
+            ctx_len = otoha_ctx_store_begin_sentence_traced(
+                store, app.data(), app.size(), st.wire_id, has_host,
+                has_host ? host_prop.data() : nullptr, has_host ? host_prop.size() : 0, 0, ctx_buf,
+                sizeof(ctx_buf));
+            OtohaContextTraceOut tr{};
+            if (otoha_ctx_store_read_last_trace(store, &tr)) {
+              std::string host_right = ctx->get_property("otoha_surrounding_right");
+              msg["trace_context"] = otoha::build_trace_context_json(tr, &host_right);
+              otoha::zeroize_string(host_right);
+            }
+            std::memset(&tr, 0, sizeof(tr));
+          } else {
+            ctx_len = otoha_ctx_store_begin_sentence(
+                store, app.data(), app.size(), st.wire_id, has_host,
+                has_host ? host_prop.data() : nullptr, has_host ? host_prop.size() : 0, 0, ctx_buf,
+                sizeof(ctx_buf));
+          }
+          otoha::zeroize_string(host_prop);
+          st.ctx_frozen = true;
+        } else {
+          ctx_len = otoha_ctx_store_get_frozen(store, app.data(), app.size(), st.wire_id, ctx_buf,
+                                               sizeof(ctx_buf));
+        }
+        if (ctx_len > 0) {
+          msg["context_before_cursor"] = std::string(ctx_buf, ctx_len);
+          std::fill_n(ctx_buf, ctx_len, '\0');
+        }
+      }
+    }
 
     std::string payload = msg.dump();
     std::string reply_line;
     const int timeout_ms = otoha::IpcClient::sync_timeout_ms_for_syllables(
         std::max<size_t>(2, input.size() / 2));
-    const bool ok = g_rt.ipc.roundtrip(payload, &reply_line, timeout_ms);
+    const otoha::IpcStatus ipc_st = g_rt.ipc.roundtrip_ex(payload, &reply_line, timeout_ms);
     otoha::zeroize_string(payload);
-    if (!ok) {
+    if (ipc_st == otoha::IpcStatus::TimedOut) {
+      otoha::zeroize_string(reply_line);
+      g_rt.on_disconnect();
+      st.reset_cycle();
+      return build_notice_translation(segment, input, otoha::kBusyType, otoha::kBusyLabel,
+                                      otoha::kBusyComment);
+    }
+    if (ipc_st != otoha::IpcStatus::Ok) {
       otoha::zeroize_string(reply_line);
       g_rt.on_disconnect();
       st.reset_cycle();
@@ -173,7 +228,7 @@ class OtohaTranslator : public rime::Translator {
       J res = J::parse(reply_line);
       otoha::zeroize_string(reply_line);
       if (res.value("version", 0) != 1 || res.value("request", uint64_t(0)) != req_id) {
-        g_rt.ipc.disconnect(250000ULL);
+        g_rt.ipc.disconnect(otoha_ipc_disconnect_cooldown_us());
         g_rt.on_disconnect();
         st.reset_cycle();
         return build_offline_translation(segment, input);
@@ -281,7 +336,8 @@ class OtohaTranslator : public rime::Translator {
           const std::string own_preedit = (c_end >= segment.end) ? display_preedit : cand_preedit;
           auto cand = rime::New<OtohaCandidate>(
               source, c_start, c_end, text, comment, std::move(cand_preedit),
-              std::move(canonical_text), std::move(learned_pinyin_key), std::move(learned_word));
+              std::move(canonical_text), std::move(learned_pinyin_key), std::move(learned_word),
+              ul_bytes);
           cand->set_preedit(own_preedit);
           cand->set_quality(quality);
           quality -= 1.0;

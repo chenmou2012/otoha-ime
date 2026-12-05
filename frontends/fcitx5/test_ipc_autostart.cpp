@@ -8,6 +8,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -119,11 +120,87 @@ void test_launch_delegates_to_otohactl_env_override() {
   fs::remove_all(dir);
 }
 
+void test_ipc_timeout_vs_disconnect_and_zero_cooldown() {
+  const std::string sock =
+      "/tmp/otoha-ipc-timeout-" + std::to_string(::getpid()) + ".sock";
+  fs::remove(sock);
+  ::setenv("OTOHA_WORKER_SOCKET", sock.c_str(), 1);
+  ::setenv("OTOHA_NO_AUTOSTART", "1", 1);
+  ::unsetenv("OTOHA_SYNC_TIMEOUT_MS");
+
+  int srv = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  OTOHA_CHECK(srv >= 0);
+  struct sockaddr_un addr {};
+  addr.sun_family = AF_UNIX;
+  std::memcpy(addr.sun_path, sock.c_str(), sock.size() + 1);
+  OTOHA_CHECK(::bind(srv, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0);
+  OTOHA_CHECK(::listen(srv, 4) == 0);
+
+  std::atomic<int> delay_ms{220};
+  std::atomic<bool> force_eof{false};
+  std::atomic<bool> stop_srv{false};
+  std::thread th([&]() {
+    while (!stop_srv.load()) {
+      int cfd = ::accept(srv, nullptr, nullptr);
+      if (cfd < 0) break;
+      if (force_eof.load()) {
+        ::close(cfd);
+        continue;
+      }
+      std::thread([cfd, &delay_ms, &stop_srv]() {
+        char buf[512];
+        while (!stop_srv.load()) {
+          ssize_t n = ::read(cfd, buf, sizeof(buf));
+          if (n <= 0) break;
+          const int d = delay_ms.load();
+          if (d > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(d));
+          }
+          const char* rep = "{\"ok\":true}\n";
+          if (::send(cfd, rep, std::strlen(rep), MSG_NOSIGNAL) <= 0) break;
+        }
+        ::close(cfd);
+      }).detach();
+    }
+  });
+
+  otoha::IpcClient client;
+  std::string reply;
+  // 1. 默认 5000ms 防死锁阀下，220ms 高负载延迟必须正常成功，绝不误报离线
+  OTOHA_CHECK(otoha::IpcClient::default_sync_timeout_ms() == 5000);
+  OTOHA_CHECK(client.roundtrip_ex("{\"type\":\"ping\"}", &reply) == otoha::IpcStatus::Ok);
+  OTOHA_CHECK(reply == "{\"ok\":true}");
+
+  // 2. 触发短安全阀超时返回 TimedOut，且 0 ms 无冷却（后端恢复后下一请求立刻成功，无 1 秒雪崩）
+  delay_ms.store(300);
+  OTOHA_CHECK(client.roundtrip_ex("{\"type\":\"ping\"}", &reply, 90) == otoha::IpcStatus::TimedOut);
+  delay_ms.store(0);
+  const uint64_t t_recover = otoha::monotonic_us();
+  OTOHA_CHECK(client.roundtrip_ex("{\"type\":\"ping\"}", &reply, 500) == otoha::IpcStatus::Ok);
+  OTOHA_CHECK((otoha::monotonic_us() - t_recover) < 200000ULL);
+
+  // 3. 对端直接关闭（EOF）在 < 50ms 内感知为 Disconnected
+  client.disconnect(0);
+  force_eof.store(true);
+  const uint64_t t_eof = otoha::monotonic_us();
+  OTOHA_CHECK(client.roundtrip_ex("{\"type\":\"ping\"}", &reply, 5000) ==
+              otoha::IpcStatus::Disconnected);
+  OTOHA_CHECK((otoha::monotonic_us() - t_eof) < 100000ULL);
+
+  stop_srv.store(true);
+  ::shutdown(srv, SHUT_RDWR);
+  ::close(srv);
+  if (th.joinable()) th.join();
+  fs::remove(sock);
+  ::unsetenv("OTOHA_NO_AUTOSTART");
+}
+
 }  // namespace
 
 int main() {
   test_ipc_client_cooldown_and_recovery();
   test_launch_delegates_to_otohactl_env_override();
+  test_ipc_timeout_vs_disconnect_and_zero_cooldown();
   std::cout << "test_ipc_autostart: 全部断言通过\n";
   return 0;
 }

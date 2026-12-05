@@ -28,6 +28,13 @@ struct OtohaMacOSSmokeTest {
         assertEqual(OtohaText.mapPunctuation("\"", doubleQuoteOpen: &dq, singleQuoteOpen: &sq), "”", "右双引号")
         assertEqual(OtohaText.mapPunctuation("'", doubleQuoteOpen: &dq, singleQuoteOpen: &sq), "‘", "左单引号")
         assertEqual(OtohaText.mapPunctuation("'", doubleQuoteOpen: &dq, singleQuoteOpen: &sq), "’", "右单引号")
+        assertEqual(OtohaText.mapPunctuation("{", doubleQuoteOpen: &dq, singleQuoteOpen: &sq), "「", "左单直角引号")
+        assertEqual(OtohaText.mapPunctuation("}", doubleQuoteOpen: &dq, singleQuoteOpen: &sq), "」", "右单直角引号")
+        assertEqual(OtohaText.mapPunctuation("{", doubleQuoteOpen: &dq, singleQuoteOpen: &sq, bracePunctMode: 1), "『", "左双直角引号")
+        assertEqual(OtohaText.mapPunctuation("}", doubleQuoteOpen: &dq, singleQuoteOpen: &sq, bracePunctMode: 1), "』", "右双直角引号")
+        assertEqual(OtohaText.mapPunctuation("{", doubleQuoteOpen: &dq, singleQuoteOpen: &sq, bracePunctMode: 2), nil, "半角花括号透传")
+        assertTrue(OtohaText.isEqSymbolPanel("=fh"), "符号面板识别")
+        assertTrue(!OtohaText.isEqSymbolPanel("=100km>mi"), "非符号面板区分")
         assertEqual(OtohaText.firstChar("音羽输入法"), "音", "以词定字首字")
         assertEqual(OtohaText.lastChar("音羽输入法"), "法", "以词定字末字")
         assertEqual(OtohaText.utf16LengthForUtf8Prefix("你好世界", byteLimit: 6), 2, "UTF-8 6 字节对应前 2 个汉字")
@@ -67,9 +74,9 @@ struct OtohaMacOSSmokeTest {
         ])
         assertTrue(cfgCheck.excludedApps.contains("keepassxc"), "隐私直通应用解码")
         assertTrue(cfgCheck.statsExcludedApps.contains("wechat"), "仅排除统计应用解码")
-        assertTrue(OtohaText.appIdMatches("com.apple.Terminal", rule: "Terminal"), "Bundle ID 末段匹配")
-        assertTrue(OtohaText.appIdMatches("WindowsTerminal.exe", rule: "windowsterminal"), ".exe 归一化匹配")
-        assertTrue(!OtohaText.appIdMatches("com.apple.Notes", rule: "Terminal"), "非匹配应用返回 false")
+        assertTrue(OtohaText.appIdMatches("Terminal", "com.apple.Terminal"), "Bundle ID 末段匹配")
+        assertTrue(OtohaText.appIdMatches("windowsterminal", "WindowsTerminal.exe"), ".exe 归一化匹配")
+        assertTrue(!OtohaText.appIdMatches("Terminal", "com.apple.Notes"), "非匹配应用返回 false")
 
         // 2. 端到端 IPC 冒烟测试（由命令行传入 --runtime <path> 时执行）
         let args = CommandLine.arguments

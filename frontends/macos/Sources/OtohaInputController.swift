@@ -46,13 +46,14 @@ final class OtohaInputController: IMKInputController {
     var appActivatedTime: TimeInterval = 0
     var appHadInput: Bool = false
     var pendingEarlySwitch: Int = 0
-    var enTurnChars: Int = 0
-    var enTurnLastTime: TimeInterval = 0
+    var enTurn = OtohaEnTurnState(chars: 0, last_us: 0)
 
     // 隐私同步与零明文计数
     var syncedPrivacyEpoch: UInt64 = 0
     var lastSensitive: Bool = false
     var lastExcluded: Bool = false
+    var ctxFrozen: Bool = false
+    var sawSelectAll: Bool = false
     var keystrokes: UInt64 = 0
     var backspaces: UInt64 = 0
     var tabCycles: UInt64 = 0
@@ -100,6 +101,13 @@ final class OtohaInputController: IMKInputController {
             shared.activeController = nil
         }
         flushEnTurnIfPending()
+        if let store = shared.ctxStore {
+            let appId = activeAppId.isEmpty ? clientBundleId(client) : activeAppId
+            appId.withCString { aPtr in
+                otoha_ctx_store_focus_out(store, aPtr, appId.utf8.count, wireId, 0)
+            }
+        }
+        sawSelectAll = false
         activeAppId.removeAll()
         appActivatedTime = 0
         appHadInput = false
@@ -115,11 +123,10 @@ final class OtohaInputController: IMKInputController {
     }
 
     func flushEnTurnIfPending() {
-        guard enTurnChars > 0 else { return }
-        let chars = enTurnChars
+        guard enTurn.chars > 0 else { return }
+        let chars = enTurn.chars
         let strong = (pendingEarlySwitch == 1)
-        enTurnChars = 0
-        enTurnLastTime = 0
+        _ = otoha_en_turn_flush(&enTurn)
         if chars >= 2 || (strong && chars >= 1) {
             pendingEarlySwitch = 0
             appHadInput = true
@@ -142,11 +149,22 @@ final class OtohaInputController: IMKInputController {
         lastKeyWasDigit = false
 
         _ = shared.ensureSynced(forcePoll: false)
+        let prevAppId = activeAppId
         let appId = clientBundleId(client)
+        if let store = shared.ctxStore, !prevAppId.isEmpty, prevAppId != appId {
+            prevAppId.withCString { pPtr in
+                otoha_ctx_store_focus_out(store, pPtr, prevAppId.utf8.count, wireId, 0)
+            }
+        }
         let sensitive = isSensitiveInput()
         let excluded = isExcludedApp(appId)
         syncPrivacy(sensitive: sensitive, excluded: excluded)
         if appId.isEmpty || sensitive || excluded {
+            if let store = shared.ctxStore, (sensitive || excluded) {
+                appId.withCString { aPtr in
+                    otoha_ctx_store_clear_session(store, aPtr, appId.utf8.count, wireId)
+                }
+            }
             activeAppId.removeAll()
             appActivatedTime = 0
             appHadInput = false
@@ -164,13 +182,13 @@ final class OtohaInputController: IMKInputController {
 
         if forceChinese {
             // 用户从外部输入源（如 ABC）显式切入 Otoha，强制进入中文拼音态并刷新 10 分钟手动记忆，
-            // 避免陷入 ABC ↔ Otoha（英）循环。
+            // 避免陷入 ABC ↔ Otoha（英）循环；后续上屏按普通中文回合上报，不误触强纠偏。
             shared.asciiMode = false
             shared.recordManualAppMode(appId: appId, asciiMode: false)
-            pendingEarlySwitch = -1
         } else if let targetAscii = shared.resolveInitialAsciiMode(appId: appId) {
             shared.asciiMode = targetAscii
         }
+        shared.sendContextWarmup(appId: appId, wireId: wireId, sensitive: sensitive)
     }
 
     /// 处理分布式输入源切换通知略晚于 activateServer 到达的情形：若用户尚未键入内容，立即复位为中文态并弹出「中」气泡。
@@ -184,7 +202,6 @@ final class OtohaInputController: IMKInputController {
                 shared.asciiMode = false
                 if !appId.isEmpty {
                     shared.recordManualAppMode(appId: appId, asciiMode: false)
-                    pendingEarlySwitch = -1
                 }
             }
         }
@@ -196,12 +213,11 @@ final class OtohaInputController: IMKInputController {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - shared.pendingInputSourceSwitchTime <= 0.6 else { return }
         shared.pendingInputSourceSwitchTime = 0
-        let client = activeClient ?? self.client()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
             guard let self = self, self.shared.activeController === self, self.raw.isEmpty else {
                 return
             }
-            let targetClient = client ?? self.activeClient ?? self.client()
+            let targetClient = self.activeClient ?? self.client()
             let anchor = self.queryAnchorRect(client: targetClient)
             self.shared.modeToast.show(
                 label: self.shared.asciiMode ? "英" : "中",
@@ -214,8 +230,44 @@ final class OtohaInputController: IMKInputController {
     override func commitComposition(_ sender: Any!) {
         let client = (sender as? (any IMKTextInput)) ?? activeClient
         if !raw.isEmpty {
+            let pureRawAscii = confirmed.isEmpty
             let tail = rawSuffix(from: segStart)
-            let text = confirmed.isEmpty ? raw : (confirmed + tail)
+            let text = pureRawAscii ? raw : (confirmed + tail)
+            let canonicalText = pureRawAscii ? raw : (confirmedCanonicalPrefix() + tail)
+            let appId = clientBundleId(client)
+            let hasHanzi = OtohaText.hasAnyHanzi(text)
+            if !pureRawAscii && hasHanzi {
+                let strongZh = (pendingEarlySwitch == -1)
+                pendingEarlySwitch = 0
+                appHadInput = true
+                shared.reportAppModeEvent(
+                    appId: activeAppId,
+                    sensitive: isSensitiveInput(),
+                    isEn: false,
+                    strong: strongZh
+                )
+            }
+            if let store = shared.ctxStore, isContextAllowed(appId: appId), !text.isEmpty {
+                let ctxCommit = canonicalText.isEmpty ? text : canonicalText
+                appId.withCString { aPtr in
+                    ctxCommit.withCString { tPtr in
+                        otoha_ctx_store_on_commit(
+                            store, aPtr, appId.utf8.count, wireId,
+                            tPtr, ctxCommit.utf8.count, false, hasHanzi, 0
+                        )
+                    }
+                }
+            }
+            // 切焦点/强制提交已有输入时同步收尾输入追踪回合，避免遗漏待落盘记录。
+            sendTraceCommit(
+                appId: appId,
+                commitKind: "raw_ascii",
+                committedText: text,
+                canonicalText: (canonicalText != text) ? canonicalText : nil,
+                candidateIndex: nil,
+                wasTop1: false,
+                picked: nil
+            )
             clearSession(client: client, sendClear: true)
             insertCommitted(text, client: client)
         } else {
@@ -271,7 +323,7 @@ final class OtohaInputController: IMKInputController {
         }
         shared.asciiMode.toggle()
         lastKeyWasDigit = false
-        resetQuotes()
+        // 同窗口内临时切英文再切回中文（如输入「“Word”」）保留引号配对状态，与 Linux/Windows 端对齐。
         recentAsciiTail.removeAll()
         let appId = activeAppId.isEmpty ? clientBundleId(client) : activeAppId
         if !appId.isEmpty && !isSensitiveInput() && !isExcludedApp(appId) {
@@ -337,14 +389,51 @@ final class OtohaInputController: IMKInputController {
         backspaces = 0
         tabCycles = 0
         sawHintShown = false
+        ctxFrozen = false
+    }
+
+    func isContextAllowed(appId: String) -> Bool {
+        guard shared.ctxStore != nil,
+              shared.config.contextDisambiguationEnabled,
+              !shared.config.privacyMode,
+              !isSensitiveInput(),
+              !isExcludedApp(appId)
+        else { return false }
+        return true
+    }
+
+    /// 按 macOS UTF-16 码元单位采集光标左侧（选区起点 `sel.location` 左侧）最多 200 码元正文。
+    func extractHostContextLeft(client: (any IMKTextInput)?) -> (hasHost: Bool, text: String) {
+        guard let client = client else { return (false, "") }
+        let sel = client.selectedRange()
+        if sel.location == NSNotFound || sel.length == NSNotFound || sel.location < 0 {
+            return (false, "")
+        }
+        if sel.location == 0 {
+            return (true, "")
+        }
+        let maxUnits = 200
+        let start = (sel.location > maxUnits) ? (sel.location - maxUnits) : 0
+        let len = sel.location - start
+        if let attr = client.attributedSubstring(from: NSRange(location: start, length: len)) {
+            return (true, attr.string)
+        }
+        // 若 start 恰好落在 UTF-16 代理对中间，严格宿主会返回 nil；向右退 1 码元重试。
+        if start > 0 && len > 1,
+           let attr = client.attributedSubstring(from: NSRange(location: start + 1, length: len - 1))
+        {
+            return (true, attr.string)
+        }
+        return (false, "")
     }
 
     func clearSession(client: (any IMKTextInput)?, sendClear: Bool) {
-        let hadRaw = !raw.isEmpty
+        // 退格或前向删除清空 raw 后，ctxFrozen/candidates/confirmed 仍残留上一轮状态，需一并判定以通知后端清理会话缓存。
+        let hadActiveSession = !raw.isEmpty || ctxFrozen || !candidates.isEmpty || !confirmed.isEmpty
         clearCompositionState()
         lastKeyWasDigit = false
         recentAsciiTail.removeAll()
-        if sendClear && hadRaw && shared.ipc.isConnected {
+        if sendClear && hadActiveSession && shared.ipc.isConnected {
             if !shared.ipc.sendOnly(["type": "session_clear", "session": wireId]) {
                 shared.onDisconnect()
             }
@@ -416,10 +505,27 @@ final class OtohaInputController: IMKInputController {
     }
 
     func truncateUtf8(_ s: String, toByteCount count: Int) -> String {
-        let utf8 = s.utf8
-        let clamped = min(max(0, count), utf8.count)
-        let idx = utf8.index(utf8.startIndex, offsetBy: clamped)
-        return String(s[..<idx])
+        let bytes = Array(s.utf8)
+        var clamped = min(max(0, count), bytes.count)
+        while clamped > 0 && clamped < bytes.count && (bytes[clamped] & 0xC0) == 0x80 {
+            clamped -= 1
+        }
+        return String(decoding: bytes.prefix(clamped), as: UTF8.self)
+    }
+
+    func confirmedCanonicalPrefix() -> String {
+        if confirmedPieces.isEmpty {
+            return confirmed
+        }
+        var out = ""
+        for piece in confirmedPieces {
+            if let ct = piece.canonicalText, !ct.isEmpty {
+                out += ct
+            } else {
+                out += piece.text
+            }
+        }
+        return out
     }
 
     func dropConfirmedSuffix(_ piece: String) {

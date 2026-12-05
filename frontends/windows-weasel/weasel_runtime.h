@@ -5,6 +5,7 @@
 
 #include "client_core.h"
 #include "ipc_client.h"
+#include "otoha_session.h"
 #include "preedit_utils.h"
 
 #include <rime/candidate.h>
@@ -32,12 +33,13 @@ class OtohaCandidate final : public rime::SimpleCandidate {
   OtohaCandidate(const std::string& type, size_t start, size_t end, const std::string& text,
                  const std::string& comment, std::string canonical_preedit,
                  std::string canonical_text, std::string learned_pinyin_key = "",
-                 std::string learned_word = "")
+                 std::string learned_word = "", size_t underline_bytes = 0)
       : rime::SimpleCandidate(type, start, end, text, comment),
         canonical_preedit_(std::move(canonical_preedit)),
         canonical_text_(std::move(canonical_text)),
         learned_pinyin_key_(std::move(learned_pinyin_key)),
-        learned_word_(std::move(learned_word)) {}
+        learned_word_(std::move(learned_word)),
+        underline_bytes_(underline_bytes) {}
 
   ~OtohaCandidate() override {
     otoha::zeroize_string(text_);
@@ -53,12 +55,14 @@ class OtohaCandidate final : public rime::SimpleCandidate {
   const std::string& canonical_text() const { return canonical_text_; }
   const std::string& learned_pinyin_key() const { return learned_pinyin_key_; }
   const std::string& learned_word() const { return learned_word_; }
+  size_t underline_bytes() const { return underline_bytes_; }
 
  private:
   std::string canonical_preedit_;
   std::string canonical_text_;
   std::string learned_pinyin_key_;
   std::string learned_word_;
+  size_t underline_bytes_ = 0;
 };
 
 struct RenderedItem {
@@ -77,6 +81,8 @@ struct ContextState {
   bool privacy_synced = false;
   bool last_sensitive = false;
   bool last_excluded = false;
+  bool ctx_frozen = false;
+  bool saw_ctrl_a = false;
   bool last_key_was_digit = false;
   otoha::QuoteState quotes;
   std::string recent_ascii_tail;
@@ -86,8 +92,7 @@ struct ContextState {
   uint64_t app_activated_us = 0;
   bool app_had_input = false;
   int pending_early_switch = 0;
-  uint32_t en_turn_chars = 0;
-  uint64_t en_turn_last_us = 0;
+  OtohaEnTurnState en_turn{};
   bool suppress_mode_observer = false;
 
   // 当前候选渲染缓存（供下划线查询、统一悬浮/行内预编辑、按音节退格与 Tab 整句轮换复用）
@@ -120,6 +125,7 @@ struct ContextState {
   uint64_t tab_cycles = 0;
   bool saw_hint_shown = false;
   bool pending_punct_auto_commit = false;
+  std::string pending_trailing_commit;
 
   ~ContextState() { clear_all(); }
 
@@ -138,26 +144,33 @@ struct GlobalRuntime {
   bool initialized = false;
   otoha::IpcClient ipc;
   bool connected_synced = false;
+  bool has_config_snapshot = false;
   uint64_t config_version = 0;
   uint64_t last_config_poll_us = 0;
   uint64_t next_wire = 1;
   uint64_t next_request = 1;
   otoha::LiveConfig cfg;
+  OtohaContextStore* ctx_store = nullptr;
   std::unordered_map<uintptr_t, ContextState> contexts;
   uintptr_t applying_schema_ctx = 0;
 
-  struct ManualAppMode {
-    bool ascii_mode = false;
-    uint64_t updated_us = 0;
-  };
-  std::unordered_map<std::string, ManualAppMode> manual_app_modes;
+  ~GlobalRuntime() {
+    if (ctx_store) {
+      otoha_ctx_store_free(ctx_store);
+      ctx_store = nullptr;
+    }
+  }
 
+  OtohaContextStore* ensure_ctx_store();
+  bool is_context_allowed(const std::string& app, bool sensitive) const;
+  void send_context_warmup(const std::string& app, uint64_t wire_id, bool sensitive);
   void apply_config_json(const J& c, uint64_t ver);
   void on_disconnect();
   bool ensure_synced(bool force_poll = false);
   void sync_privacy(ContextState& st, bool sensitive, bool excluded);
   void notify_session_clear(uint64_t wire_id);
   void report_app_mode_event(const std::string& app, bool sensitive, bool is_en, bool strong);
+  void report_manual_app_mode(const std::string& app, bool sensitive, bool is_en);
   void flush_en_turn_if_pending(ContextState& st);
   void apply_app_initial_mode(rime::Context* ctx, ContextState& st);
   void handle_focus_out(ContextState& st);

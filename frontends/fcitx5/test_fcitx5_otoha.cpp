@@ -16,6 +16,7 @@
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/standardpath.h>
+#include <fcitx/action.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
@@ -24,6 +25,7 @@
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/userinterfacemanager.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -94,6 +96,10 @@ class MockRuntimeServer {
     smart_number_punct_.store(enabled);
     config_version_.fetch_add(1);
   }
+  void setBracePunctMode(int mode) {
+    brace_punct_mode_.store(mode);
+    config_version_.fetch_add(1);
+  }
   void setVerticalNav(bool vertical) {
     vertical_nav_.store(vertical);
     config_version_.fetch_add(1);
@@ -110,9 +116,24 @@ class MockRuntimeServer {
     learning_enabled_.store(enabled);
     config_version_.fetch_add(1);
   }
+  void setTraceCaptureActive(bool enabled) {
+    trace_capture_active_.store(enabled);
+    config_version_.fetch_add(1);
+  }
+  void setComposeDelayMs(int ms) { compose_delay_ms_.store(ms); }
   int commitStatsCount() const { return commit_stats_count_.load(); }
   int commitLearnCount() const { return commit_learn_count_.load(); }
   int forgetLearnedCount() const { return forget_learned_count_.load(); }
+  int composeTraceCount() const { return compose_trace_count_.load(); }
+  int traceCommitCount() const { return trace_commit_count_.load(); }
+  J lastComposeTrace() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_compose_trace_;
+  }
+  J lastTraceCommit() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_trace_commit_;
+  }
 
   struct RecordedAppModeEvent {
     std::string app;
@@ -168,6 +189,10 @@ class MockRuntimeServer {
                    {"punct_auto_commit", true},
                    {"punct_auto_commit_keys", {",", ".", ";", ":", "!", "?", "\\", "^"}},
                    {"smart_number_punct", smart_number_punct_.load()},
+                   {"brace_punct_mode",
+                    brace_punct_mode_.load() == 1
+                        ? "double_corner"
+                        : (brace_punct_mode_.load() == 2 ? "halfwidth" : "corner")},
                    {"comma_period_paging", false},
                    {"select_char_brackets", true},
                    {"candidate_nav_mode", vertical_nav_.load() ? "vertical" : "horizontal"},
@@ -178,6 +203,8 @@ class MockRuntimeServer {
                    {"stats_enabled", true},
                    {"learning_enabled", learning_enabled_.load()},
                    {"privacy_mode", privacy_mode_.load()},
+                   {"trace_capture_active",
+                    trace_capture_active_.load() && !privacy_mode_.load()},
                    {"auto_app_mode_enabled", true},
                    {"app_mode_overrides", J::object()},
                    {"excluded_apps", J::array()},
@@ -192,6 +219,15 @@ class MockRuntimeServer {
           };
           sendLine(fd, rep.dump());
         } else if (type == "compose") {
+          if (req.contains("trace_context") && req["trace_context"].is_object()) {
+            compose_trace_count_.fetch_add(1);
+            std::lock_guard<std::mutex> lk(mu_);
+            last_compose_trace_ = req["trace_context"];
+          }
+          const int delay_ms = compose_delay_ms_.load();
+          if (delay_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+          }
           const std::string raw = req.value("raw", "");
           const size_t cycle = req.value("cycle_index", size_t(0));
           const uint64_t sid = req.value("session", uint64_t(0));
@@ -213,7 +249,24 @@ class MockRuntimeServer {
             sendLine(fd, rep.dump());
           } else {
             J cands;
-            if (raw == "yy") {
+            if (raw == "=fh") {
+              cands = J::array({
+                  {{"text", "「"},
+                   {"comment", "左单直角引号"},
+                   {"preedit", "=fh"},
+                   {"start", 0},
+                   {"end", raw.size()},
+                   {"source", "otoha_tool"},
+                   {"underline_bytes", 0}},
+                  {{"text", "」"},
+                   {"comment", "右单直角引号"},
+                   {"preedit", "=fh"},
+                   {"start", 0},
+                   {"end", raw.size()},
+                   {"source", "otoha_tool"},
+                   {"underline_bytes", 0}},
+              });
+            } else if (raw == "yy") {
               if (!yinyu_forgotten_.load()) {
                 cands = J::array({
                     {{"text", "音羽"},
@@ -298,6 +351,10 @@ class MockRuntimeServer {
           commit_stats_count_.fetch_add(1);
         } else if (type == "commit_learn") {
           commit_learn_count_.fetch_add(1);
+        } else if (type == "trace_commit") {
+          trace_commit_count_.fetch_add(1);
+          std::lock_guard<std::mutex> lk(mu_);
+          last_trace_commit_ = req;
         } else if (type == "forget_learned_entry") {
           forget_learned_count_.fetch_add(1);
           if (req.value("pinyin_key", "") == "yin yu" && req.value("word", "") == "音羽") {
@@ -308,15 +365,28 @@ class MockRuntimeServer {
         } else if (type == "app_mode_query") {
           const std::string app = req.value("app", "");
           std::string mode = "zh";
+          std::string src = "default";
           {
             std::lock_guard<std::mutex> lk(mu_);
-            auto it = learned_app_modes_.find(app);
-            if (it != learned_app_modes_.end()) {
-              mode = it->second;
+            auto mit = manual_app_modes_.find(app);
+            if (!privacy_mode_.load() && mit != manual_app_modes_.end()) {
+              mode = mit->second;
+              src = "manual";
+            } else {
+              auto it = learned_app_modes_.find(app);
+              if (it != learned_app_modes_.end()) {
+                mode = it->second;
+                src = "learned";
+              }
             }
           }
-          J rep = {{"type", "app_mode_query"}, {"mode", mode}, {"source", "auto"}};
+          J rep = {{"type", "app_mode_query"}, {"mode", mode}, {"source", src}};
           sendLine(fd, rep.dump());
+        } else if (type == "app_mode_manual") {
+          if (!privacy_mode_.load()) {
+            std::lock_guard<std::mutex> lk(mu_);
+            manual_app_modes_[req.value("app", "")] = req.value("mode", "zh");
+          }
         } else if (type == "app_mode_event") {
           std::lock_guard<std::mutex> lk(mu_);
           app_mode_events_.push_back(
@@ -330,7 +400,7 @@ class MockRuntimeServer {
     s.push_back('\n');
     size_t off = 0;
     while (off < s.size()) {
-      ssize_t w = ::write(fd, s.data() + off, s.size() - off);
+      ssize_t w = ::send(fd, s.data() + off, s.size() - off, MSG_NOSIGNAL);
       if (w <= 0) break;
       off += static_cast<size_t>(w);
     }
@@ -341,18 +411,26 @@ class MockRuntimeServer {
   std::atomic<int> active_client_fd_{-1};
   std::atomic<bool> running_{false};
   std::atomic<bool> standby_{false};
+  std::atomic<int> compose_delay_ms_{0};
   std::atomic<bool> smart_number_punct_{true};
+  std::atomic<int> brace_punct_mode_{0};
   std::atomic<bool> vertical_nav_{false};
   std::atomic<bool> stats_exclude_testapp_{false};
   std::atomic<bool> privacy_mode_{false};
   std::atomic<bool> learning_enabled_{true};
+  std::atomic<bool> trace_capture_active_{false};
   std::atomic<int> commit_stats_count_{0};
   std::atomic<int> commit_learn_count_{0};
   std::atomic<int> forget_learned_count_{0};
+  std::atomic<int> compose_trace_count_{0};
+  std::atomic<int> trace_commit_count_{0};
   std::atomic<bool> yinyu_forgotten_{false};
   std::atomic<uint64_t> config_version_{1};
   mutable std::mutex mu_;
+  J last_compose_trace_;
+  J last_trace_commit_;
   std::unordered_map<std::string, std::string> learned_app_modes_;
+  std::unordered_map<std::string, std::string> manual_app_modes_;
   std::vector<RecordedAppModeEvent> app_mode_events_;
   std::thread thread_;
 };
@@ -645,6 +723,98 @@ int main(int argc, char** cli_argv) {
     OTOHA_CHECK(ic->inputPanel().preedit().toString() == "yy");
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
 
+    // 1.15 加密输入诊断语料采集门控：默认关闭时零追踪；开启后随 compose/commit 上报，
+    // 遇到隐私模式或排除应用必须严格零上报。
+    OTOHA_CHECK(server.composeTraceCount() == 0);
+    OTOHA_CHECK(server.traceCommitCount() == 0);
+    server.setTraceCaptureActive(true);
+    // 先发一次组句拉取最新配置（trace_capture_active = true）
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const int tc_base = server.composeTraceCount();
+    const int tcommit_base = server.traceCommitCount();
+
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    // 每轮在首键冻结句首上下文时附带 1 次 trace_context，提交时发 1 次 trace_commit
+    OTOHA_CHECK(server.composeTraceCount() == tc_base + 1);
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_base + 1);
+    {
+      const J tc = server.lastComposeTrace();
+      OTOHA_CHECK(tc.contains("arbitration_rule"));
+      OTOHA_CHECK(tc.contains("ring_history_before"));
+      OTOHA_CHECK(tc.contains("ring_history_after"));
+      OTOHA_CHECK(tc.contains("draft_state_after"));
+      const J ev = server.lastTraceCommit().value("event", J::object());
+      OTOHA_CHECK(ev.value("commit_kind", "") == "candidate");
+      OTOHA_CHECK(ev.value("committed_text", "") == "我是中国人");
+    }
+
+    // 中止（Esc）上报 abort
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_base + 2);
+    OTOHA_CHECK(server.lastTraceCommit().value("event", J::object()).value("commit_kind", "") ==
+                "abort");
+
+    // 组句中按 CapsLock / 裸 Shift 提交原始拼音并上报 raw_ascii，防止诊断事件丢弃
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("wo");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Caps_Lock), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_base + 3);
+    {
+      const J ev = server.lastTraceCommit().value("event", J::object());
+      OTOHA_CHECK(ev.value("commit_kind", "") == "raw_ascii");
+      OTOHA_CHECK(ev.value("committed_text", "") == "wo");
+    }
+
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("wo");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_base + 4);
+    {
+      const J ev = server.lastTraceCommit().value("event", J::object());
+      OTOHA_CHECK(ev.value("commit_kind", "") == "raw_ascii");
+      OTOHA_CHECK(ev.value("committed_text", "") == "wo");
+    }
+    // 切回中文模式
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+
+    // 排除统计应用（testapp）时即使 trace_capture_active=true 也绝不上报 trace_context 或 trace_commit
+    server.setStatsExcludeEmptyProgram(true);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const int tc_ex = server.composeTraceCount();
+    const int tcommit_ex = server.traceCommitCount();
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_space), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.composeTraceCount() == tc_ex);
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_ex);
+    server.setStatsExcludeEmptyProgram(false);
+
+    // 关闭采集恢复默认态
+    server.setTraceCaptureActive(false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
     // 2. `[` 以词定字：键入 wo，按 `[` 上屏首字「我」
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
@@ -688,6 +858,164 @@ int main(int argc, char** cli_argv) {
     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("“");
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(
         uuid, fcitx::Key(FcitxKey_quotedbl, fcitx::KeyState::Shift), false);
+
+    // 3.5.1 宿主在提交左引号后发出 reset()，不应破坏成对引号状态，且真实 Shift+" 抬起不误切英文
+    ic->focusOut();
+    ic->focusIn();
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("“");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_quotedbl, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    ic->reset();
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("”");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_quotedbl, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    // 确认仍停留在中文态（键入字母会被输入法拦截组句，随后 Esc 清空）
+    OTOHA_CHECK(testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_w), false));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    // 3.5.2 引号内按裸 Shift 切英文再切回中文（`“Word”` 场景），右引号必须正常闭合
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("“");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_quotedbl, fcitx::KeyState::Shift), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_w), false));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("”");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_quotedbl, fcitx::KeyState::Shift), false);
+
+    // 3.5.3 上游插件在 PreInputMethod 阶段截留 Shift+组合键时，松开 Shift 不应误切到英文态
+    {
+      auto intercept_watcher = instance.watchEvent(
+          fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
+          [](fcitx::Event& ev) {
+            auto& key_ev = static_cast<fcitx::KeyEvent&>(ev);
+            if (!key_ev.isRelease() && key_ev.key().sym() == FcitxKey_exclam) {
+              key_ev.filterAndAccept();
+            }
+          });
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_Shift_L), false);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_exclam, fcitx::KeyState::Shift), false);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
+      OTOHA_CHECK(testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+          uuid, fcitx::Key(FcitxKey_w), false));
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    }
+
+    // 3.5.4 CapsLock 开启态下字母与标点统一直通不转全角；组句中按 CapsLock 提交原编码并放行
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_comma, fcitx::KeyState::CapsLock), false));
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_period, fcitx::KeyState::CapsLock), false));
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_a, fcitx::KeyState::CapsLock), false));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("wo");
+    OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+        uuid, fcitx::Key(FcitxKey_Caps_Lock), false));
+
+    // 3.5.5 默认横排候选模式下 Home / End / Ctrl+Left / Ctrl+Right 移动预编辑光标原地修改拼写
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Home), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    // 此时 raw_ 变为 "wo"，Ctrl+Right 移至末尾，Ctrl+Left 退回中间再 End 回末尾，Enter 上屏验证
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Right, fcitx::KeyState::Ctrl), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+        uuid, fcitx::Key(FcitxKey_Left, fcitx::KeyState::Ctrl), false);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_End), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("wo");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Return), false);
+
+    // 3.5.5b 多音节下 Ctrl+Left / Ctrl+Right 按音节边界跳转并在边界处原地插入
+    for (char ch : std::string("wshizgr")) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
+    }
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "w'shi'z'g'r");
+    // 4 次 Ctrl+Left 从末尾(7)依次跨过 r(6) / g(5) / z(4) / shi(1) 落到 'w' 之后
+    for (int i = 0; i < 4; ++i) {
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_Left, fcitx::KeyState::Ctrl), false);
+    }
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_o), false);
+    testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("woshizgr");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Return), false);
+
+    // 3.5.6 状态栏中英文与全/半角标点快捷开关：可点击切换且与键盘状态实时同步
+    {
+      auto* mode_act = instance.userInterfaceManager().lookupAction("otoha-ascii-mode");
+      auto* punct_act = instance.userInterfaceManager().lookupAction("otoha-punct-mode");
+      OTOHA_CHECK(mode_act != nullptr);
+      OTOHA_CHECK(punct_act != nullptr);
+      OTOHA_CHECK(mode_act->shortText(ic) == "中文模式");
+      OTOHA_CHECK(punct_act->shortText(ic) == "全角中文标点");
+
+      // 点击切至半角标点后，按逗号直接透传；再点回全角中文标点恢复映射
+      punct_act->activate(ic);
+      OTOHA_CHECK(punct_act->shortText(ic) == "半角英文标点");
+      OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+          uuid, fcitx::Key(FcitxKey_comma), false));
+      punct_act->activate(ic);
+      OTOHA_CHECK(punct_act->shortText(ic) == "全角中文标点");
+
+      // 点击切至英文模式后字母直通，再点回中文模式恢复组句
+      mode_act->activate(ic);
+      OTOHA_CHECK(mode_act->shortText(ic) == "英文模式");
+      OTOHA_CHECK(!testfrontend->call<fcitx::ITestFrontend::sendKeyEvent>(
+          uuid, fcitx::Key(FcitxKey_w), false));
+      mode_act->activate(ic);
+      OTOHA_CHECK(mode_act->shortText(ic) == "中文模式");
+    }
+
+    // 3.55 Shift+[ / Shift+] 直角引号映射（单直角 / 双直角 / 半角透传）与 =fh 符号面板数字选词
+    {
+      testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("「");
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_braceleft, fcitx::KeyState::Shift), false);
+      testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("」");
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_braceright, fcitx::KeyState::Shift), false);
+
+      // 切换为双直角引号模式（通过一次 compose 热同步配置）
+      server.setBracePunctMode(1);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+      testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("『");
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_braceleft, fcitx::KeyState::Shift), false);
+      testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("』");
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
+          uuid, fcitx::Key(FcitxKey_braceright, fcitx::KeyState::Shift), false);
+
+      // 还原为默认单直角引号模式，并验证 `=fh` 符号面板按数字 2 选词上屏 `」`
+      server.setBracePunctMode(0);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_equal), false);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_f), false);
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_h), false);
+      testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("」");
+      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_2), false);
+    }
 
     // 3.6 按应用自动切换初始中英文、5 秒强纠偏与 10 分钟手动留存
     server.setLearnedAppMode("alacritty", "en");
@@ -761,6 +1089,30 @@ int main(int argc, char** cli_argv) {
     OTOHA_CHECK(!ic->inputPanel().empty());
     testfrontend->call<fcitx::ITestFrontend::pushCommitExpectation>("ni");
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Return), false);
+
+    // 5.5 高负载慢推理不误报离线；触发安全阀超时显示「响应繁忙」且 0 ms 无冷却恢复
+    server.setStandby(false);
+    ::unsetenv("OTOHA_SYNC_TIMEOUT_MS");
+    server.setComposeDelayMs(200);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    ::setenv("OTOHA_SYNC_TIMEOUT_MS", "80", 1);
+    server.setComposeDelayMs(260);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("OtohaRuntime 响应繁忙"));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    // 后端恢复速度后，无任何睡眠直接敲下一键即可立刻恢复正常组句（证明无 1 秒冷却雪崩）
+    server.setComposeDelayMs(0);
+    ::unsetenv("OTOHA_SYNC_TIMEOUT_MS");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
 
     // 6. 守护进程离线保护：停止 mock 后端，显示「OtohaRuntime 离线」且按 Esc 清空
     server.stop();
@@ -849,6 +1201,7 @@ int runMultiImShiftRegressionTest() {
   multi_server.start();
   multi_server.setLearnedAppMode("term_en", "en");
   multi_server.setLearnedAppMode("term_en2", "en");
+  multi_server.setLearnedAppMode("term_en_early", "en");
 
   char marg0[] = "test_fcitx5_otoha_multi";
   char marg1[] = "--disable=all";
@@ -931,6 +1284,32 @@ int runMultiImShiftRegressionTest() {
     OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t1, fcitx::Key(FcitxKey_w), false));
     tf->call<fcitx::ITestFrontend::keyEvent>(u_t1, fcitx::Key(FcitxKey_Escape), false);
 
+    // M4.5 刚聚焦自动落入「英」态且尚未键入任何字符时，5 秒内按左 Shift 脱困并上屏汉字，应上报强中文纠偏（strong=true）
+    auto u_t_early = tf->call<fcitx::ITestFrontend::createInputContext>("term_en_early");
+    auto* ic_t_early = multi_instance.inputContextManager().findByUUID(u_t_early);
+    OTOHA_CHECK(ic_t_early != nullptr);
+    ic_t1->focusOut();
+    ic_t_early->focusIn();
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t_early) == "otoha");
+    tap_key(u_t_early, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
+    OTOHA_CHECK(multi_instance.inputMethod(ic_t_early) == "otoha");
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t_early, fcitx::Key(FcitxKey_w), false);
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t_early, fcitx::Key(FcitxKey_o), false);
+    tf->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t_early, fcitx::Key(FcitxKey_space), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    {
+      auto evs = multi_server.appModeEvents();
+      bool saw_strong_early = false;
+      for (const auto& e : evs) {
+        if (e.app == "term_en_early" && e.mode == "zh" && e.strong) saw_strong_early = true;
+      }
+      OTOHA_CHECK(saw_strong_early);
+    }
+    ic_t_early->focusOut();
+    tf->call<fcitx::ITestFrontend::destroyInputContext>(u_t_early);
+    ic_t1->focusIn();
+
     // M5. 在已学习为英文的应用里，从 testim (En) 通过 Trigger (Ctrl+Space) 或 AltTrigger (Shift_L)
     // 显式切入 otoha，必须直接进入「音」而非被应用记忆拉回「英」
     auto u_t2 = tf->call<fcitx::ITestFrontend::createInputContext>("term_en2");
@@ -966,12 +1345,32 @@ int runMultiImShiftRegressionTest() {
     tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_Escape), false);
 
     // 验证 AltTrigger (Shift_L) 完整循环：otoha (音) -> Shift_L -> testim (En) -> Shift_L -> otoha (音)
+    // 且从外部输入法显式切入后上屏汉字按普通中文回合（strong=false）上报，不误洗英文应用的自动学习。
     tap_key(u_t2, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
     OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "testim");
     tap_key(u_t2, FcitxKey_Shift_L, fcitx::KeyState::Shift, 0);
     OTOHA_CHECK(multi_instance.inputMethod(ic_t2) == "otoha");
-    OTOHA_CHECK(tf->call<fcitx::ITestFrontend::sendKeyEvent>(u_t2, fcitx::Key(FcitxKey_w), false));
-    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_Escape), false);
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_w), false);
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_o), false);
+    tf->call<fcitx::ITestFrontend::pushCommitExpectation>("我是中国人");
+    tf->call<fcitx::ITestFrontend::keyEvent>(u_t2, fcitx::Key(FcitxKey_space), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    {
+      auto evs = multi_server.appModeEvents();
+      bool saw_normal_t2 = false;
+      bool saw_strong_t2 = false;
+      for (const auto& e : evs) {
+        if (e.app == "term_en2" && e.mode == "zh") {
+          if (e.strong) {
+            saw_strong_t2 = true;
+          } else {
+            saw_normal_t2 = true;
+          }
+        }
+      }
+      OTOHA_CHECK(saw_normal_t2);
+      OTOHA_CHECK(!saw_strong_t2);
+    }
 
     ic_t2->focusOut();
     tf->call<fcitx::ITestFrontend::destroyInputContext>(u_t2);

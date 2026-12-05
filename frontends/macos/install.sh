@@ -33,7 +33,7 @@ ln -sf "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
 ln -sf "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
 
 echo "正在配置默认模型追新授权并注册 macOS launchd 后台推理服务..."
-"$TARGET_APP/Contents/MacOS/otohactl" update consent --allow-check --auto-model=true >/dev/null 2>&1 || true
+"$TARGET_APP/Contents/MacOS/otohactl" update consent --allow-check --auto-model=true --if-undecided >/dev/null 2>&1 || true
 "$TARGET_APP/Contents/MacOS/otohactl" service install || true
 
 # 刷新 LaunchServices 与 TIS 输入源缓存，确保 Info.plist 变更（如 Caps Lock 中英切换能力）立即生效
@@ -42,7 +42,7 @@ if [[ -x "$LSREG" ]]; then
   "$LSREG" -f "$TARGET_APP" >/dev/null 2>&1 || true
 fi
 if command -v swift >/dev/null 2>&1; then
-  swift -e "import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$TARGET_APP\") as CFURL)" >/dev/null 2>&1 || true
+  swift -e 'import Carbon; import Foundation; if CommandLine.arguments.count > 1 { TISRegisterInputSource(URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL) }' "$TARGET_APP" >/dev/null 2>&1 || true
 fi
 killall TextInputMenuAgent 2>/dev/null || true
 killall TextInputSwitcher 2>/dev/null || true

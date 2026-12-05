@@ -54,9 +54,72 @@ extension OtohaInputController {
         if !appId.isEmpty {
             msg["app"] = appId
         }
+        if let store = shared.ctxStore, isContextAllowed(appId: appId) {
+            var ctxBuf = [CChar](repeating: 0, count: 512)
+            let ctxLen: Int
+            let wantTrace = isTraceAllowed(appId: appId)
+            if !ctxFrozen && segStart == 0 {
+                let host = extractHostContextLeft(client: client)
+                if wantTrace {
+                    ctxLen = appId.withCString { aPtr in
+                        host.text.withCString { hPtr in
+                            ctxBuf.withUnsafeMutableBufferPointer { dst in
+                                otoha_ctx_store_begin_sentence_traced(
+                                    store, aPtr, appId.utf8.count, wireId,
+                                    host.hasHost, host.hasHost ? hPtr : nil,
+                                    host.hasHost ? host.text.utf8.count : 0,
+                                    0, dst.baseAddress, dst.count
+                                )
+                            }
+                        }
+                    }
+                    var tr = OtohaContextTraceOut()
+                    if otoha_ctx_store_read_last_trace(store, &tr) {
+                        let rightText = extractHostContextRight(client: client)
+                        msg["trace_context"] = buildTraceContextDict(tr: tr, hostRight: rightText)
+                    }
+                    memset(&tr, 0, MemoryLayout<OtohaContextTraceOut>.size)
+                } else {
+                    ctxLen = appId.withCString { aPtr in
+                        host.text.withCString { hPtr in
+                            ctxBuf.withUnsafeMutableBufferPointer { dst in
+                                otoha_ctx_store_begin_sentence(
+                                    store, aPtr, appId.utf8.count, wireId,
+                                    host.hasHost, host.hasHost ? hPtr : nil,
+                                    host.hasHost ? host.text.utf8.count : 0,
+                                    0, dst.baseAddress, dst.count
+                                )
+                            }
+                        }
+                    }
+                }
+                ctxFrozen = true
+            } else {
+                ctxLen = appId.withCString { aPtr in
+                    ctxBuf.withUnsafeMutableBufferPointer { dst in
+                        otoha_ctx_store_get_frozen(store, aPtr, appId.utf8.count, wireId, dst.baseAddress, dst.count)
+                    }
+                }
+            }
+            if ctxLen > 0 {
+                msg["context_before_cursor"] = String(
+                    decoding: ctxBuf.prefix(ctxLen).map { UInt8(bitPattern: $0) },
+                    as: UTF8.self
+                )
+                for i in 0..<ctxLen { ctxBuf[i] = 0 }
+            }
+        }
 
         let timeout = OtohaIPCClient.syncTimeoutMs(forSyllables: max(2, tail.utf8.count / 2))
-        guard let res = shared.ipc.roundtrip(msg, timeoutMs: timeout) else {
+        let res: [String: Any]
+        switch shared.ipc.roundtripResult(msg, timeoutMs: timeout) {
+        case .ok(let dict):
+            res = dict
+        case .timedOut:
+            shared.onDisconnect()
+            showNotice(label: OtohaNotice.busyLabel, comment: OtohaNotice.busyComment, client: client)
+            return
+        case .disconnected:
             shared.onDisconnect()
             showNotice(label: OtohaNotice.offlineLabel, comment: OtohaNotice.offlineComment, client: client)
             return
@@ -152,8 +215,8 @@ extension OtohaInputController {
         guard !readonlyNotice, globalIndex >= 0, globalIndex < candidates.count else { return }
         let picked = candidates[globalIndex]
 
-        // 选中前缀词组且后方仍有未确认编码：锁定前半段继续解码尾段
-        if picked.end < raw.utf8.count && trailingPunct.isEmpty {
+        // 选中前缀词组且后方仍有未确认编码：锁定前半段继续解码尾段（要求 picked.end > segStart 保证单调收敛）
+        if picked.end > segStart && picked.end < raw.utf8.count && trailingPunct.isEmpty {
             confirmedPieces.append(ConfirmedPiece(
                 text: picked.text,
                 canonicalText: picked.canonicalText,
@@ -172,7 +235,8 @@ extension OtohaInputController {
             return
         }
 
-        let fullText = confirmed + picked.text
+        let unconfirmedTail = (picked.end > segStart && picked.end < raw.utf8.count) ? rawSuffix(from: picked.end) : ""
+        let fullText = confirmed + picked.text + unconfirmedTail
         var sawUser = picked.source == "otoha_user"
         var sawTool = picked.source == "otoha_tool" || picked.source == "otoha_emoji"
         var sawWord = picked.source == "otoha_word"
@@ -224,7 +288,7 @@ extension OtohaInputController {
         let appId = clientBundleId(client)
         let basePrivate = isSensitiveInput() || shared.config.privacyMode || isExcludedApp(appId)
         let statsBlocked = basePrivate || isStatsExcludedApp(appId)
-        let charsCount = text.count
+        let charsCount = OtohaText.utf8Count(text)
         let shouldRecord = !text.isEmpty
             && (OtohaText.hasAnyHanzi(text) || primarySource == "otoha_user" || primarySource == "otoha_tool")
 
@@ -307,11 +371,195 @@ extension OtohaInputController {
             )
         }
 
+        let unconfirmedTail = (picked.end > segStart && picked.end < raw.utf8.count) ? rawSuffix(from: picked.end) : ""
+        if let store = shared.ctxStore, isContextAllowed(appId: appId), !finalCommit.isEmpty {
+            var ctxCommit = ""
+            for piece in confirmedPieces {
+                if let ct = piece.canonicalText, !ct.isEmpty {
+                    ctxCommit += ct
+                } else {
+                    ctxCommit += piece.text
+                }
+            }
+            if let ct = picked.canonicalText, !ct.isEmpty {
+                ctxCommit += ct
+            } else {
+                ctxCommit += picked.text
+            }
+            ctxCommit += unconfirmedTail
+            ctxCommit += trailingPunct
+            let wasTop1 = confirmedPieces.isEmpty && candidateIndex == 0 && tabCycles == 0
+            let isZh = OtohaText.hasAnyHanzi(text)
+            appId.withCString { aPtr in
+                ctxCommit.withCString { cPtr in
+                    otoha_ctx_store_on_commit(
+                        store, aPtr, appId.utf8.count, wireId,
+                        cPtr, ctxCommit.utf8.count, wasTop1, isZh, 0
+                    )
+                }
+            }
+        }
+
+        if isTraceAllowed(appId: appId) && shared.ipc.isConnected {
+            var canonicalAll = ""
+            for piece in confirmedPieces {
+                if let ct = piece.canonicalText, !ct.isEmpty {
+                    canonicalAll += ct
+                } else {
+                    canonicalAll += piece.text
+                }
+            }
+            if let ct = picked.canonicalText, !ct.isEmpty {
+                canonicalAll += ct
+            } else {
+                canonicalAll += picked.text
+            }
+            canonicalAll += unconfirmedTail
+            canonicalAll += trailingPunct
+            let wasTop1 = confirmedPieces.isEmpty && candidateIndex == 0 && tabCycles == 0
+            sendTraceCommit(
+                appId: appId,
+                commitKind: punctAutoCommit ? "punct_auto_commit" : "candidate",
+                committedText: finalCommit,
+                canonicalText: canonicalAll == finalCommit ? nil : canonicalAll,
+                candidateIndex: candidateIndex,
+                wasTop1: wasTop1,
+                picked: picked
+            )
+        }
+
         clearSession(client: client, sendClear: !notifiedBackend)
         insertCommitted(finalCommit, client: client)
     }
 
+    func isTraceAllowed(appId: String) -> Bool {
+        shared.config.traceCaptureActive
+            && !shared.config.privacyMode
+            && !isSensitiveInput()
+            && !isExcludedApp(appId)
+            && !isStatsExcludedApp(appId)
+    }
+
+    func extractHostContextRight(client: (any IMKTextInput)?) -> String? {
+        guard let client = client else { return nil }
+        let sel = client.selectedRange()
+        if sel.location == NSNotFound || sel.length == NSNotFound || sel.location < 0 || sel.length < 0 {
+            return nil
+        }
+        let (start, overflow) = sel.location.addingReportingOverflow(sel.length)
+        if overflow || start < 0 { return nil }
+        var attr: NSAttributedString?
+        for tryLen in [96, 48, 16, 4] {
+            if let s = client.attributedSubstring(from: NSRange(location: start, length: tryLen)) {
+                attr = s
+                break
+            }
+        }
+        guard let str = attr?.string, !str.isEmpty else { return nil }
+        var bytes = Array(str.utf8)
+        if bytes.count > 256 {
+            var cut = 256
+            while cut > 0 && (bytes[cut] & 0xC0) == 0x80 { cut -= 1 }
+            bytes = Array(bytes.prefix(cut))
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    func buildTraceContextDict(tr: OtohaContextTraceOut, hostRight: String?) -> [String: Any] {
+        func readFixed<T>(_ tuple: T, len: Int) -> String {
+            guard len > 0 else { return "" }
+            return withUnsafeBytes(of: tuple) { raw in
+                let clamped = min(len, raw.count)
+                return String(decoding: raw.prefix(clamped), as: UTF8.self)
+            }
+        }
+        let stateBefore = otoha_draft_state_name(tr.draft_state_before).map { String(cString: $0) } ?? "empty"
+        let stateAfter = otoha_draft_state_name(tr.draft_state_after).map { String(cString: $0) } ?? "empty"
+        let arbRule = otoha_arbitration_rule_name(tr.arbitration_rule).map { String(cString: $0) } ?? "none"
+        var d: [String: Any] = [
+            "has_host_surrounding": tr.has_host_param,
+            "ring_history_before": readFixed(tr.ring_history_before, len: tr.ring_history_before_len),
+            "ring_draft_before": readFixed(tr.ring_draft_before, len: tr.ring_draft_before_len),
+            "ring_history_after": readFixed(tr.ring_history_after, len: tr.ring_history_after_len),
+            "ring_draft_after": readFixed(tr.ring_draft_after, len: tr.ring_draft_after_len),
+            "draft_state_before": stateBefore,
+            "draft_state_after": stateAfter,
+            "arbitration_rule": arbRule,
+            "host_ever_echoed": tr.host_ever_echoed,
+            "bs_streak": tr.bs_streak,
+            "miss_streak": tr.miss_streak,
+        ]
+        if tr.has_host_param {
+            d["host_surrounding_left"] = readFixed(tr.host_surrounding_raw, len: tr.host_surrounding_len)
+        }
+        if let hr = hostRight, !hr.isEmpty {
+            d["host_surrounding_right"] = hr
+        }
+        return d
+    }
+
+    func sendTraceCommit(
+        appId: String,
+        commitKind: String,
+        committedText: String,
+        canonicalText: String?,
+        candidateIndex: Int?,
+        wasTop1: Bool,
+        picked: ComposedCandidate?
+    ) {
+        guard isTraceAllowed(appId: appId), shared.ipc.isConnected else { return }
+        var pieces: [[String: Any]] = []
+        for piece in confirmedPieces {
+            var p: [String: Any] = [
+                "text": piece.text,
+                "preedit": piece.preedit,
+                "source": piece.source,
+                "candidate_index": piece.candidateIndex,
+            ]
+            if let ct = piece.canonicalText, !ct.isEmpty { p["canonical_text"] = ct }
+            pieces.append(p)
+        }
+        if let pk = picked {
+            var p: [String: Any] = [
+                "text": pk.text,
+                "preedit": pk.preedit,
+                "source": pk.source,
+                "candidate_index": candidateIndex ?? 0,
+            ]
+            if let ct = pk.canonicalText, !ct.isEmpty { p["canonical_text"] = ct }
+            pieces.append(p)
+        }
+        let sawAlt = (picked?.source == "otoha_alt") || confirmedPieces.contains { $0.source == "otoha_alt" }
+        var ev: [String: Any] = [
+            "session": wireId,
+            "input_scheme": shared.config.inputScheme,
+            "commit_kind": commitKind,
+            "committed_text": committedText,
+            "pieces": pieces,
+            "was_top1": wasTop1,
+            "keystrokes": keystrokes,
+            "backspaces": backspaces,
+            "tab_cycles": tabCycles,
+            "tab_rescued": tabCycles > 0 && sawAlt,
+        ]
+        if !appId.isEmpty { ev["app"] = appId }
+        if let ct = canonicalText, !ct.isEmpty { ev["canonical_text"] = ct }
+        if let idx = candidateIndex { ev["candidate_index"] = idx }
+        if !shared.ipc.sendOnly(["type": "trace_commit", "event": ev]) {
+            shared.onDisconnect()
+        }
+    }
+
     func reportAbortTelemetry(appId: String) {
+        sendTraceCommit(
+            appId: appId,
+            commitKind: "abort",
+            committedText: "",
+            canonicalText: nil,
+            candidateIndex: nil,
+            wasTop1: false,
+            picked: nil
+        )
         let blocked = isSensitiveInput() || shared.config.privacyMode
             || isExcludedApp(appId) || isStatsExcludedApp(appId)
         guard !blocked && shared.config.statsEnabled && shared.ipc.isConnected else { return }
@@ -354,7 +602,14 @@ extension OtohaInputController {
             "pinyin_key": pyKey,
             "word": word,
         ]
-        guard let res = shared.ipc.roundtrip(msg, timeoutMs: 400) else {
+        let res: [String: Any]
+        switch shared.ipc.roundtripResult(msg, timeoutMs: OtohaIPCClient.defaultSyncTimeoutMs()) {
+        case .ok(let dict):
+            res = dict
+        case .timedOut:
+            shared.onDisconnect()
+            return false
+        case .disconnected:
             shared.onDisconnect()
             return false
         }
@@ -485,7 +740,7 @@ extension OtohaInputController {
             }
             self.hintRevealed = true
             self.sawHintShown = true
-            self.composeAndRender(client: client ?? self.activeClient, isCycleOrHint: true)
+            self.composeAndRender(client: self.activeClient ?? self.client(), isCycleOrHint: true)
         }
     }
 

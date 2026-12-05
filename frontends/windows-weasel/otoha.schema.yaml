@@ -23,8 +23,9 @@ switches:
 
 engine:
   processors:
-    - otoha_processor
+    - otoha_pre_processor
     - ascii_composer
+    - otoha_processor
     - recognizer
     - key_binder
     - speller
@@ -57,11 +58,21 @@ otoha:
   underline_candidates: true
   linear_candidate_nav: false
 
+# 显式锁定 Shift/CapsLock 切换规则以对齐 Linux fcitx5-otoha，避免受全局 default.yaml 差异影响
+ascii_composer:
+  good_old_caps_lock: true
+  switch_key:
+    Shift_L: commit_code
+    Shift_R: commit_code
+    Control_L: noop
+    Control_R: noop
+    Caps_Lock: commit_code
+    Eisu_toggle: clear
+
 editor:
   bindings:
     space: confirm
     Return: commit_raw_input
-    Control+Return: commit_script_text
     BackSpace: revert
     Delete: delete
     Escape: cancel
@@ -71,8 +82,6 @@ key_binder:
     - { when: has_menu, accept: minus, send: Page_Up }
     - { when: has_menu, accept: equal, send: Page_Down }
     - { when: always, accept: Control+period, toggle: ascii_punct }
-    - { when: always, accept: Control+Shift+3, toggle: ascii_punct }
-    - { when: always, accept: Control+Shift+numbersign, toggle: ascii_punct }
     - { when: composing, accept: KP_0, send: 0 }
     - { when: composing, accept: KP_1, send: 1 }
     - { when: composing, accept: KP_2, send: 2 }

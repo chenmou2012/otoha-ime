@@ -4,6 +4,8 @@
 
 #include "ipc_client.h"
 
+#include "otoha_session.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -45,36 +47,41 @@ void zeroize_string(std::string& s) {
 }
 
 int IpcClient::default_sync_timeout_ms() {
-#ifdef _WIN32
-  constexpr int kDefaultTimeoutMs = 90;
-#else
-  constexpr int kDefaultTimeoutMs = 60;
-#endif
   const char* env = std::getenv("OTOHA_SYNC_TIMEOUT_MS");
-  if (!env || !env[0]) return kDefaultTimeoutMs;
-  char* end = nullptr;
-  long v = std::strtol(env, &end, 10);
-  if (end == env || v < 5) return kDefaultTimeoutMs;
-  return static_cast<int>(std::min<long>(v, 250));
+  const size_t len = env ? std::strlen(env) : 0;
+  return static_cast<int>(otoha_ipc_compose_timeout_ms(env, len));
 }
 
-int IpcClient::sync_timeout_ms_for_syllables(size_t syllables) {
+int IpcClient::config_sync_timeout_ms() {
   const char* env = std::getenv("OTOHA_SYNC_TIMEOUT_MS");
-  if (env && env[0]) return default_sync_timeout_ms();
-#ifdef _WIN32
-  constexpr size_t kBaseMs = 90;
-  constexpr size_t kMaxMs = 150;
-#else
-  constexpr size_t kBaseMs = 60;
-  constexpr size_t kMaxMs = 120;
-#endif
-  if (syllables <= 15) return static_cast<int>(kBaseMs);
-  const size_t extra = (syllables - 15) * 2;
-  return static_cast<int>(std::min<size_t>(kMaxMs, kBaseMs + extra));
+  const size_t len = env ? std::strlen(env) : 0;
+  return static_cast<int>(otoha_ipc_config_timeout_ms(env, len));
+}
+
+int IpcClient::sync_timeout_ms_for_syllables(size_t /*syllables*/) {
+  return default_sync_timeout_ms();
+}
+
+uint64_t IpcClient::disconnect_cooldown_us() const {
+  const uint64_t base = otoha_ipc_disconnect_cooldown_us();
+  if (test_launch_fn_) {
+    return std::min<uint64_t>(autostart_cooldown_us_, base);
+  }
+  return base;
 }
 
 #ifdef _WIN32
 namespace {
+
+/// 将 UTF-8 字符串转为宽字符串（供 Win32 Unicode 文件/命名管道 API 使用）。
+std::wstring utf8_to_wide_ipc(const std::string& s) {
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+  return out;
+}
 
 /// 查询并缓存当前登录用户的 Windows SID 字符串（与 `otoha-protocol` 端点规则完全一致）。
 std::string query_current_user_sid() {
@@ -122,6 +129,12 @@ std::string IpcClient::resolve_endpoint() {
   if (override_sock && override_sock[0]) return override_sock;
   const char* runtime = std::getenv("XDG_RUNTIME_DIR");
   if (runtime && runtime[0]) return std::string(runtime) + "/otoha/worker.sock";
+#ifdef __APPLE__
+  if (const char* home = std::getenv("HOME"); home && home[0]) {
+    std::string candidate = std::string(home) + "/Library/Caches/otoha/worker.sock";
+    if (candidate.size() < 100) return candidate;
+  }
+#endif
   return "/tmp/otoha-" + std::to_string(static_cast<unsigned long>(::geteuid())) + "/worker.sock";
 #endif
 }
@@ -194,36 +207,50 @@ bool IpcClient::ensure_connected() {
 
   const std::string ep = resolve_endpoint();
   if (ep.empty()) {
-    reconnect_at_us_ = now + 1000000ULL;
+    reconnect_at_us_ = now + disconnect_cooldown_us();
     return false;
   }
+  const int connect_wait_ms = static_cast<int>(otoha_ipc_connect_timeout_ms());
 
 #ifdef _WIN32
-  // 启用重叠异步 I/O，通过内核事件等待响应，避免依赖轮询与系统时钟片休眠。
-  HANDLE h = CreateFileA(ep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                         FILE_FLAG_OVERLAPPED, nullptr);
-  if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
-    if (WaitNamedPipeA(ep.c_str(), 10)) {
-      h = CreateFileA(ep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                      FILE_FLAG_OVERLAPPED, nullptr);
+  // 启用重叠异步 I/O，使用宽字符 API 并对 ERROR_PIPE_BUSY 按连接截止时间循环等待。
+  const std::wstring wide_ep = utf8_to_wide_ipc(ep);
+  if (wide_ep.empty()) {
+    reconnect_at_us_ = now + disconnect_cooldown_us();
+    return false;
+  }
+  const uint64_t connect_deadline =
+      now + static_cast<uint64_t>(std::max(1, connect_wait_ms)) * 1000ULL;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  DWORD last_err = ERROR_SUCCESS;
+  for (;;) {
+    h = CreateFileW(wide_ep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED, nullptr);
+    if (h != INVALID_HANDLE_VALUE) break;
+    last_err = GetLastError();
+    if (last_err != ERROR_PIPE_BUSY) break;
+    const uint64_t cur = monotonic_us();
+    if (cur >= connect_deadline) break;
+    const DWORD rem_ms = static_cast<DWORD>(std::min<uint64_t>(
+        (connect_deadline - cur + 999ULL) / 1000ULL, static_cast<uint64_t>(connect_wait_ms)));
+    if (!WaitNamedPipeW(wide_ep.c_str(), std::max<DWORD>(1, rem_ms))) {
+      last_err = GetLastError();
+      if (last_err != ERROR_SEM_TIMEOUT) break;
     }
   }
   if (h == INVALID_HANDLE_VALUE) {
-    const DWORD err = GetLastError();
-    if (err == ERROR_FILE_NOT_FOUND && maybe_autostart_runtime(ep, now)) {
-      // 已触发无窗口自拉起，采用较短冷却便于下一次按键快速连入。
-      reconnect_at_us_ = now + std::min<uint64_t>(250000ULL, autostart_cooldown_us_);
+    if (last_err == ERROR_FILE_NOT_FOUND && maybe_autostart_runtime(ep, now)) {
+      reconnect_at_us_ = now + disconnect_cooldown_us();
       return false;
     }
-    reconnect_at_us_ = now + (test_launch_fn_ ? std::min<uint64_t>(autostart_cooldown_us_, 1000000ULL)
-                                              : 1000000ULL);
+    reconnect_at_us_ = now + disconnect_cooldown_us();
     return false;
   }
   if (io_event_ == nullptr) {
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (ev == nullptr) {
       CloseHandle(h);
-      reconnect_at_us_ = now + 1000000ULL;
+      reconnect_at_us_ = now + disconnect_cooldown_us();
       return false;
     }
     io_event_ = static_cast<void*>(ev);
@@ -237,13 +264,13 @@ bool IpcClient::ensure_connected() {
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
   if (ep.size() >= sizeof(addr.sun_path)) {
-    reconnect_at_us_ = now + 1000000ULL;
+    reconnect_at_us_ = now + disconnect_cooldown_us();
     return false;
   }
   std::memcpy(addr.sun_path, ep.c_str(), ep.size() + 1);
   int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) {
-    reconnect_at_us_ = now + 1000000ULL;
+    reconnect_at_us_ = now + disconnect_cooldown_us();
     return false;
   }
   int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
@@ -252,30 +279,26 @@ bool IpcClient::ensure_connected() {
     if (err != EINPROGRESS) {
       ::close(fd);
       if ((err == ENOENT || err == ECONNREFUSED) && maybe_autostart_runtime(ep, now)) {
-        reconnect_at_us_ = now + std::min<uint64_t>(250000ULL, autostart_cooldown_us_);
+        reconnect_at_us_ = now + disconnect_cooldown_us();
         return false;
       }
-      reconnect_at_us_ =
-          now + (test_launch_fn_ ? std::min<uint64_t>(autostart_cooldown_us_, 1000000ULL)
-                                 : 1000000ULL);
+      reconnect_at_us_ = now + disconnect_cooldown_us();
       return false;
     }
     pollfd pfd{fd, POLLOUT, 0};
     int prc = 0;
     do {
-      prc = ::poll(&pfd, 1, 5);
+      prc = ::poll(&pfd, 1, connect_wait_ms);
     } while (prc < 0 && errno == EINTR);
     int so_err = 0;
     socklen_t slen = sizeof(so_err);
     if (prc <= 0 || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
       ::close(fd);
       if ((so_err == ENOENT || so_err == ECONNREFUSED) && maybe_autostart_runtime(ep, now)) {
-        reconnect_at_us_ = now + std::min<uint64_t>(250000ULL, autostart_cooldown_us_);
+        reconnect_at_us_ = now + disconnect_cooldown_us();
         return false;
       }
-      reconnect_at_us_ =
-          now + (test_launch_fn_ ? std::min<uint64_t>(autostart_cooldown_us_, 1000000ULL)
-                                 : 1000000ULL);
+      reconnect_at_us_ = now + disconnect_cooldown_us();
       return false;
     }
   }
@@ -285,40 +308,54 @@ bool IpcClient::ensure_connected() {
 #endif
 }
 
-bool IpcClient::write_all(const char* data, size_t len, int timeout_ms) {
+IpcStatus IpcClient::write_all(const char* data, size_t len, int timeout_ms) {
+  const bool infinite = (timeout_ms <= 0);
 #ifdef _WIN32
   HANDLE h = static_cast<HANDLE>(handle_);
   HANDLE ev = static_cast<HANDLE>(io_event_);
   const uint64_t deadline =
-      monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
+      infinite ? 0ULL : (monotonic_us() + static_cast<uint64_t>(timeout_ms) * 1000ULL);
   size_t off = 0;
   while (off < len) {
-    const uint64_t now = monotonic_us();
-    if (now >= deadline) return false;
+    DWORD wait_ms = INFINITE;
+    if (!infinite) {
+      const uint64_t now = monotonic_us();
+      if (now >= deadline) return IpcStatus::TimedOut;
+      wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+    }
     ResetEvent(ev);
     OVERLAPPED ov{};
     ov.hEvent = ev;
     DWORD written = 0;
-    const BOOL ok = WriteFile(h, data + off, static_cast<DWORD>(len - off), &written, &ov);
+    // Windows 异步 OVERLAPPED 管道 I/O 按 MSDN 要求将 lpNumberOfBytesWritten 置为 nullptr，
+    // 即便 WriteFile 同步返回 TRUE 也统一通过 GetOverlappedResult 读取实际传输字节数。
+    const BOOL ok = WriteFile(h, data + off, static_cast<DWORD>(len - off), nullptr, &ov);
     if (!ok) {
-      if (GetLastError() != ERROR_IO_PENDING) return false;
-      const DWORD wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+      if (GetLastError() != ERROR_IO_PENDING) return IpcStatus::Disconnected;
       const DWORD wr = WaitForSingleObject(ev, wait_ms);
-      if (wr != WAIT_OBJECT_0) {
+      if (wr == WAIT_TIMEOUT) {
         CancelIoEx(h, &ov);
-        DWORD ignored = 0;
-        GetOverlappedResult(h, &ov, &ignored, TRUE);
-        return false;
+        if (!GetOverlappedResult(h, &ov, &written, TRUE)) {
+          return IpcStatus::TimedOut;
+        }
+      } else if (wr != WAIT_OBJECT_0) {
+        CancelIoEx(h, &ov);
+        if (!GetOverlappedResult(h, &ov, &written, TRUE)) {
+          return IpcStatus::Disconnected;
+        }
+      } else if (!GetOverlappedResult(h, &ov, &written, FALSE)) {
+        return IpcStatus::Disconnected;
       }
-      if (!GetOverlappedResult(h, &ov, &written, FALSE)) return false;
+    } else if (!GetOverlappedResult(h, &ov, &written, FALSE)) {
+      return IpcStatus::Disconnected;
     }
-    if (written == 0) return false;
+    if (written == 0) return IpcStatus::Disconnected;
     off += written;
   }
-  return true;
+  return IpcStatus::Ok;
 #else
   const uint64_t deadline =
-      monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
+      infinite ? 0ULL : (monotonic_us() + static_cast<uint64_t>(timeout_ms) * 1000ULL);
   size_t off = 0;
   while (off < len) {
     ssize_t n = ::send(fd_, data + off, len - off, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -326,27 +363,34 @@ bool IpcClient::write_all(const char* data, size_t len, int timeout_ms) {
       off += static_cast<size_t>(n);
       continue;
     }
-    if (n < 0 && (errno == EINTR)) continue;
+    if (n < 0 && errno == EINTR) continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      const uint64_t now = monotonic_us();
-      if (now >= deadline) return false;
-      int wait_ms = static_cast<int>((deadline - now + 999) / 1000);
+      int wait_ms = -1;
+      if (!infinite) {
+        const uint64_t now = monotonic_us();
+        if (now >= deadline) return IpcStatus::TimedOut;
+        wait_ms = static_cast<int>((deadline - now + 999) / 1000);
+      }
       pollfd pfd{fd_, POLLOUT, 0};
       int prc = ::poll(&pfd, 1, wait_ms);
       if (prc < 0 && errno == EINTR) continue;
-      if (prc <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
+      if (prc == 0) return IpcStatus::TimedOut;
+      if (prc < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+        return IpcStatus::Disconnected;
+      }
       continue;
     }
-    return false;
+    return IpcStatus::Disconnected;
   }
-  return true;
+  return IpcStatus::Ok;
 #endif
 }
 
-bool IpcClient::read_line(std::string* out, int timeout_ms) {
+IpcStatus IpcClient::read_line(std::string* out, int timeout_ms) {
   out->clear();
+  const bool infinite = (timeout_ms <= 0);
   const uint64_t deadline =
-      monotonic_us() + static_cast<uint64_t>(std::max(1, timeout_ms)) * 1000ULL;
+      infinite ? 0ULL : (monotonic_us() + static_cast<uint64_t>(timeout_ms) * 1000ULL);
 
   struct BufZeroizer {
     char* ptr;
@@ -362,23 +406,27 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
     if (nl != std::string::npos) {
       if (nl > kMaxLineBytes) {
         zeroize_string(rx_);
-        return false;
+        return IpcStatus::ProtocolError;
       }
       *out = rx_.substr(0, nl);
       rx_.erase(0, nl + 1);
       if (rx_.empty()) {
         zeroize_string(rx_);
       }
-      return true;
+      return IpcStatus::Ok;
     }
     if (rx_.size() > kMaxLineBytes) {
       zeroize_string(rx_);
-      return false;
+      return IpcStatus::ProtocolError;
     }
-    const uint64_t now = monotonic_us();
-    if (now >= deadline) return false;
 
 #ifdef _WIN32
+    DWORD wait_ms = INFINITE;
+    if (!infinite) {
+      const uint64_t now = monotonic_us();
+      if (now >= deadline) return IpcStatus::TimedOut;
+      wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+    }
     HANDLE h = static_cast<HANDLE>(handle_);
     HANDLE ev = static_cast<HANDLE>(io_event_);
     ResetEvent(ev);
@@ -387,83 +435,116 @@ bool IpcClient::read_line(std::string* out, int timeout_ms) {
     char buf[4096];
     BufZeroizer zero_buf{buf, sizeof(buf)};
     DWORD got = 0;
-    const BOOL ok = ReadFile(h, buf, sizeof(buf), &got, &ov);
+    // 同 WriteFile：异步 OVERLAPPED 读取将 lpNumberOfBytesRead 置为 nullptr，统一经 GetOverlappedResult 取回字节数。
+    const BOOL ok = ReadFile(h, buf, sizeof(buf), nullptr, &ov);
     if (!ok) {
-      if (GetLastError() != ERROR_IO_PENDING) return false;
-      const DWORD wait_ms = static_cast<DWORD>((deadline - now + 999) / 1000);
+      if (GetLastError() != ERROR_IO_PENDING) return IpcStatus::Disconnected;
       const DWORD wr = WaitForSingleObject(ev, wait_ms);
-      if (wr != WAIT_OBJECT_0) {
+      if (wr == WAIT_TIMEOUT) {
         CancelIoEx(h, &ov);
-        DWORD ignored = 0;
-        GetOverlappedResult(h, &ov, &ignored, TRUE);
-        return false;
+        if (!GetOverlappedResult(h, &ov, &got, TRUE)) {
+          return IpcStatus::TimedOut;
+        }
+      } else if (wr != WAIT_OBJECT_0) {
+        CancelIoEx(h, &ov);
+        if (!GetOverlappedResult(h, &ov, &got, TRUE)) {
+          return IpcStatus::Disconnected;
+        }
+      } else if (!GetOverlappedResult(h, &ov, &got, FALSE)) {
+        return IpcStatus::Disconnected;
       }
-      if (!GetOverlappedResult(h, &ov, &got, FALSE)) return false;
+    } else if (!GetOverlappedResult(h, &ov, &got, FALSE)) {
+      return IpcStatus::Disconnected;
     }
-    if (got == 0) return false;
+    if (got == 0) return IpcStatus::Disconnected;
     rx_.append(buf, got);
 #else
-    int wait_ms = static_cast<int>((deadline - now + 999) / 1000);
+    int wait_ms = -1;
+    if (!infinite) {
+      const uint64_t now = monotonic_us();
+      if (now >= deadline) return IpcStatus::TimedOut;
+      wait_ms = static_cast<int>((deadline - now + 999) / 1000);
+    }
     pollfd pfd{fd_, POLLIN, 0};
     int prc = ::poll(&pfd, 1, wait_ms);
     if (prc < 0) {
       if (errno == EINTR) continue;
-      return false;
+      return IpcStatus::Disconnected;
     }
-    if (prc == 0) return false;
-    if (pfd.revents & (POLLERR | POLLNVAL)) return false;
+    if (prc == 0) return IpcStatus::TimedOut;
+    if (pfd.revents & (POLLERR | POLLNVAL)) return IpcStatus::Disconnected;
     char buf[4096];
     BufZeroizer zero_buf{buf, sizeof(buf)};
     ssize_t n = ::recv(fd_, buf, sizeof(buf), MSG_DONTWAIT);
     if (n > 0) {
       rx_.append(buf, static_cast<size_t>(n));
     } else if (n == 0) {
-      return false;
+      return IpcStatus::Disconnected;
     } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-      return false;
+      return IpcStatus::Disconnected;
     }
 #endif
   }
 }
 
-bool IpcClient::send_only(const std::string& json_line, int timeout_ms) {
-  if (!ensure_connected()) return false;
+IpcStatus IpcClient::send_only_ex(const std::string& json_line, int timeout_ms) {
+  if (!ensure_connected()) return IpcStatus::Disconnected;
   std::string framed = json_line;
   if (framed.empty() || framed.back() != '\n') framed.push_back('\n');
   if (framed.size() > kMaxLineBytes) {
     zeroize_string(framed);
-    return false;
+    return IpcStatus::ProtocolError;
   }
-  bool ok = write_all(framed.data(), framed.size(), timeout_ms);
+  const IpcStatus st = write_all(framed.data(), framed.size(), timeout_ms);
   zeroize_string(framed);
-  if (!ok) disconnect(1000000ULL);
-  return ok;
+  if (st == IpcStatus::TimedOut) {
+    disconnect(0);
+  } else if (st != IpcStatus::Ok) {
+    disconnect(disconnect_cooldown_us());
+  }
+  return st;
+}
+
+bool IpcClient::send_only(const std::string& json_line, int timeout_ms) {
+  return send_only_ex(json_line, timeout_ms) == IpcStatus::Ok;
+}
+
+IpcStatus IpcClient::roundtrip_ex(const std::string& json_line, std::string* reply_line,
+                                  int timeout_ms) {
+  if (!reply_line) return IpcStatus::ProtocolError;
+  reply_line->clear();
+  if (!ensure_connected()) return IpcStatus::Disconnected;
+  const int eff_timeout_ms = (timeout_ms < 0) ? default_sync_timeout_ms() : timeout_ms;
+  std::string framed = json_line;
+  if (framed.empty() || framed.back() != '\n') framed.push_back('\n');
+  if (framed.size() > kMaxLineBytes) {
+    zeroize_string(framed);
+    return IpcStatus::ProtocolError;
+  }
+  const uint64_t t0 = monotonic_us();
+  const int write_ms = static_cast<int>(otoha_ipc_write_timeout_ms(eff_timeout_ms));
+  const IpcStatus wst = write_all(framed.data(), framed.size(), write_ms);
+  zeroize_string(framed);
+  if (wst != IpcStatus::Ok) {
+    disconnect(wst == IpcStatus::TimedOut ? 0ULL : disconnect_cooldown_us());
+    return wst;
+  }
+  int rem_ms = 0;
+  if (eff_timeout_ms > 0) {
+    const int spent_ms = static_cast<int>((monotonic_us() - t0) / 1000ULL);
+    rem_ms = std::max(1, eff_timeout_ms - spent_ms);
+  }
+  const IpcStatus rst = read_line(reply_line, rem_ms);
+  if (rst != IpcStatus::Ok) {
+    // 读超时仅释放可能滞后的旧连接、施加 0 ms 冷却，绝不误触发 1 秒断连雪崩。
+    disconnect(rst == IpcStatus::TimedOut ? 0ULL : disconnect_cooldown_us());
+    return rst;
+  }
+  return IpcStatus::Ok;
 }
 
 bool IpcClient::roundtrip(const std::string& json_line, std::string* reply_line, int timeout_ms) {
-  if (!reply_line) return false;
-  reply_line->clear();
-  if (!ensure_connected()) return false;
-  std::string framed = json_line;
-  if (framed.empty() || framed.back() != '\n') framed.push_back('\n');
-  if (framed.size() > kMaxLineBytes) {
-    zeroize_string(framed);
-    return false;
-  }
-  const uint64_t t0 = monotonic_us();
-  const bool wrote = write_all(framed.data(), framed.size(), std::min(timeout_ms, 10));
-  zeroize_string(framed);
-  if (!wrote) {
-    disconnect(1000000ULL);
-    return false;
-  }
-  const int spent_ms = static_cast<int>((monotonic_us() - t0) / 1000ULL);
-  const int rem_ms = std::max(1, timeout_ms - spent_ms);
-  if (!read_line(reply_line, rem_ms)) {
-    disconnect(1000000ULL);
-    return false;
-  }
-  return true;
+  return roundtrip_ex(json_line, reply_line, timeout_ms) == IpcStatus::Ok;
 }
 
 }  // namespace otoha

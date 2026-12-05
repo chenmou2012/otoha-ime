@@ -18,6 +18,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
+# 对齐 Info.plist 中声明的 LSMinimumSystemVersion（macOS 13.0 Ventura），防止高版本宿主机产出无法在 macOS 13/14 启动的二进制
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 
 BUNDLE_MODEL=1
 for arg in "$@"; do
@@ -26,9 +28,9 @@ for arg in "$@"; do
   esac
 done
 
-echo "[1/5] 编译 otoha-runtime 与控制面 otohactl（release）..."
+echo "[1/5] 编译 otoha-runtime、otoha-session 与控制面 otohactl（release）..."
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime -p otoha-session
 KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
 CTL_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
 CTL_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
@@ -37,9 +39,10 @@ if [[ -z "$CTL_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
 fi
 OTOHA_UPDATE_BASE_URL="$CTL_UPDATE_URL" \
 OTOHA_UPDATE_PGP_KEYS_JSON="$CTL_PGP_KEYS" \
+OTOHA_UPDATE_PUBKEYS_JSON="${OTOHA_UPDATE_PUBKEYS_JSON:-}" \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
-echo "[2/4] 组装 Otoha.app 目录结构与图标资源..."
+echo "[2/5] 组装 Otoha.app 目录结构与图标资源..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_BIN_DIR" "$RESOURCES_DIR" "$FRAMEWORKS_DIR"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
@@ -130,10 +133,13 @@ fi
 
 echo "[4/5] 编译 Swift InputMethodKit 前端（Otoha）..."
 SDK_PATH="$(xcrun --show-sdk-path)"
+SWIFT_ARCH="$(uname -m)"
 swiftc \
   -O \
   -swift-version 5 \
+  -target "${SWIFT_ARCH}-apple-macos${MACOSX_DEPLOYMENT_TARGET}" \
   -sdk "$SDK_PATH" \
+  -import-objc-header "$ROOT/crates/otoha-session/include/otoha_session.h" \
   -framework Cocoa \
   -framework InputMethodKit \
   -framework Carbon \
@@ -145,6 +151,7 @@ swiftc \
   "$MACOS_DIR/Sources/OtohaKeyHandler.swift" \
   "$MACOS_DIR/Sources/OtohaPanelAndTelemetry.swift" \
   "$MACOS_DIR/Sources/main.swift" \
+  "$ROOT/target/release/libotoha_session.a" \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"
 

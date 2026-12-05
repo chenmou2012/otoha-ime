@@ -1,8 +1,10 @@
-// Otoha 跨前端共享协议常量、实时配置镜像与 UTF-8 辅助函数实现。
+// Otoha 跨前端共享协议常量、实时配置镜像与 UTF-8 辅助函数实现（核心规则委托 otoha-session）。
 //
 // 许可证：GPL-3.0-or-later
 
 #include "client_core.h"
+
+#include "otoha_session.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,98 +12,59 @@
 namespace otoha {
 
 bool is_readonly_notice_type(const std::string& type) {
-  return type == kOfflineType || type == kNoModelType;
+  return otoha_is_readonly_notice_type(type.data(), type.size());
 }
 
 size_t utf8_count(const std::string& s) {
-  size_t n = 0;
-  for (unsigned char c : s) {
-    if ((c & 0xC0) != 0x80) ++n;
-  }
-  return n;
+  return otoha_utf8_count(s.data(), s.size());
 }
 
 std::string utf8_first_char(const std::string& s) {
   if (s.empty()) return {};
-  size_t i = 1;
-  while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
-  return s.substr(0, i);
+  char buf[8];
+  const size_t n = otoha_utf8_first_char(s.data(), s.size(), buf, sizeof(buf));
+  return std::string(buf, n);
 }
 
 std::string utf8_last_char(const std::string& s) {
   if (s.empty()) return {};
-  size_t i = s.size() - 1;
-  while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
-  return s.substr(i);
+  char buf[8];
+  const size_t n = otoha_utf8_last_char(s.data(), s.size(), buf, sizeof(buf));
+  return std::string(buf, n);
 }
 
 bool has_any_hanzi(const std::string& s) {
-  size_t i = 0;
-  while (i < s.size()) {
-    const unsigned char b0 = static_cast<unsigned char>(s[i]);
-    uint32_t cp = 0;
-    size_t len = 1;
-    if (b0 < 0x80) {
-      cp = b0;
-      len = 1;
-    } else if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
-      cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
-      len = 2;
-    } else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
-      cp = ((b0 & 0x0F) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
-           (static_cast<unsigned char>(s[i + 2]) & 0x3F);
-      len = 3;
-    } else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
-      cp = ((b0 & 0x07) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
-           ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
-           (static_cast<unsigned char>(s[i + 3]) & 0x3F);
-      len = 4;
-    }
-    if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
-        (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x323AF) ||
-        (cp >= 0x2F800 && cp <= 0x2FA1F) || cp == 0x3007) {
-      return true;
-    }
-    i += len;
-  }
-  return false;
+  return otoha_has_any_hanzi(s.data(), s.size());
 }
 
 bool is_otoha_neural_source(const std::string& src) {
-  return src == "otoha" || src == "otoha_partial" || src == "otoha_alt" || src == "otoha_word";
+  return otoha_is_neural_source(src.data(), src.size());
 }
 
 bool is_calc_char(int ch) {
-  return (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '*' || ch == '/' ||
-         ch == '^' || ch == '(' || ch == ')' || ch == '%' || ch == '.';
+  return otoha_is_calc_char(static_cast<int32_t>(ch));
+}
+
+bool is_eq_symbol_panel(const std::string& raw) {
+  return otoha_is_eq_symbol_panel(raw.data(), raw.size());
 }
 
 bool is_hex_char(int ch) {
-  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+  return otoha_is_hex_char(static_cast<int32_t>(ch));
 }
 
 std::string normalize_cycle_key(const std::string& raw) {
-  std::string out;
-  for (char ch : raw) {
-    if (!std::isspace(static_cast<unsigned char>(ch))) {
-      out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-    }
-  }
-  if (out == "tab" || out == "grave" || out == "off") return out;
-  return "tab";
+  const char* res = otoha_normalize_cycle_key(raw.data(), raw.size());
+  return res ? std::string(res) : std::string("tab");
 }
 
 std::string scheme_display_name(const std::string& id) {
-  if (id == "full_pinyin") return "全拼";
-  if (id == "flypy") return "小鹤双拼";
-  if (id == "zrm") return "自然码双拼";
-  if (id == "mspy") return "微软双拼";
-  if (id == "sogou") return "搜狗双拼";
-  if (id == "abc") return "智能 ABC";
-  if (id == "ziguang") return "紫光双拼";
-  if (id == "jiajia") return "拼音加加";
-  if (id == "custom") return "自定义双拼";
-  return id;
+  const char* name = otoha_scheme_display_name(id.data(), id.size());
+  return name ? std::string(name) : id;
+}
+
+bool app_id_matches(const std::string& rule, const std::string& app) {
+  return otoha_app_id_matches(rule.data(), rule.size(), app.data(), app.size());
 }
 
 namespace {
@@ -120,49 +83,45 @@ std::string trim_ascii(const std::string& s) {
   return s.substr(l, r - l);
 }
 
-bool eq_ignore_ascii_case(const std::string& a, const std::string& b) {
-  if (a.size() != b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(a[i])) !=
-        std::tolower(static_cast<unsigned char>(b[i]))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-std::string strip_exe_suffix(const std::string& s) {
-  if (s.size() > 4 && eq_ignore_ascii_case(s.substr(s.size() - 4), ".exe")) {
-    return s.substr(0, s.size() - 4);
-  }
-  return s;
-}
-
 }  // namespace
-
-bool app_id_matches(const std::string& rule, const std::string& app) {
-  const std::string r = trim_ascii(rule);
-  const std::string a = trim_ascii(app);
-  if (r.empty() || a.empty()) return false;
-  if (eq_ignore_ascii_case(r, a)) return true;
-  const std::string r_base = strip_exe_suffix(r);
-  const std::string a_base = strip_exe_suffix(a);
-  if (!r_base.empty() && eq_ignore_ascii_case(r_base, a_base)) return true;
-  if (r.find('.') == std::string::npos) {
-    const size_t dot = a.rfind('.');
-    if (dot != std::string::npos && dot + 1 < a.size()) {
-      const std::string tail = strip_exe_suffix(a.substr(dot + 1));
-      if (!tail.empty() && eq_ignore_ascii_case(r_base, tail)) return true;
-    }
-  }
-  return false;
-}
 
 bool LiveConfig::is_app_excluded(const std::string& app) const {
   for (const auto& rule : excluded_apps) {
     if (app_id_matches(rule, app)) return true;
   }
   return false;
+}
+
+bool LiveConfig::is_stats_excluded(const std::string& app) const {
+  if (is_app_excluded(app)) return true;
+  for (const auto& rule : stats_excluded_apps) {
+    if (app_id_matches(rule, app)) return true;
+  }
+  return false;
+}
+
+nlohmann::json build_trace_context_json(const OtohaContextTraceOut& tr,
+                                        const std::string* host_right) {
+  nlohmann::json j = {
+      {"has_host_surrounding", tr.has_host_param},
+      {"ring_history_before", std::string(tr.ring_history_before, tr.ring_history_before_len)},
+      {"ring_draft_before", std::string(tr.ring_draft_before, tr.ring_draft_before_len)},
+      {"ring_history_after", std::string(tr.ring_history_after, tr.ring_history_after_len)},
+      {"ring_draft_after", std::string(tr.ring_draft_after, tr.ring_draft_after_len)},
+      {"draft_state_before", otoha_draft_state_name(tr.draft_state_before)},
+      {"draft_state_after", otoha_draft_state_name(tr.draft_state_after)},
+      {"arbitration_rule", otoha_arbitration_rule_name(tr.arbitration_rule)},
+      {"host_ever_echoed", tr.host_ever_echoed},
+      {"bs_streak", tr.bs_streak},
+      {"miss_streak", tr.miss_streak},
+  };
+  if (tr.has_host_param) {
+    j["host_surrounding_left"] = std::string(tr.host_surrounding_raw, tr.host_surrounding_len);
+  }
+  if (host_right && !host_right->empty()) {
+    j["host_surrounding_right"] = *host_right;
+  }
+  return j;
 }
 
 std::string LiveConfig::lookup_app_mode_override(const std::string& app) const {
@@ -199,6 +158,16 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
     }
   }
   cfg.smart_number_punct = get_bool_or(c, "smart_number_punct", cfg.smart_number_punct);
+  if (c.contains("brace_punct_mode") && c["brace_punct_mode"].is_string()) {
+    const std::string mode = c["brace_punct_mode"].get<std::string>();
+    if (mode == "double_corner") {
+      cfg.brace_punct_mode = OTOHA_BRACE_PUNCT_DOUBLE_CORNER;
+    } else if (mode == "halfwidth") {
+      cfg.brace_punct_mode = OTOHA_BRACE_PUNCT_HALFWIDTH;
+    } else {
+      cfg.brace_punct_mode = OTOHA_BRACE_PUNCT_CORNER;
+    }
+  }
   cfg.comma_period_paging = get_bool_or(c, "comma_period_paging", cfg.comma_period_paging);
   cfg.select_char_brackets = get_bool_or(c, "select_char_brackets", cfg.select_char_brackets);
   if (c.contains("candidate_nav_mode") && c["candidate_nav_mode"].is_string()) {
@@ -212,12 +181,22 @@ void apply_config_json(LiveConfig& cfg, uint64_t* config_version, const nlohmann
   cfg.candidate_underline = get_bool_or(c, "candidate_underline", cfg.candidate_underline);
   if (c.contains("tools_enabled") && c["tools_enabled"].is_object()) {
     const auto& t = c["tools_enabled"];
-    cfg.tools_calculator = get_bool_or(t, "calculator", cfg.tools_calculator);
+    const bool calc = get_bool_or(t, "calculator", cfg.tools_calculator);
+    const bool conv = get_bool_or(t, "converter", calc);
+    const bool sym = get_bool_or(t, "symbols", calc);
+    const bool dt = get_bool_or(t, "datetime", calc);
+    const bool lun = get_bool_or(t, "lunar", calc);
+    const bool rnd = get_bool_or(t, "random", calc);
+    cfg.tools_calculator = calc || conv || sym || dt || lun || rnd;
     cfg.tools_unicode = get_bool_or(t, "unicode", cfg.tools_unicode);
   }
   cfg.stats_enabled = get_bool_or(c, "stats_enabled", cfg.stats_enabled);
   cfg.learning_enabled = get_bool_or(c, "learning_enabled", cfg.learning_enabled);
+  cfg.context_disambiguation_enabled = get_bool_or(
+      c, "context_disambiguation_enabled", cfg.context_disambiguation_enabled);
   cfg.privacy_mode = get_bool_or(c, "privacy_mode", cfg.privacy_mode);
+  cfg.trace_capture_active =
+      get_bool_or(c, "trace_capture_active", cfg.trace_capture_active) && !cfg.privacy_mode;
   cfg.auto_app_mode_enabled =
       get_bool_or(c, "auto_app_mode_enabled", cfg.auto_app_mode_enabled);
   if (c.contains("app_mode_overrides") && c["app_mode_overrides"].is_object()) {

@@ -226,11 +226,16 @@ private final class CandidateContentView: NSView {
             : NSColor(calibratedRed: 0.392, green: 0.455, blue: 0.545, alpha: 1.0)
     }
 
+    /// 候选注解（如 Tab 词位轮换差异提示）降低透明度，与主候选句保持视觉层级区分。
+    private var commentTextColor: NSColor {
+        secondaryTextColor.withAlphaComponent(0.55)
+    }
+
     private let preeditFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
     private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold)
     private let candFont = NSFont.systemFont(ofSize: 15.0, weight: .regular)
     private let candHighlightFont = NSFont.systemFont(ofSize: 15.0, weight: .medium)
-    private let commentFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+    private let commentFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
 
     func update(snapshot: CandidatePanelSnapshot) -> NSSize {
         self.snapshot = snapshot
@@ -303,6 +308,10 @@ private final class CandidateContentView: NSView {
         let itemGap: CGFloat = 6
 
         if snapshot.vertical {
+            var badgeSize = NSSize.zero
+            if !snapshot.showPreeditBar && !pageBadgeText.isEmpty {
+                badgeSize = (pageBadgeText as NSString).size(withAttributes: [.font: commentFont])
+            }
             var rowWidths: [CGFloat] = []
             var pending: [(Int, String, NSAttributedString, String, Bool, CGFloat, CGFloat)] = []
             for (offset, cand) in slice.enumerated() {
@@ -314,8 +323,11 @@ private final class CandidateContentView: NSView {
                 let textSize = attr.size()
                 let commentW = cand.comment.isEmpty
                     ? 0
-                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 6
-                let rowW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 7
+                var rowW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
+                if offset == 0 && badgeSize.width > 0 {
+                    rowW += ceil(badgeSize.width) + 12
+                }
                 let rowH = ceil(max(textSize.height, 19)) + itemPadY * 2
                 rowWidths.append(rowW)
                 pending.append((gIdx, label, attr, cand.comment, hi, rowW, rowH))
@@ -349,7 +361,7 @@ private final class CandidateContentView: NSView {
                 let textSize = attr.size()
                 let commentW = cand.comment.isEmpty
                     ? 0
-                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 5
+                    : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 7
                 let itemW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
                 let itemH = ceil(max(textSize.height, 19)) + itemPadY * 2
                 rowH = max(rowH, itemH)
@@ -482,18 +494,19 @@ private final class CandidateContentView: NSView {
             x += ceil(tSize.width)
 
             if !item.comment.isEmpty {
-                x += 5
+                x += 7
                 let cSize = (item.comment as NSString).size(withAttributes: [.font: commentFont])
                 let cY = item.rect.midY - cSize.height / 2 + 0.5
                 (item.comment as NSString).draw(
                     at: NSPoint(x: x, y: cY),
-                    withAttributes: [.font: commentFont, .foregroundColor: secondaryTextColor]
+                    withAttributes: [.font: commentFont, .foregroundColor: commentTextColor]
                 )
             }
         }
     }
 
     override func mouseDown(with event: NSEvent) {
+        if snapshot?.readonlyNotice == true { return }
         let pt = convert(event.locationInWindow, from: nil)
         if let hit = items.first(where: { $0.rect.contains(pt) }) {
             onSelectIndex?(hit.globalIndex)
@@ -515,6 +528,13 @@ private final class CandidateContentView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if snapshot?.readonlyNotice == true {
+            if hoveredGlobalIndex != nil {
+                hoveredGlobalIndex = nil
+                needsDisplay = true
+            }
+            return
+        }
         let pt = convert(event.locationInWindow, from: nil)
         let hit = items.first(where: { $0.rect.contains(pt) })?.globalIndex
         if hit != hoveredGlobalIndex {

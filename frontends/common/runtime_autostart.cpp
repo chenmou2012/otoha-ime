@@ -116,6 +116,15 @@ std::wstring locate_windows_ctl_exe() {
       }
     }
   }
+  const wchar_t* env_roots[] = {L"LOCALAPPDATA", L"ProgramFiles"};
+  for (const wchar_t* var : env_roots) {
+    wchar_t root_buf[4096];
+    const DWORD root_len = GetEnvironmentVariableW(var, root_buf, 4096);
+    if (root_len > 0 && root_len < 4096) {
+      const std::wstring candidate = std::wstring(root_buf, root_len) + L"\\Otoha\\bin\\otohactl.exe";
+      if (file_exists_w(candidate)) return candidate;
+    }
+  }
   return L"otohactl.exe";
 }
 
@@ -134,9 +143,15 @@ std::string locate_unix_ctl_bin() {
     std::string p(env_bin);
     return is_executable_file(p) ? p : std::string();
   }
+  if (const char* otoha_home = std::getenv("OTOHA_HOME"); otoha_home && otoha_home[0]) {
+    std::string portable = std::string(otoha_home) + "/current/bin/otohactl";
+    if (is_executable_file(portable)) return portable;
+  }
   if (const char* home = std::getenv("HOME"); home && home[0]) {
     std::string local = std::string(home) + "/.local/bin/otohactl";
     if (is_executable_file(local)) return local;
+    std::string portable = std::string(home) + "/.otoha/current/bin/otohactl";
+    if (is_executable_file(portable)) return portable;
   }
   const char* candidates[] = {
       "/usr/bin/otohactl",

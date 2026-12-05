@@ -29,7 +29,15 @@ set_target_properties(otoha PROPERTIES
 target_include_directories(otoha PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
-target_link_libraries(otoha PRIVATE Fcitx5::Core otoha_common)
+target_link_libraries(otoha PRIVATE Fcitx5::Core otoha_common ${CMAKE_DL_LIBS})
+if(NOT APPLE AND NOT WIN32)
+    # 静态链接 Rust 共享库 otoha-session 时回收未引用代码段、隐藏内部符号，并在 Release 构建剔除标准库调试段
+    target_link_options(otoha PRIVATE
+        -Wl,--gc-sections
+        -Wl,--exclude-libs,ALL
+        $<$<CONFIG:Release>:-Wl,--strip-debug>
+    )
+endif()
 
 if(TARGET nlohmann_json::nlohmann_json)
     target_link_libraries(otoha PRIVATE nlohmann_json::nlohmann_json)

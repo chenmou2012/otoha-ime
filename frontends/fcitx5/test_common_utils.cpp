@@ -4,6 +4,7 @@
 
 #include "client_core.h"
 #include "ipc_client.h"
+#include "otoha_session.h"
 #include "preedit_utils.h"
 
 #include <cassert>
@@ -24,6 +25,18 @@ int main() {
   q.reset();
   assert(otoha::map_cn_punctuation('"', &q) == "“");
   assert(otoha::map_cn_punctuation('a', &q).empty());
+  assert(otoha::map_cn_punctuation('{', &q) == "「");
+  assert(otoha::map_cn_punctuation('}', &q) == "」");
+  assert(otoha::map_cn_punctuation_with_brace_mode('{', &q, OTOHA_BRACE_PUNCT_DOUBLE_CORNER) ==
+         "『");
+  assert(otoha::map_cn_punctuation_with_brace_mode('}', &q, OTOHA_BRACE_PUNCT_DOUBLE_CORNER) ==
+         "』");
+  assert(
+      otoha::map_cn_punctuation_with_brace_mode('{', &q, OTOHA_BRACE_PUNCT_HALFWIDTH).empty());
+  assert(otoha::is_calc_char('>') && otoha::is_calc_char(':') && otoha::is_calc_char('a') &&
+         otoha::is_calc_char('A') && otoha::is_calc_char(','));
+  assert(otoha::is_eq_symbol_panel("=fh") && otoha::is_eq_symbol_panel("=SX") &&
+         otoha::is_eq_symbol_panel("=help") && !otoha::is_eq_symbol_panel("=100km>mi"));
 
   // 1.5 协议前缀半角冒号识别
   {
@@ -99,6 +112,49 @@ int main() {
     std::string secret = "yin yu secret payload";
     otoha::zeroize_string(secret);
     assert(secret.empty());
+  }
+
+  // 6. 跨平台共享前文总结构体 C99 ABI：双段拼接、休眠时钟、双源仲裁与清空擦除
+  {
+    OtohaContextStore* store = otoha_ctx_store_new();
+    assert(store != nullptr);
+    const std::string app = "org.kde.kate";
+    const uint64_t ic = 1001;
+    char buf[512];
+
+    const std::string s1 = "在化学实验室做";
+    otoha_ctx_store_on_commit(store, app.data(), app.size(), ic, s1.data(), s1.size(), true, true,
+                              1000);
+    otoha_ctx_store_on_enter(store, app.data(), app.size(), ic, 2000);
+    const std::string s2 = "准备开始";
+    otoha_ctx_store_on_commit(store, app.data(), app.size(), ic, s2.data(), s2.size(), true, true,
+                              3000);
+
+    size_t n = otoha_ctx_store_begin_sentence(store, app.data(), app.size(), ic, false, nullptr, 0,
+                                              4000, buf, sizeof(buf));
+    assert(std::string(buf, n) == "在化学实验室做\n准备开始");
+
+    // 句内复用冻结快照
+    char frozen[512];
+    size_t fn = otoha_ctx_store_get_frozen(store, app.data(), app.size(), ic, frozen, sizeof(frozen));
+    assert(std::string(frozen, fn) == "在化学实验室做\n准备开始");
+
+    // 焦点切出保留文本并降级为 Loose，切入可返回预热文本
+    otoha_ctx_store_focus_out(store, app.data(), app.size(), ic, 5000);
+    size_t wn = otoha_ctx_store_focus_in(store, app.data(), app.size(), ic, 6000, buf, sizeof(buf));
+    assert(std::string(buf, wn) == "在化学实验室做\n准备开始");
+
+    // 裸退格弹出末尾单字，清空总开关擦除全部槽位
+    otoha_ctx_store_on_bare_backspace(store, app.data(), app.size(), ic, 7000);
+    n = otoha_ctx_store_begin_sentence(store, app.data(), app.size(), ic, false, nullptr, 0, 8000,
+                                       buf, sizeof(buf));
+    assert(std::string(buf, n) == "在化学实验室做\n准备开");
+
+    otoha_ctx_store_clear_all(store);
+    n = otoha_ctx_store_begin_sentence(store, app.data(), app.size(), ic, false, nullptr, 0, 9000,
+                                       buf, sizeof(buf));
+    assert(n == 0);
+    otoha_ctx_store_free(store);
   }
 
   std::cout << "test_common_utils passed\n";

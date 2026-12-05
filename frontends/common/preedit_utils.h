@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -23,6 +24,10 @@ struct QuoteState {
 
 /// 将 ASCII 标点字符映射为对应中文全角标点；引号按 `quotes` 状态交替输出开/闭引号。
 std::string map_cn_punctuation(char ascii_ch, QuoteState* quotes);
+
+/// 将 ASCII 标点字符映射为中文标点，并按 `brace_mode` 控制 `{`/`}` 映射为 `「」` / `『』` 或保持半角。
+std::string map_cn_punctuation_with_brace_mode(char ascii_ch, QuoteState* quotes,
+                                               uint8_t brace_mode);
 
 /// 判断 ASCII 标点键是否属于可配置的一键顶屏标点集合（`, . ; : ! ? \ ^`）。
 bool is_auto_commit_punct_key(char ascii_ch);
