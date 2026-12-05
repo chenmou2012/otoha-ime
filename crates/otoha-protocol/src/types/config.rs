@@ -1,22 +1,14 @@
-//! 跨进程共享配置、输入方案与用户短语数据结构。
+//! 运行时主配置、模糊音、快捷工具与应用匹配规则。
 //!
 //! 许可证：GPL-3.0-or-later
-//! 作为 `otoha-runtime` 与 `otoha-studio` 的单一数据事实来源。
 
-use serde::{Deserialize, Deserializer, Serialize};
+use super::{
+    TRACE_CONSENT_MANIFEST_VERSION, TraceCaptureConfig, TraceCaptureConfigPatch, UpdaterConfig,
+    UpdaterConfigPatch, default_true,
+};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
-}
-
-fn default_true() -> bool {
-    true
-}
 fn default_beam_width() -> usize {
     0
 }
@@ -44,20 +36,14 @@ fn default_sentence_cycle_hint_delay_ms() -> u32 {
 fn default_input_scheme() -> String {
     "full_pinyin".to_owned()
 }
+fn default_inference_backend() -> String {
+    "native".to_owned()
+}
 fn default_candidate_nav_mode() -> String {
     "horizontal".to_owned()
 }
 fn default_candidate_page_size() -> usize {
     7
-}
-fn default_model_update_scope() -> String {
-    "preferred".to_owned()
-}
-fn default_update_channel() -> String {
-    "stable".to_owned()
-}
-fn default_auto_download_app_update() -> bool {
-    true
 }
 fn default_punct_auto_commit_keys() -> Vec<String> {
     vec![
@@ -74,6 +60,7 @@ fn default_punct_auto_commit_keys() -> Vec<String> {
 
 /// 11 组常用汉语模糊音独立开关配置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct FuzzyPinyinConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -119,8 +106,24 @@ impl FuzzyPinyinConfig {
     }
 }
 
+/// 中文标点态下 `{` / `}`（`Shift+[` / `Shift+]`）的映射样式。
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-export", ts(rename_all = "snake_case"))]
+pub enum BracePunctMode {
+    /// 中文标点态输出单直角引号「」
+    #[default]
+    Corner,
+    /// 中文标点态输出双直角引号『』
+    DoubleCorner,
+    /// 始终保持半角花括号 {}
+    Halfwidth,
+}
+
 /// Rust 原生快捷输入工具开关。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ToolsConfig {
     #[serde(default = "default_true")]
     pub datetime: bool,
@@ -132,6 +135,14 @@ pub struct ToolsConfig {
     pub unicode: bool,
     #[serde(default = "default_true")]
     pub emoji: bool,
+    #[serde(default = "default_true")]
+    pub lunar: bool,
+    #[serde(default = "default_true")]
+    pub converter: bool,
+    #[serde(default = "default_true")]
+    pub random: bool,
+    #[serde(default = "default_true")]
+    pub symbols: bool,
 }
 
 impl Default for ToolsConfig {
@@ -142,164 +153,35 @@ impl Default for ToolsConfig {
             calculator: true,
             unicode: true,
             emoji: true,
+            lunar: true,
+            converter: true,
+            random: true,
+            symbols: true,
         }
     }
 }
 
-/// 在线更新与遥测用户偏好（持久化于主配置 `config.json` 的 `updater` 字段）。
-///
-/// 仅保存用户可编辑的声明式偏好（纯数据，零网络依赖）：`otoha-runtime` 仅负责原子存储与归一化，
-/// 实际网络请求、目录验签与定时检查全部由 `otohactl` 负责。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UpdaterConfig {
-    /// 用户是否已完成首次联网授权选择（为 `false` 前绝不发起任何网络请求）。
-    #[serde(default)]
-    pub consent_decided: bool,
-    /// 是否允许 `otohactl` 联网获取签名更新目录与官方公告。
-    #[serde(default)]
-    pub update_check_enabled: bool,
-    /// 是否额外允许每日至多一次发送匿名可重置 UUID 心跳。
-    #[serde(default)]
-    pub telemetry_enabled: bool,
-    /// 是否在检测到兼容首选模型更新时自动下载并热切换。
-    #[serde(default = "default_true")]
-    pub auto_update_model: bool,
-    /// 模型自动更新范围：`"preferred"`（跟随官方首选）或 `"current_track"`（跟随当前轨道推荐）。
-    #[serde(default = "default_model_update_scope")]
-    pub model_update_scope: String,
-    /// Windows 端检测到首选程序更新时是否后台预下载安装包（非 Windows 强制 `false`）。
-    #[serde(default = "default_auto_download_app_update")]
-    pub auto_download_app_update: bool,
-    /// 更新通道：`"stable"` 或 `"beta"`。
-    #[serde(default = "default_update_channel")]
-    pub channel: String,
-    /// 用户手动切换回非首选模型时记录的钉选 ID，防止被后台自动切回。
-    #[serde(default)]
-    pub pinned_model_id: Option<String>,
-    /// 可选自定义更新服务基址（HTTPS），留空则使用编译期内置地址。
-    #[serde(default)]
-    pub custom_endpoint: Option<String>,
-}
-
-impl Default for UpdaterConfig {
-    fn default() -> Self {
-        Self {
-            consent_decided: false,
-            update_check_enabled: false,
-            telemetry_enabled: false,
-            auto_update_model: true,
-            model_update_scope: default_model_update_scope(),
-            auto_download_app_update: default_auto_download_app_update(),
-            channel: default_update_channel(),
-            pinned_model_id: None,
-            custom_endpoint: None,
-        }
+impl ToolsConfig {
+    /// 是否启用了任一依赖 `=` 前缀触发的原生工具（科学计算器、换算、符号面板、农历时间戳解码或随机生成）。
+    pub fn any_eq_tool_enabled(&self) -> bool {
+        self.calculator || self.converter || self.symbols || self.lunar || self.random || self.datetime
     }
-}
-
-impl UpdaterConfig {
-    /// 归一化更新偏好并强制执行跨平台安全约束。
-    pub fn sanitize(&mut self) {
-        if !self.update_check_enabled {
-            self.telemetry_enabled = false;
-        }
-        if !matches!(self.model_update_scope.as_str(), "preferred" | "current_track") {
-            self.model_update_scope = default_model_update_scope();
-        }
-        if !matches!(self.channel.as_str(), "stable" | "beta") {
-            self.channel = default_update_channel();
-        }
-        if let Some(pin) = &mut self.pinned_model_id {
-            let trimmed = pin.trim().to_owned();
-            if trimmed.is_empty() {
-                self.pinned_model_id = None;
-            } else {
-                *pin = trimmed;
-            }
-        }
-        if let Some(ep) = &mut self.custom_endpoint {
-            let trimmed = ep.trim().trim_end_matches('/').to_owned();
-            if trimmed.is_empty() {
-                self.custom_endpoint = None;
-            } else {
-                *ep = trimmed;
-            }
-        }
-    }
-
-    /// 应用增量更新偏好补丁。
-    pub fn apply_patch(&mut self, patch: UpdaterConfigPatch) {
-        if let Some(v) = patch.consent_decided {
-            self.consent_decided = v;
-        }
-        if let Some(v) = patch.update_check_enabled {
-            self.update_check_enabled = v;
-            if !v {
-                self.telemetry_enabled = false;
-            }
-        }
-        if let Some(v) = patch.telemetry_enabled {
-            self.telemetry_enabled = v && self.update_check_enabled;
-        }
-        if let Some(v) = patch.auto_update_model {
-            self.auto_update_model = v;
-        }
-        if let Some(v) = patch.model_update_scope {
-            self.model_update_scope = v;
-        }
-        if let Some(v) = patch.auto_download_app_update {
-            self.auto_download_app_update = v;
-        }
-        if let Some(v) = patch.channel {
-            self.channel = v;
-        }
-        if let Some(v) = patch.pinned_model_id {
-            self.pinned_model_id = v;
-        }
-        if let Some(v) = patch.custom_endpoint {
-            self.custom_endpoint = v;
-        }
-    }
-}
-
-/// 在线更新偏好增量补丁（`pinned_model_id` / `custom_endpoint` 区分省略与显式置 `null`）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UpdaterConfigPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consent_decided: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_check_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub telemetry_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_update_model: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_update_scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_download_app_update: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub channel: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
-    pub pinned_model_id: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
-    pub custom_endpoint: Option<Option<String>>,
 }
 
 /// 完整运行时配置（持久化至 `~/.config/otoha/config.json`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RuntimeConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub active_model_id: String,
+    /// 神经推理后端偏好：`native`（默认，纯 Rust SIMD 原生后端）或 `ort`（ONNX Runtime）。
+    #[serde(default = "default_inference_backend")]
+    pub inference_backend: String,
+    /// 派生只读字段：当前实际运行中的推理后端名称（`"native"`、`"ort"` 或待机空串）。
+    #[serde(default)]
+    pub effective_inference_backend: String,
     /// 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
     #[serde(default = "default_input_scheme")]
     pub input_scheme: String,
@@ -307,6 +189,7 @@ pub struct RuntimeConfig {
     pub fuzzy_pinyin: FuzzyPinyinConfig,
     /// 束搜索宽度：`0` 表示自动跟随当前模型清单推荐值（清单缺省时回落 `5`），`1..=16` 为用户手动覆写。
     #[serde(default = "default_beam_width")]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub beam_width: usize,
     /// 自适应 Beam 剪枝阈值（nats；`0.0` 表示关闭，推荐 `5.5`）：非末步时裁剪落后最优路径超过该阈值的分支。
     #[serde(default = "default_beam_prune_gap")]
@@ -315,6 +198,7 @@ pub struct RuntimeConfig {
     #[serde(default = "default_true")]
     pub beam_prune_gap_auto: bool,
     #[serde(default = "default_max_seg_paths")]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub max_segmentation_paths: usize,
     #[serde(default = "default_second_margin")]
     pub second_sentence_margin: f32,
@@ -326,9 +210,11 @@ pub struct RuntimeConfig {
     pub decoding_defaults_migrated: bool,
     /// 派生只读字段：当前实际生效的束宽（由运行时结合活跃模型清单与用户配置刷新）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub effective_beam_width: usize,
     /// 派生只读字段：当前活跃模型清单声明的推荐束宽（缺省回落 `5`）。
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub model_recommended_beam_width: usize,
     /// 派生只读字段：当前实际生效的剪枝阈值。
     #[serde(default = "default_beam_prune_gap")]
@@ -337,6 +223,7 @@ pub struct RuntimeConfig {
     #[serde(default = "default_second_margin")]
     pub effective_second_sentence_margin: f32,
     #[serde(default = "default_max_words")]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub max_word_candidates: usize,
     #[serde(default = "default_true")]
     pub partial_completion_enabled: bool,
@@ -344,6 +231,7 @@ pub struct RuntimeConfig {
     #[serde(default = "default_true")]
     pub abbr_pinyin_enabled: bool,
     #[serde(default = "default_sentence_cycle_key")]
+    #[cfg_attr(feature = "ts-export", ts(type = "\"tab\" | \"grave\" | \"off\""))]
     pub sentence_cycle_key: String,
     #[serde(default = "default_true")]
     pub sentence_cycle_diff_badge: bool,
@@ -369,11 +257,16 @@ pub struct RuntimeConfig {
     /// `[`/`]` 以词定字开关
     #[serde(default = "default_true")]
     pub select_char_brackets: bool,
+    /// 中文标点态下 `{`/`}`（`Shift+[` / `Shift+]`）的映射样式：`corner`（「」）、`double_corner`（『』）或 `halfwidth`（{}）
+    #[serde(default)]
+    pub brace_punct_mode: BracePunctMode,
     /// 候选导航模式：`horizontal`（左右选词）| `vertical`（上下选词，左右移光标）
     #[serde(default = "default_candidate_nav_mode")]
+    #[cfg_attr(feature = "ts-export", ts(type = "\"horizontal\" | \"vertical\""))]
     pub candidate_nav_mode: String,
     /// 候选栏每页显示的候选词个数（范围 `3..=9`，默认 `7`）
     #[serde(default = "default_candidate_page_size")]
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub candidate_page_size: usize,
     /// 是否在宿主文本框内显示行内预编辑（关闭时固定在悬浮候选窗内展示，候选框不随打字移动）
     #[serde(default)]
@@ -388,6 +281,9 @@ pub struct RuntimeConfig {
     /// 是否启用本地用户输入习惯学习（仅保存于本机私有库，绝不联网；开启隐私模式时自动暂停读写）
     #[serde(default = "default_true")]
     pub learning_enabled: bool,
+    /// 是否启用前文上下文消歧（纯内存、零落盘；关闭或开启隐私模式时立即擦除全部前文缓冲与热 KV 槽）
+    #[serde(default = "default_true")]
+    pub context_disambiguation_enabled: bool,
     /// 全局隐私模式（严格无痕 ZDR）：开启后照常提供中文输入，但不读不写学习库、不写统计、清空并绕过跨会话缓存
     #[serde(default)]
     pub privacy_mode: bool,
@@ -396,6 +292,7 @@ pub struct RuntimeConfig {
     pub auto_app_mode_enabled: bool,
     /// 按应用手动钉选初始中英文模式（`app_id -> "zh" | "en"`，优先级高于自动学习且不被清除学习记录删除）
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, \"zh\" | \"en\">"))]
     pub app_mode_overrides: BTreeMap<String, String>,
     /// 隐私直通应用列表（如密码管理器）：在这些应用内完全跳过输入法引擎、直接透传英文且零统计。
     #[serde(default)]
@@ -406,6 +303,25 @@ pub struct RuntimeConfig {
     /// 派生只读标志：当前输入方案是否将分号 `;` 用作编码字母（由运行时自动刷新，供前端参考）
     #[serde(default)]
     pub scheme_uses_semicolon: bool,
+    /// 派生只读标志：加密输入诊断语料采集当前是否处于激活态（仅当开启、非隐私模式且公钥与知情确认有效时为 `true`）
+    #[serde(default)]
+    pub trace_capture_active: bool,
+    /// 加密输入诊断语料采集配置（默认关闭，仅存公钥与拦截词，绝不存私钥）。
+    #[serde(default)]
+    pub trace_capture: TraceCaptureConfig,
+    /// 已启用的官方扩展词库包（OLP）ID 列表（顺序即叠加优先级，越靠前优先级越高）。
+    #[serde(default)]
+    pub enabled_lexicon_packs: Vec<String>,
+    /// 已启用的官方规则包（ORP）ID 列表（顺序即执行优先级，越靠前优先级越高）。
+    #[serde(default)]
+    pub enabled_rule_packs: Vec<String>,
+    /// 官方规则包（ORP）按 `rule_id -> setting_key -> value` 持久化的自定义参数覆盖。
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "Record<string, Record<string, unknown>>")
+    )]
+    pub rule_pack_settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     /// 在线更新与遥测用户偏好（`otoha-runtime` 仅存储不联网，由 `otohactl` 消费）。
     #[serde(default)]
     pub updater: UpdaterConfig,
@@ -416,6 +332,8 @@ impl Default for RuntimeConfig {
         Self {
             enabled: true,
             active_model_id: String::new(),
+            inference_backend: default_inference_backend(),
+            effective_inference_backend: String::new(),
             input_scheme: default_input_scheme(),
             fuzzy_pinyin: FuzzyPinyinConfig::default(),
             beam_width: default_beam_width(),
@@ -442,6 +360,7 @@ impl Default for RuntimeConfig {
             smart_number_punct: true,
             comma_period_paging: false,
             select_char_brackets: true,
+            brace_punct_mode: BracePunctMode::default(),
             candidate_nav_mode: default_candidate_nav_mode(),
             candidate_page_size: default_candidate_page_size(),
             inline_preedit: false,
@@ -449,14 +368,28 @@ impl Default for RuntimeConfig {
             tools_enabled: ToolsConfig::default(),
             stats_enabled: true,
             learning_enabled: true,
+            context_disambiguation_enabled: true,
             privacy_mode: false,
             auto_app_mode_enabled: true,
             app_mode_overrides: BTreeMap::new(),
             excluded_apps: Vec::new(),
             stats_excluded_apps: Vec::new(),
             scheme_uses_semicolon: false,
+            trace_capture_active: false,
+            trace_capture: TraceCaptureConfig::default(),
+            enabled_lexicon_packs: Vec::new(),
+            enabled_rule_packs: Vec::new(),
+            rule_pack_settings: BTreeMap::new(),
             updater: UpdaterConfig::default(),
         }
+    }
+}
+
+/// 归一化神经推理后端配置（仅保留 `"native"` 与 `"ort"`，默认 `"native"`）。
+pub fn normalize_inference_backend(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ort" => "ort".into(),
+        _ => default_inference_backend(),
     }
 }
 
@@ -480,6 +413,7 @@ pub fn normalize_input_scheme(raw: &str) -> String {
 impl RuntimeConfig {
     /// 对所有参数进行合法范围钳制与归一化。
     pub fn sanitize(&mut self) {
+        self.inference_backend = normalize_inference_backend(&self.inference_backend);
         self.input_scheme = normalize_input_scheme(&self.input_scheme);
         self.beam_width = self.beam_width.min(16);
         if !self.beam_prune_gap.is_finite() {
@@ -550,6 +484,47 @@ impl RuntimeConfig {
             .take(512)
             .collect();
         self.app_mode_overrides = cleaned_overrides;
+        self.trace_capture.sanitize();
+        self.trace_capture_active = self.compute_trace_capture_active();
+        let sanitize_pack_ids = |items: &mut Vec<String>| {
+            let mut out: Vec<String> = Vec::new();
+            for raw in items.drain(..) {
+                let s = raw.trim().to_owned();
+                let ok = (2..=64).contains(&s.len())
+                    && s.as_bytes()[0].is_ascii_lowercase().then_some(()).or_else(|| {
+                        s.as_bytes()[0].is_ascii_digit().then_some(())
+                    }).is_some()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+                    && !s.ends_with('.')
+                    && !s.contains("..");
+                if ok && !out.iter().any(|x| x == &s) && out.len() < 64 {
+                    out.push(s);
+                }
+            }
+            *items = out;
+        };
+        sanitize_pack_ids(&mut self.enabled_lexicon_packs);
+        sanitize_pack_ids(&mut self.enabled_rule_packs);
+        self.rule_pack_settings.retain(|rid, kv| {
+            let ok = (2..=64).contains(&rid.len())
+                && !rid.contains("..")
+                && rid.bytes().all(|b| {
+                    b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || matches!(b, b'.' | b'_' | b'-')
+                });
+            if !ok {
+                return false;
+            }
+            kv.retain(|k, _| {
+                !k.is_empty()
+                    && k.len() <= 32
+                    && k.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            });
+            !kv.is_empty()
+        });
         self.updater.sanitize();
     }
 
@@ -558,6 +533,9 @@ impl RuntimeConfig {
         self.migrate_legacy_decoding_defaults();
         if let Some(v) = patch.enabled {
             self.enabled = v;
+        }
+        if let Some(v) = patch.inference_backend {
+            self.inference_backend = v;
         }
         if let Some(v) = patch.input_scheme {
             self.input_scheme = v;
@@ -624,6 +602,9 @@ impl RuntimeConfig {
         if let Some(v) = patch.select_char_brackets {
             self.select_char_brackets = v;
         }
+        if let Some(v) = patch.brace_punct_mode {
+            self.brace_punct_mode = v;
+        }
         if let Some(v) = patch.candidate_nav_mode {
             self.candidate_nav_mode = v;
         }
@@ -645,6 +626,9 @@ impl RuntimeConfig {
         if let Some(v) = patch.learning_enabled {
             self.learning_enabled = v;
         }
+        if let Some(v) = patch.context_disambiguation_enabled {
+            self.context_disambiguation_enabled = v;
+        }
         if let Some(v) = patch.privacy_mode {
             self.privacy_mode = v;
         }
@@ -659,6 +643,24 @@ impl RuntimeConfig {
         }
         if let Some(v) = patch.stats_excluded_apps {
             self.stats_excluded_apps = v;
+        }
+        if let Some(tc) = patch.trace_capture {
+            self.trace_capture.apply_patch(tc);
+        }
+        if let Some(v) = patch.enabled_lexicon_packs {
+            self.enabled_lexicon_packs = v;
+        }
+        if let Some(v) = patch.enabled_rule_packs {
+            self.enabled_rule_packs = v;
+        }
+        if let Some(v) = patch.rule_pack_settings {
+            for (rid, kv) in v {
+                if kv.is_empty() {
+                    self.rule_pack_settings.remove(&rid);
+                } else {
+                    self.rule_pack_settings.insert(rid, kv);
+                }
+            }
         }
         if let Some(u) = patch.updater {
             self.updater.apply_patch(u);
@@ -685,6 +687,11 @@ impl RuntimeConfig {
         self.learning_enabled && !self.privacy_mode
     }
 
+    /// 判断当前是否允许采集与使用前文上下文消歧（开启全局隐私模式时强制停用）。
+    pub fn context_disambiguation_active(&self) -> bool {
+        self.context_disambiguation_enabled && !self.privacy_mode
+    }
+
     /// 判断当前是否允许读写按应用自动中英文模式学习统计（开启全局隐私模式时强制停用）。
     pub fn auto_app_mode_active(&self) -> bool {
         self.auto_app_mode_enabled && !self.privacy_mode
@@ -708,6 +715,31 @@ impl RuntimeConfig {
     /// 判断当前是否允许写入本地零明文打字统计（开启全局隐私模式时强制停用）。
     pub fn stats_active(&self) -> bool {
         self.stats_enabled && !self.privacy_mode
+    }
+
+    /// 计算加密输入诊断语料采集当前是否真正激活（开启总开关、非隐私模式、公钥指纹已校验且已签署当前清单版本）。
+    pub fn compute_trace_capture_active(&self) -> bool {
+        self.enabled
+            && !self.privacy_mode
+            && self.trace_capture.enabled
+            && !self.trace_capture.recipient_fingerprint.is_empty()
+            && !self.trace_capture.recipient_public_key.is_empty()
+            && self.trace_capture.consent_manifest_version == TRACE_CONSENT_MANIFEST_VERSION
+            && self.trace_capture.consented_at.is_some()
+    }
+
+    /// 返回当前是否处于激活态的加密输入诊断语料采集。
+    pub fn trace_capture_active(&self) -> bool {
+        self.compute_trace_capture_active()
+    }
+
+    /// 生成面向输入法前端热路径的脱敏配置副本：剥离公钥正文与用户隐私敏感词列表，仅保留布尔标志。
+    pub fn redacted_for_frontend(&self) -> Self {
+        let mut out = self.clone();
+        out.trace_capture_active = self.compute_trace_capture_active();
+        out.trace_capture.recipient_public_key.clear();
+        out.trace_capture.blocked_keywords.clear();
+        out
     }
 
     /// 判断应用是否属于「隐私直通应用」（完全禁用输入法与统计）。
@@ -769,466 +801,135 @@ pub fn app_id_matches(rule: &str, app: &str) -> bool {
 
 /// 增量配置补丁（仅更新非 `None` 字段）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub inference_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub input_scheme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub fuzzy_pinyin: Option<FuzzyPinyinConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub beam_width: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub beam_prune_gap: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub beam_prune_gap_auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub max_segmentation_paths: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub second_sentence_margin: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub second_sentence_margin_auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub max_word_candidates: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub partial_completion_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub abbr_pinyin_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "\"tab\" | \"grave\" | \"off\""))]
     pub sentence_cycle_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub sentence_cycle_diff_badge: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub sentence_cycle_hint_margin: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub sentence_cycle_hint_delay_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub traditional_chinese: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub punct_auto_commit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub punct_auto_commit_keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub smart_number_punct: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub comma_period_paging: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub select_char_brackets: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub brace_punct_mode: Option<BracePunctMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "\"horizontal\" | \"vertical\""))]
     pub candidate_nav_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub candidate_page_size: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub inline_preedit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub candidate_underline: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub tools_enabled: Option<ToolsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub stats_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub learning_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub context_disambiguation_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub privacy_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub auto_app_mode_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "Record<string, \"zh\" | \"en\">"))]
     pub app_mode_overrides: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub excluded_apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub stats_excluded_apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub trace_capture: Option<TraceCaptureConfigPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub enabled_lexicon_packs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub enabled_rule_packs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(optional, type = "Record<string, Record<string, unknown>>")
+    )]
+    pub rule_pack_settings: Option<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub updater: Option<UpdaterConfigPatch>,
 }
-
-
-fn default_required_count() -> u64 {
-    2
-}
-
-/// 单条自动学习词条摘要（供 Studio 与 `otohactl learning list` 展示与管理）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LearnedEntry {
-    pub pinyin_key: String,
-    pub word: String,
-    pub abbr_key: String,
-    pub explicit_count: u64,
-    pub default_count: u64,
-    #[serde(default = "default_required_count")]
-    pub required_count: u64,
-    #[serde(default)]
-    pub reject_count: u64,
-    #[serde(default)]
-    pub consecutive_rejects: u64,
-    /// 当前生效阶段：`observing`（待二次/三次确认）或 `active`（已毕业参与整句融合）。
-    #[serde(default)]
-    pub stage: String,
-    pub origin: String,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// 单条按应用初始中英文模式学习与手动钉选摘要（供 Studio 与 `otohactl` 展示管理，零明文）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AppModeEntry {
-    pub app: String,
-    pub zh_score: f64,
-    pub en_score: f64,
-    pub en_ratio: f64,
-    /// 自动学习倾向：`"en"`、`"zh"` 或 `"neutral"`（样本不足）。
-    pub learned_mode: String,
-    /// 用户手动钉选覆盖：`"zh"`、`"en"` 或 `None`（跟随自动）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub override_mode: Option<String>,
-    /// 综合生效初始模式：`"zh"` 或 `"en"`。
-    pub effective_mode: String,
-    pub updated_at: i64,
-}
-
-/// 用户习惯学习与全局隐私模式状态摘要。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LearningStatus {
-    pub learning_enabled: bool,
-    pub privacy_mode: bool,
-    pub db_exists: bool,
-    pub db_bytes: u64,
-    pub phrase_count: u64,
-    #[serde(default)]
-    pub active_count: u64,
-    #[serde(default)]
-    pub observing_count: u64,
-    pub bigram_count: u64,
-    pub tombstone_count: u64,
-    pub db_path: String,
-}
-
-/// 单条用户自定义短语配置。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UserPhrase {
-    #[serde(default)]
-    pub id: String,
-    /// 触发编码（小写 ASCII 字母/数字，最长 32 字符）。
-    pub code: String,
-    /// 上屏候选文本。
-    pub text: String,
-    /// 置顶排序权重（数值越大越靠前，默认 100）。
-    #[serde(default = "default_weight")]
-    pub weight: i32,
-    /// 生效方案过滤：空字符串或 `"all"` 表示所有方案生效，否则仅匹配指定方案 ID。
-    #[serde(default)]
-    pub scheme_filter: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_weight() -> i32 {
-    100
-}
-
-/// 零声母编码规则分类。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ZeroInitialMode {
-    /// 小鹤 / 自然码风格：单字母双写（aa/ee/oo），双字母原样兼首字母+韵母键，三字母首字母+韵母键
-    FlypyZrm,
-    /// 微软 / 搜狗 / 拼音加加风格：`o + 韵母键`（同时允许 a/e 开头音节双写或首字母+韵母键）
-    OOrSelfPrefix,
-    /// 智能 ABC / 紫光风格：统一固定以 `o + 韵母键` 引导
-    FixedO,
-}
-
-/// 声明式双拼键位定义（内置方案与用户自定义方案共用同一结构）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DoublePinyinDef {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub zero_initial_mode: ZeroInitialMode,
-    /// 特殊三声母映射键（小写 ASCII，如 sh->u, ch->i, zh->v）
-    pub sh_key: char,
-    pub ch_key: char,
-    pub zh_key: char,
-    /// 韵母 -> 按键列表（支持单个韵母对应主/副键，例如微软双拼 ve 同时支持 t 和 v）
-    pub finals: BTreeMap<String, Vec<char>>,
-}
-
-/// 导出给 Otoha Studio 键位速查图的单键展示信息。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KeyCapMeta {
-    pub key: String,
-    pub initial: String,
-    pub finals: Vec<String>,
-}
-
-/// 导出给 Studio 与托盘的方案元信息。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SchemeMeta {
-    pub id: String,
-    pub name: String,
-    pub kind: String, // "full_pinyin" | "double_pinyin"
-    pub description: String,
-    pub uses_semicolon: bool,
-    pub zero_initial_hint: String,
-    pub keymap: Vec<KeyCapMeta>,
-}
-
-
-impl DoublePinyinDef {
-    /// 判断该双拼方案是否将分号 `;` 用作韵母编码键。
-    pub fn uses_semicolon(&self) -> bool {
-        self.finals.values().any(|ks| ks.contains(&';'))
-    }
-
-    /// 导出给前端键位图使用的 26/27 键展示数组。
-    pub fn to_scheme_meta(&self) -> SchemeMeta {
-        let mut keys: Vec<char> = ('a'..='z').collect();
-        if self.uses_semicolon() {
-            keys.push(';');
-        }
-        let mut keymap = Vec::with_capacity(keys.len());
-        for k in keys {
-            let initial = if k == self.zh_key {
-                "zh".to_owned()
-            } else if k == self.ch_key {
-                "ch".to_owned()
-            } else if k == self.sh_key {
-                "sh".to_owned()
-            } else if !matches!(k, 'a' | 'e' | 'i' | 'o' | 'u' | 'v' | ';') {
-                k.to_string()
-            } else {
-                String::new()
-            };
-            let mut finals = Vec::new();
-            for (fin, mapped) in &self.finals {
-                if mapped.contains(&k) && fin != "ue" {
-                    // 界面展示用 üe 替代 ve，更直观
-                    let disp = match fin.as_str() {
-                        "v" => "ü",
-                        "ve" => "üe",
-                        other => other,
-                    };
-                    if !finals.iter().any(|x| x == disp) {
-                        finals.push(disp.to_owned());
-                    }
-                }
-            }
-            finals.sort();
-            keymap.push(KeyCapMeta {
-                key: k.to_string(),
-                initial,
-                finals,
-            });
-        }
-        let zero_hint = match self.zero_initial_mode {
-            ZeroInitialMode::FlypyZrm => "零声母：单字母双写（aa/oo/ee），双字母原样，三字母首字母+韵母键",
-            ZeroInitialMode::OOrSelfPrefix => "零声母：o 引导 + 韵母键（a/e 开头亦兼容首字母引导）",
-            ZeroInitialMode::FixedO => "零声母：统一固定 o 引导 + 韵母键",
-        };
-        SchemeMeta {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            kind: "double_pinyin".into(),
-            description: self.description.clone(),
-            uses_semicolon: self.uses_semicolon(),
-            zero_initial_hint: zero_hint.into(),
-            keymap,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_config_ignores_removed_short_lexicon_fields() {
-        // 兼容旧版遗留字段（如已移除的 classic_short_lexicon_*）反序列化不报错
-        let mut legacy: RuntimeConfig = serde_json::from_str(
-            r#"{"classic_short_lexicon_enabled":true,"classic_short_lexicon_max_chars":4,"beam_width":5,"second_sentence_margin":1.1}"#,
-        )
-        .unwrap();
-        legacy.migrate_legacy_decoding_defaults();
-        assert!(legacy.enabled);
-        assert_eq!(legacy.beam_width, 0, "未改过的旧默认值 beam_width=5 应自动迁为 0（跟随模型推荐）");
-        assert!(legacy.beam_prune_gap_auto);
-        assert!(legacy.second_sentence_margin_auto);
-        assert!(legacy.stats_excluded_apps.is_empty());
-
-        // 用户手动改过的旧配置值（如 beam_width=4 / second_sentence_margin=0.8）必须保留
-        let mut custom: RuntimeConfig = serde_json::from_str(
-            r#"{"beam_width":4,"beam_prune_gap":4.0,"second_sentence_margin":0.8}"#,
-        )
-        .unwrap();
-        custom.migrate_legacy_decoding_defaults();
-        assert_eq!(custom.beam_width, 4);
-        assert!(!custom.beam_prune_gap_auto);
-        assert!(!custom.second_sentence_margin_auto);
-
-        // 在旧配置上显式打补丁设置 beam_width=5 后，再次迁移不得把用户的显式选择覆盖回 0
-        let mut explicit_five: RuntimeConfig = serde_json::from_str(r#"{"beam_width":5}"#).unwrap();
-        explicit_five.apply_patch(ConfigPatch {
-            beam_width: Some(5),
-            ..Default::default()
-        });
-        explicit_five.migrate_legacy_decoding_defaults();
-        assert_eq!(explicit_five.beam_width, 5);
-
-        // 区分隐私直通应用（禁用输入法与统计）与仅排除统计应用（照常输入中文、仅暂停统计）
-        let mut cfg = RuntimeConfig {
-            excluded_apps: vec![" keepassxc ".into(), "keepassxc".into()],
-            stats_excluded_apps: vec![" wechat ".into(), "wechat".into()],
-            ..Default::default()
-        };
-        cfg.sanitize();
-        assert_eq!(cfg.excluded_apps, vec!["keepassxc"]);
-        assert_eq!(cfg.stats_excluded_apps, vec!["wechat"]);
-        assert!(cfg.is_excluded("keepassxc"));
-        assert!(cfg.is_stats_excluded("keepassxc"));
-        assert!(!cfg.is_excluded("wechat"));
-        assert!(cfg.is_stats_excluded("wechat"));
-    }
-
-    #[test]
-    fn updater_config_patch_distinguishes_absent_null_and_value() {
-        let mut cfg = RuntimeConfig::default();
-        assert!(!cfg.updater.consent_decided);
-        assert!(!cfg.updater.update_check_enabled);
-        assert!(!cfg.updater.telemetry_enabled);
-        assert!(cfg.updater.auto_update_model);
-        assert!(cfg.updater.auto_download_app_update);
-        assert_eq!(cfg.updater.channel, "stable");
-
-        // 设置更新偏好与钉选模型
-        let p1: ConfigPatch = serde_json::from_str(
-            r#"{
-                "updater": {
-                    "consent_decided": true,
-                    "update_check_enabled": true,
-                    "telemetry_enabled": true,
-                    "pinned_model_id": "otoha-20261202y",
-                    "custom_endpoint": "https://mirror.example.com/"
-                }
-            }"#,
-        )
-        .unwrap();
-        cfg.apply_patch(p1);
-        assert!(cfg.updater.consent_decided);
-        assert!(cfg.updater.update_check_enabled);
-        assert!(cfg.updater.telemetry_enabled);
-        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-20261202y"));
-        assert_eq!(
-            cfg.updater.custom_endpoint.as_deref(),
-            Some("https://mirror.example.com")
-        );
-
-        // 省略 pinned_model_id 不应清空已钉选值
-        let p2: ConfigPatch =
-            serde_json::from_str(r#"{"updater":{"channel":"beta"}}"#).unwrap();
-        cfg.apply_patch(p2);
-        assert_eq!(cfg.updater.channel, "beta");
-        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-20261202y"));
-
-        // 显式传 null 应清空 pinned_model_id；关闭 update_check_enabled 应联动关闭遥测
-        let p3: ConfigPatch = serde_json::from_str(
-            r#"{"updater":{"pinned_model_id":null,"update_check_enabled":false}}"#,
-        )
-        .unwrap();
-        cfg.apply_patch(p3);
-        assert_eq!(cfg.updater.pinned_model_id, None);
-        assert!(!cfg.updater.update_check_enabled);
-        assert!(!cfg.updater.telemetry_enabled);
-
-        // 回归验证：Rust 侧构造 UpdaterConfigPatch 序列化后再反序列化，未设置的 Option<Option<String>> 不得输出 null 误清旧值
-        cfg.updater.pinned_model_id = Some("otoha-pin-keep".into());
-        cfg.updater.custom_endpoint = Some("https://mirror.keep.example".into());
-        let rust_patch = UpdaterConfigPatch {
-            channel: Some("stable".into()),
-            ..Default::default()
-        };
-        let serialized = serde_json::to_value(&rust_patch).unwrap();
-        assert!(serialized.get("pinned_model_id").is_none(), "{serialized}");
-        assert!(serialized.get("custom_endpoint").is_none(), "{serialized}");
-        let roundtrip: UpdaterConfigPatch = serde_json::from_value(serialized).unwrap();
-        cfg.updater.apply_patch(roundtrip);
-        assert_eq!(cfg.updater.pinned_model_id.as_deref(), Some("otoha-pin-keep"));
-        assert_eq!(
-            cfg.updater.custom_endpoint.as_deref(),
-            Some("https://mirror.keep.example")
-        );
-    }
-
-    #[test]
-    fn learning_and_privacy_mode_defaults_and_gates() {
-        let mut cfg = RuntimeConfig::default();
-        assert!(cfg.learning_enabled);
-        assert!(!cfg.privacy_mode);
-        assert!(cfg.learning_active());
-        assert!(cfg.stats_active());
-
-        // 兼容旧版未含学习与隐私字段的配置文件
-        let legacy: RuntimeConfig = serde_json::from_str("{}").unwrap();
-        assert!(legacy.learning_enabled);
-        assert!(!legacy.privacy_mode);
-        assert!(legacy.learning_active());
-
-        // 开启隐私模式同时压制习惯学习与本地统计，但不篡改原开关值
-        let p_on: ConfigPatch = serde_json::from_str(r#"{"privacy_mode":true}"#).unwrap();
-        cfg.apply_patch(p_on);
-        assert!(cfg.privacy_mode);
-        assert!(cfg.learning_enabled);
-        assert!(cfg.stats_enabled);
-        assert!(!cfg.learning_active());
-        assert!(!cfg.stats_active());
-
-        // 关闭隐私模式后自动恢复原有学习与统计状态
-        let p_off: ConfigPatch = serde_json::from_str(r#"{"privacy_mode":false}"#).unwrap();
-        cfg.apply_patch(p_off);
-        assert!(!cfg.privacy_mode);
-        assert!(cfg.learning_active());
-        assert!(cfg.stats_active());
-
-        // 仅关闭学习时不影响本地零明文统计
-        let p_learn_off: ConfigPatch =
-            serde_json::from_str(r#"{"learning_enabled":false}"#).unwrap();
-        cfg.apply_patch(p_learn_off);
-        assert!(!cfg.learning_active());
-        assert!(cfg.stats_active());
-    }
-
-    #[test]
-    fn app_id_matches_cross_platform_rules_and_validate_compose_rejects_overflow() {
-        assert!(app_id_matches("alacritty", "Alacritty.exe"));
-        assert!(app_id_matches("WindowsTerminal.exe", "windowsterminal"));
-        assert!(app_id_matches("Terminal", "com.apple.Terminal"));
-        assert!(app_id_matches("com.apple.Terminal", "com.apple.terminal"));
-        assert!(!app_id_matches("", "konsole"));
-        assert!(!app_id_matches("code", "xcode"));
-
-        let mut cfg = RuntimeConfig {
-            excluded_apps: vec!["KeePassXC".into()],
-            ..Default::default()
-        };
-        cfg.app_mode_overrides.insert("Terminal".into(), "en".into());
-        assert!(cfg.is_excluded("keepassxc.exe"));
-        assert!(cfg.is_excluded("org.keepassxc.KeePassXC"));
-        assert_eq!(cfg.app_mode_override("com.apple.Terminal"), Some("en"));
-
-        let bad_req = crate::messages::ComposeRequest {
-            version: crate::VERSION,
-            session: 1,
-            request: 1,
-            raw: "nihao".into(),
-            seg_start: usize::MAX,
-            confirmed: String::new(),
-            full_raw: "nihao".into(),
-            scheme: None,
-            app: None,
-            cycle_index: 0,
-            allow_hint: false,
-            client_config_version: 0,
-        };
-        assert!(crate::messages::validate_compose(&bad_req).is_err());
-    }
-}
-

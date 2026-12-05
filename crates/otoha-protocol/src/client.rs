@@ -106,9 +106,9 @@ mod windows_impl {
     };
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY,
-            ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-            INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
+            ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
+            HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
             Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
@@ -199,18 +199,21 @@ mod windows_impl {
         rem.as_millis().min(u32::MAX as u128) as u32
     }
 
-    fn cancel_and_drain(handle: HANDLE, ov: &mut OVERLAPPED) {
+    fn cancel_and_drain(handle: HANDLE, ov: &mut OVERLAPPED) -> Option<u32> {
         unsafe {
             CancelIoEx(handle, ov);
-            let mut dummy: u32 = 0;
-            let _ = GetOverlappedResult(handle, ov, &mut dummy, 1);
+            let mut transferred: u32 = 0;
+            let done = GetOverlappedResult(handle, ov, &mut transferred, 1);
+            if done != 0 { Some(transferred) } else { None }
         }
     }
 
     fn wait_overlapped(handle: HANDLE, event: HANDLE, ov: &mut OVERLAPPED, deadline: Instant) -> io::Result<u32> {
         let rem = remaining_ms(deadline);
         if rem == 0 {
-            cancel_and_drain(handle, ov);
+            if let Some(transferred) = cancel_and_drain(handle, ov) {
+                return Ok(transferred);
+            }
             return Err(io::Error::new(io::ErrorKind::TimedOut, "命名管道读写超时"));
         }
         let wait = unsafe { WaitForSingleObject(event, rem) };
@@ -223,11 +226,15 @@ mod windows_impl {
                 Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32))
             }
         } else if wait == WAIT_TIMEOUT {
-            cancel_and_drain(handle, ov);
+            if let Some(transferred) = cancel_and_drain(handle, ov) {
+                return Ok(transferred);
+            }
             Err(io::Error::new(io::ErrorKind::TimedOut, "命名管道读写超时"))
         } else {
             let wait_err = unsafe { GetLastError() };
-            cancel_and_drain(handle, ov);
+            if let Some(transferred) = cancel_and_drain(handle, ov) {
+                return Ok(transferred);
+            }
             Err(io::Error::from_raw_os_error(wait_err as i32))
         }
     }
@@ -243,18 +250,23 @@ mod windows_impl {
             unsafe { ResetEvent(event) };
             let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
             ov.hEvent = event;
-            let mut written: u32 = 0;
             let ok = unsafe {
                 WriteFile(
                     handle,
                     data.as_ptr(),
                     chunk_len,
-                    &mut written,
+                    null_mut(),
                     &mut ov,
                 )
             };
             let n = if ok != 0 {
-                written as usize
+                let mut written: u32 = 0;
+                let got = unsafe { GetOverlappedResult(handle, &ov, &mut written, 0) };
+                if got != 0 {
+                    written as usize
+                } else {
+                    return Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
+                }
             } else {
                 let err = unsafe { GetLastError() };
                 if err == ERROR_IO_PENDING {
@@ -278,18 +290,28 @@ mod windows_impl {
             unsafe { ResetEvent(event) };
             let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
             ov.hEvent = event;
-            let mut read_n: u32 = 0;
             let ok = unsafe {
                 ReadFile(
                     handle,
                     buf.as_mut_ptr(),
                     buf.len() as u32,
-                    &mut read_n,
+                    null_mut(),
                     &mut ov,
                 )
             };
             let n = if ok != 0 {
-                read_n as usize
+                let mut read_n: u32 = 0;
+                let got = unsafe { GetOverlappedResult(handle, &ov, &mut read_n, 0) };
+                if got != 0 {
+                    read_n as usize
+                } else {
+                    let e2 = unsafe { GetLastError() };
+                    if e2 == ERROR_BROKEN_PIPE || e2 == ERROR_PIPE_NOT_CONNECTED {
+                        0
+                    } else {
+                        return Err(io::Error::from_raw_os_error(e2 as i32).into());
+                    }
+                }
             } else {
                 let err = unsafe { GetLastError() };
                 if err == ERROR_IO_PENDING {
@@ -363,9 +385,16 @@ mod windows_impl {
                         .with_context(|| format!("连接 OtohaRuntime 超时（{endpoint}）"));
                 }
                 let ok = unsafe { WaitNamedPipeW(wide.as_ptr(), rem.min(200)) };
-                if ok == 0 && Instant::now() >= deadline {
-                    return Err(io::Error::from_raw_os_error(err as i32))
-                        .with_context(|| format!("连接 OtohaRuntime 超时（{endpoint}）"));
+                if ok == 0 {
+                    let wait_err = unsafe { GetLastError() };
+                    if wait_err == ERROR_FILE_NOT_FOUND {
+                        return Err(io::Error::from_raw_os_error(wait_err as i32))
+                            .with_context(|| format!("无法连接到 OtohaRuntime（{endpoint}）"));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::from_raw_os_error(err as i32))
+                            .with_context(|| format!("连接 OtohaRuntime 超时（{endpoint}）"));
+                    }
                 }
                 continue;
             }

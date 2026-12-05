@@ -1,0 +1,10 @@
+[package]
+name = "otoha-session"
+version = "0.4.2-rc.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Otoha 跨平台前端共享纯计算规则与会话核心（零 IO、零外部依赖、C ABI 静态库）"
+
+[lib]
+name = "otoha_session"
+crate-type = ["staticlib", "rlib"]

@@ -31,6 +31,9 @@ pub struct PredictRequest {
     pub app: Option<String>,
     #[serde(default)]
     pub client_config_version: u64,
+    /// 光标前已上屏前文片段（供上下文消歧模型使用，隐私模式下禁止采集与传递）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +60,39 @@ pub struct PredictResult {
     pub model_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vocabulary_version: Option<String>,
+}
+
+/// 起拼采样时的宿主周边文本与前端双段环形缓冲（RingText）诊断快照。
+///
+/// 仅在用户显式开启加密诊断语料采集且非密码框、非隐私模式、非排除应用时由前端附带。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ComposeTraceContext {
+    #[serde(default)]
+    pub has_host_surrounding: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_surrounding_left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_surrounding_right: Option<String>,
+    #[serde(default)]
+    pub ring_history_before: String,
+    #[serde(default)]
+    pub ring_draft_before: String,
+    #[serde(default)]
+    pub ring_history_after: String,
+    #[serde(default)]
+    pub ring_draft_after: String,
+    #[serde(default)]
+    pub draft_state_before: String,
+    #[serde(default)]
+    pub draft_state_after: String,
+    #[serde(default)]
+    pub arbitration_rule: String,
+    #[serde(default)]
+    pub host_ever_echoed: bool,
+    #[serde(default)]
+    pub bs_streak: u8,
+    #[serde(default)]
+    pub miss_streak: u8,
 }
 
 /// 统一端到端组句请求：薄前端只送原始编码与会话上下文，全部切分/排序/推理在 Rust 后端完成。
@@ -88,6 +124,12 @@ pub struct ComposeRequest {
     pub app: Option<String>,
     #[serde(default)]
     pub client_config_version: u64,
+    /// 光标前已上屏前文片段（供上下文消歧模型使用，隐私模式下禁止采集与传递）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before_cursor: Option<String>,
+    /// 加密诊断语料采集激活时附带的 `SurroundingText` 与 `RingText` 双源仲裁快照。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_context: Option<Box<ComposeTraceContext>>,
 }
 
 /// 校验组句请求的协议版本与长度上界，防止非法偏移或超长输入引发溢出或长时间阻塞。
@@ -106,6 +148,23 @@ pub fn validate_compose(req: &ComposeRequest) -> Result<(), &'static str> {
     }
     if req.seg_start > 1024 || req.seg_start.checked_add(req.raw.len()).is_none() {
         return Err("invalid_seg_start");
+    }
+    if req
+        .context_before_cursor
+        .as_ref()
+        .is_some_and(|c| c.len() > 1024)
+    {
+        return Err("context_too_long");
+    }
+    if let Some(tc) = &req.trace_context
+        && (tc.host_surrounding_left.as_ref().is_some_and(|s| s.len() > 1024)
+            || tc.host_surrounding_right.as_ref().is_some_and(|s| s.len() > 512)
+            || tc.ring_history_before.len() > 512
+            || tc.ring_draft_before.len() > 1024
+            || tc.ring_history_after.len() > 512
+            || tc.ring_draft_after.len() > 1024)
+    {
+        return Err("trace_context_too_long");
     }
     Ok(())
 }
@@ -232,6 +291,38 @@ pub struct KeyTelemetryEvent {
     pub app: Option<String>,
 }
 
+/// 加密诊断语料采集专用的最终上屏/中止事件（与零明文 `CommitStats` 物理隔离，仅在采集激活且非敏感/非排除场景发送）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TraceCommitEvent {
+    #[serde(default)]
+    pub session: u64,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub input_scheme: String,
+    /// 回合终结类型：`"candidate" | "punct_auto_commit" | "raw_ascii" | "abort" | "focus_out"`
+    #[serde(default)]
+    pub commit_kind: String,
+    #[serde(default)]
+    pub committed_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_text: Option<String>,
+    #[serde(default)]
+    pub pieces: Vec<CommitLearnPiece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_index: Option<usize>,
+    #[serde(default)]
+    pub was_top1: bool,
+    #[serde(default)]
+    pub keystrokes: u64,
+    #[serde(default)]
+    pub backspaces: u64,
+    #[serde(default)]
+    pub tab_cycles: u64,
+    #[serde(default)]
+    pub tab_rescued: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -242,6 +333,13 @@ pub enum Message {
     Compose {
         #[serde(flatten)]
         request: ComposeRequest,
+    },
+    /// 焦点切入时的低优先级异步前文预热请求（可被任意实时组句/预测请求抢占丢弃，绝不阻塞击键）。
+    ContextWarmup {
+        session: u64,
+        #[serde(default)]
+        app: Option<String>,
+        context_before_cursor: String,
     },
     SessionClear {
         session: u64,
@@ -254,6 +352,10 @@ pub enum Message {
     },
     KeyTelemetry {
         event: KeyTelemetryEvent,
+    },
+    /// 加密诊断语料采集回合终结事件（仅当采集激活且非隐私/敏感/排除场景发送）。
+    TraceCommit {
+        event: TraceCommitEvent,
     },
     Privacy {
         session: u64,
@@ -274,6 +376,30 @@ pub enum Message {
     },
     ImportModel {
         source_path: String,
+    },
+    /// 列出已安装的官方/本地扩展词库包（OLP v1.0）及启停状态。
+    ListLexiconPacks,
+    /// 从 `.olp` 归档或本地目录安全解包安装扩展词库包（默认自动启用并热挂载）。
+    ImportLexiconPack {
+        source_path: String,
+        #[serde(default = "default_true")]
+        auto_enable: bool,
+    },
+    /// 卸载指定扩展词库包并从启用列表移除。
+    RemoveLexiconPack {
+        lexicon_id: String,
+    },
+    /// 列出已安装的官方/本地规则包（ORP v1.0）、参数定义与脚本熔断状态。
+    ListRulePacks,
+    /// 从 `.orp` 归档或本地目录安全解包安装规则包（默认自动启用并热挂载）。
+    ImportRulePack {
+        source_path: String,
+        #[serde(default = "default_true")]
+        auto_enable: bool,
+    },
+    /// 卸载指定规则包并清理其启用与自定义参数记录。
+    RemoveRulePack {
+        rule_id: String,
     },
     ListSchemes,
     GetCustomKeymap,
@@ -328,6 +454,11 @@ pub enum Message {
         #[serde(default)]
         strong: bool,
     },
+    /// 记录用户在指定应用内手动切换后的临时中英文态（纯内存 10 分钟留存，绝不落盘，隐私模式下静默忽略）。
+    AppModeManual {
+        app: String,
+        mode: String,
+    },
     /// 列出全部已观测或已手动钉选的应用初始中英文模式摘要。
     ListAppModes,
     /// 重置单个或全部应用的自动中英文模式学习统计（不删除手动钉选规则）。
@@ -335,6 +466,16 @@ pub enum Message {
         #[serde(default)]
         app: Option<String>,
     },
+    /// 查询加密输入诊断语料采集运行态、公钥指纹与密文磁盘占用（绝不含明文与敏感词）。
+    GetTraceStatus,
+    /// 离线校验用户提供的 OpenPGP 公钥块（拒绝私钥块，返回主指纹、UID 与加密子钥信息）。
+    ValidateTracePublicKey {
+        armored_key: String,
+    },
+    /// 立即将内存中待落盘的非隐私采集缓冲经敏感词拦截与 OpenPGP 公钥加密落盘。
+    FlushTraceNow,
+    /// 一键物理删除全部加密诊断密文文件并清零内存缓冲。
+    ClearTraceData,
     Diagnostics,
     Shutdown,
 }
@@ -390,5 +531,11 @@ pub fn validate(r: &PredictRequest, max: usize) -> anyhow::Result<()> {
             );
         }
     }
+    anyhow::ensure!(
+        r.context_before_cursor
+            .as_ref()
+            .is_none_or(|c| c.len() <= 1024),
+        "前文上下文超出长度上限"
+    );
     Ok(())
 }
