@@ -2,7 +2,9 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 use std::{
     fs,
     io::Write,
@@ -15,11 +17,18 @@ fn otohactl_bin() -> PathBuf {
 }
 
 fn new_sandbox(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, String) {
-    let dir = std::env::temp_dir().join(format!("otohactl-e2e-{tag}-{}", uuid::Uuid::new_v4()));
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    // macOS 下 `std::env::temp_dir()` 指向较长的 `/var/folders/...`，Unix 套接字路径易超过 104 字节 SUN_LEN 上限，
+    // 因此在 Unix 平台固定使用 `/tmp` 下的短目录名以保证跨平台兼容。
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(not(unix))]
+    let base = std::env::temp_dir();
+    let dir = base.join(format!("otoha-e2e-{tag}-{short_id}"));
     let cfg = dir.join("config/config.json");
     let state = dir.join("state");
     let cache = dir.join("cache");
-    let sock = dir.join("mock.sock").to_string_lossy().into_owned();
+    let sock = dir.join("m.sock").to_string_lossy().into_owned();
     (dir, cfg, state, cache, sock)
 }
 

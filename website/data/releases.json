@@ -1,6 +1,6 @@
 {
-  "catalog_seq": 3,
-  "published_at": "2026-12-03T06:21:21Z",
+  "catalog_seq": 4,
+  "published_at": "2026-12-05T08:52:20Z",
   "update_api_base": "https://otoha-api.xyber-nova.space",
   "r2_mirror_base": "https://otoha-updates.xyber-nova.space",
   "pgp_keys": [
@@ -18,14 +18,14 @@
   "app": {
     "version": "0.4.2-rc.1",
     "channel": "stable",
-    "published_at": "2026-12-03T06:21:21Z",
-    "notes": "新增签名目录远程短词词库直出开关与 10 分钟轻量轮询（设置中可随时关闭或调整 1–4 字）、Linux Fcitx5 竖排预编辑光标编辑与 Ctrl+. 标点切换、拆分隐私直通与统计排除、Studio 版本不一致热重启与零模型一键引导，并合入 macOS 原生前端同步对齐。",
+    "published_at": "2026-12-05T08:52:20Z",
+    "notes": "全平台安装包内置基础模型升级至 otoha-20261205h，单字固定按词库字频排序（移除 short_lexicon 配置项）；推理运行时接入模型清单 5 项推荐解码参数（beam_width=0 自动跟随推荐）、纯 Rust 多架构 SIMD 分发、多束融合投影与零拷贝 KV Cache，单核长句 P95 降低 21%–25%；修复 Windows Weasel 选中部分前缀候选时顶部编码行重复拼接原始后缀与尾随 `^` 的问题，并归集 VC++ 2015–2022 应用本地运行库；新增跨发行版 install.sh、便携原子热更新与回滚、软模糊音先验、中英混输、本地纠错学习与严格隐私模式（ZDR）。",
     "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.2-rc.1",
-    "linux_aur_cmd": "yay -Syu otoha",
+    "linux_aur_cmd": "curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh",
     "windows": {
       "filename": "Otoha-Setup-0.4.2-rc.1-x64.exe",
-      "size_bytes": 13221739,
-      "sha256": "0ffddd77fbb0ca7380739ecb7d13b6bfc28f12660527e444f543855962c6728a",
+      "size_bytes": 73809502,
+      "sha256": "cde9f9fde7521645d15a1516ef353fbe3ce4b135a81bf20033e3efd5462cfa93",
       "sha256_url": "https://otoha-updates.xyber-nova.space/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.sha256",
       "mirrors": [
         {
@@ -45,12 +45,55 @@
   },
   "models": [
     {
+      "model_id": "otoha-20261205h",
+      "display_name": "Otoha 2026.12h DPO 新旗舰版 (INT8)",
+      "version": "2026.12.05-h",
+      "track": "flagship",
+      "preferred": true,
+      "recommended_for_track": true,
+      "published_at": "2026-12-05T08:52:20Z",
+      "min_runtime_version": "0.4.0",
+      "required_capabilities": [
+        "onnx_v2",
+        "lm_head_f32",
+        "decoder_engram_dual_modal",
+        "encoder_engram",
+        "olex_v1"
+      ],
+      "license": "Apache-2.0 AND GPL-3.0-or-later",
+      "summary": "7E4D d=256 + Conv5 + ResMix + 三窗双端 Engram 与在策略 DPO，自然句 87.17%、高难挑战句 84.50%、单核 P50 4.83 ms。",
+      "metrics": {
+        "ob_challenge_p1": 84.5,
+        "ob_natural_p1": 87.17,
+        "pd_p1": 84,
+        "tp_p1": 63.9,
+        "p50_ms": 4.83
+      },
+      "filename": "otoha-20261205h.omp",
+      "size_bytes": 61195836,
+      "sha256": "88787c3ff934dcd6dbaebfdbf577bb1b00b93c45226069dcb9e308a94938b9f0",
+      "mirrors": [
+        {
+          "name": "Cloudflare R2",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp",
+          "priority": 1,
+          "region": "global"
+        },
+        {
+          "name": "GitHub Releases",
+          "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.2-rc.1/otoha-20261205h.omp",
+          "priority": 2,
+          "region": "global"
+        }
+      ]
+    },
+    {
       "model_id": "otoha-20261202y",
       "display_name": "Otoha 2026.12 DPO 旗舰版 (INT8)",
       "version": "2026.12.02-y",
       "track": "flagship",
-      "preferred": true,
-      "recommended_for_track": true,
+      "preferred": false,
+      "recommended_for_track": false,
       "published_at": "2026-12-02T10:00:00Z",
       "min_runtime_version": "0.4.0",
       "required_capabilities": [
