@@ -9,13 +9,71 @@ import type {
   BinaryAsset,
   CatalogPayload,
   HeartbeatPayload,
+  LexiconReleaseEntry,
   MirrorUrl,
   ModelReleaseEntry,
+  RuleReleaseEntry,
   SignedCatalogEnvelope,
 } from "./types.js";
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const PACK_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const MAX_OLP_ARCHIVE_BYTES = 2_684_354_560; // 2560 MiB（对齐 OLP-SPEC-1.0）
+const MAX_ORP_ARCHIVE_BYTES = 16_777_216; // 16 MiB（对齐 ORP-SPEC-1.0）
+const ALLOWED_OLP_ROLES = new Set(["base", "domain", "patch", "mapping"]);
+const ALLOWED_OLP_LOAD_MODES = new Set(["resident", "paged"]);
+const ALLOWED_ORP_PERMISSIONS = new Set([
+  "read_app_context",
+  "read_surrounding_text",
+  "read_clock",
+  "rewrite_commit",
+]);
+const ALLOWED_ORP_HOOKS = new Set([
+  "on_init",
+  "on_segment",
+  "on_decode_bias",
+  "on_candidates",
+  "on_commit",
+]);
+const WINDOWS_RESERVED_STEMS = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+function isSafeModelId(v: unknown): v is string {
+  if (typeof v !== "string" || !MODEL_ID_RE.test(v)) return false;
+  if (v.endsWith(".") || v.includes("..")) return false;
+  const stem = v.split(".", 1)[0].toUpperCase();
+  return !WINDOWS_RESERVED_STEMS.has(stem);
+}
+
+function isSafePackId(v: unknown): v is string {
+  if (typeof v !== "string" || !PACK_ID_RE.test(v)) return false;
+  if (v.endsWith(".") || v.includes("..")) return false;
+  const stem = v.split(".", 1)[0].toUpperCase();
+  return !WINDOWS_RESERVED_STEMS.has(stem);
+}
 const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]{1,160}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -224,7 +282,7 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     return { ok: false, error: "缺少 models 字段" };
   }
   const models = raw.models;
-  if (typeof models.preferred_model_id !== "string" || !MODEL_ID_RE.test(models.preferred_model_id)) {
+  if (!isSafeModelId(models.preferred_model_id)) {
     return { ok: false, error: "models.preferred_model_id 非法" };
   }
   if (!Array.isArray(models.releases) || models.releases.length === 0) {
@@ -238,7 +296,7 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     const m = models.releases[i] as Partial<ModelReleaseEntry>;
     const ctx = `models.releases[${i}]`;
     if (!isRecord(m)) return { ok: false, error: `${ctx} 必须为对象` };
-    if (typeof m.model_id !== "string" || !MODEL_ID_RE.test(m.model_id)) {
+    if (!isSafeModelId(m.model_id)) {
       return { ok: false, error: `${ctx}.model_id 非法` };
     }
     if (seenModels.has(m.model_id)) {
@@ -319,6 +377,169 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
       if (target.track !== tr) {
         return { ok: false, error: `models.preferred_by_track.${tr} 引用了其他轨道的模型 ${mid}` };
       }
+    }
+  }
+
+  // 2.5 校验可选官方扩展词库包（lexicons，.olp）与官方规则包（rules，.orp）
+  if (raw.lexicons !== undefined) {
+    if (!isRecord(raw.lexicons) || !Array.isArray(raw.lexicons.releases)) {
+      return { ok: false, error: "lexicons 必须为包含 releases 数组的对象" };
+    }
+    const seenLex = new Set<string>();
+    for (let i = 0; i < raw.lexicons.releases.length; i++) {
+      const l = raw.lexicons.releases[i] as Partial<LexiconReleaseEntry>;
+      const ctx = `lexicons.releases[${i}]`;
+      if (!isRecord(l)) return { ok: false, error: `${ctx} 必须为对象` };
+      if (!isSafePackId(l.lexicon_id)) {
+        return { ok: false, error: `${ctx}.lexicon_id 非法` };
+      }
+      if (seenLex.has(l.lexicon_id)) {
+        return { ok: false, error: `lexicons.releases 存在重复 lexicon_id：${l.lexicon_id}` };
+      }
+      seenLex.add(l.lexicon_id);
+      if (typeof l.display_name !== "string" || l.display_name.trim().length === 0 || l.display_name.length > 128) {
+        return { ok: false, error: `${ctx}.display_name 非法` };
+      }
+      if (typeof l.version !== "string" || !SEMVER_RE.test(l.version)) {
+        return { ok: false, error: `${ctx}.version 不是合法 SemVer` };
+      }
+      if (typeof l.role !== "string" || !ALLOWED_OLP_ROLES.has(l.role)) {
+        return { ok: false, error: `${ctx}.role 必须为 base、domain、patch 或 mapping` };
+      }
+      if (!isIsoDate(l.published_at)) {
+        return { ok: false, error: `${ctx}.published_at 非法` };
+      }
+      if (typeof l.min_runtime_version !== "string" || !SEMVER_RE.test(l.min_runtime_version)) {
+        return { ok: false, error: `${ctx}.min_runtime_version 不是合法 SemVer` };
+      }
+      if (l.max_runtime_version !== undefined && l.max_runtime_version !== null) {
+        if (typeof l.max_runtime_version !== "string" || !SEMVER_RE.test(l.max_runtime_version)) {
+          return { ok: false, error: `${ctx}.max_runtime_version 不是合法 SemVer` };
+        }
+      }
+      if (l.recommended_load_mode !== undefined && l.recommended_load_mode !== null) {
+        if (typeof l.recommended_load_mode !== "string" || !ALLOWED_OLP_LOAD_MODES.has(l.recommended_load_mode)) {
+          return { ok: false, error: `${ctx}.recommended_load_mode 非法` };
+        }
+      }
+      if (l.entry_count !== undefined && l.entry_count !== null) {
+        if (typeof l.entry_count !== "number" || !Number.isInteger(l.entry_count) || l.entry_count < 0) {
+          return { ok: false, error: `${ctx}.entry_count 必须为非负整数` };
+        }
+      }
+      if (l.superseded_by !== undefined && l.superseded_by !== null && !isSafePackId(l.superseded_by)) {
+        return { ok: false, error: `${ctx}.superseded_by 非法` };
+      }
+      if (typeof l.license !== "string" || l.license.trim().length === 0 || l.license.length > 128) {
+        return { ok: false, error: `${ctx}.license 不能为空` };
+      }
+      if (
+        typeof l.filename !== "string" ||
+        !SAFE_FILENAME_RE.test(l.filename) ||
+        !l.filename.endsWith(".olp") ||
+        l.filename.includes("..")
+      ) {
+        return { ok: false, error: `${ctx}.filename 必须为安全 .olp 文件名` };
+      }
+      if (
+        typeof l.size_bytes !== "number" ||
+        !Number.isInteger(l.size_bytes) ||
+        l.size_bytes <= 0 ||
+        l.size_bytes > MAX_OLP_ARCHIVE_BYTES
+      ) {
+        return { ok: false, error: `${ctx}.size_bytes 必须为不超过 2560 MiB 的正整数` };
+      }
+      if (typeof l.sha256 !== "string" || !SHA256_RE.test(l.sha256)) {
+        return { ok: false, error: `${ctx}.sha256 必须为 64 位小写十六进制` };
+      }
+      const mirrorErr = validateMirrors(l.mirrors, ctx);
+      if (mirrorErr) return { ok: false, error: mirrorErr };
+    }
+  }
+
+  if (raw.rules !== undefined) {
+    if (!isRecord(raw.rules) || !Array.isArray(raw.rules.releases)) {
+      return { ok: false, error: "rules 必须为包含 releases 数组的对象" };
+    }
+    const seenRules = new Set<string>();
+    for (let i = 0; i < raw.rules.releases.length; i++) {
+      const r = raw.rules.releases[i] as Partial<RuleReleaseEntry>;
+      const ctx = `rules.releases[${i}]`;
+      if (!isRecord(r)) return { ok: false, error: `${ctx} 必须为对象` };
+      if (!isSafePackId(r.rule_id)) {
+        return { ok: false, error: `${ctx}.rule_id 非法` };
+      }
+      if (seenRules.has(r.rule_id)) {
+        return { ok: false, error: `rules.releases 存在重复 rule_id：${r.rule_id}` };
+      }
+      seenRules.add(r.rule_id);
+      if (typeof r.display_name !== "string" || r.display_name.trim().length === 0 || r.display_name.length > 128) {
+        return { ok: false, error: `${ctx}.display_name 非法` };
+      }
+      if (typeof r.version !== "string" || !SEMVER_RE.test(r.version)) {
+        return { ok: false, error: `${ctx}.version 不是合法 SemVer` };
+      }
+      if (!isIsoDate(r.published_at)) {
+        return { ok: false, error: `${ctx}.published_at 非法` };
+      }
+      if (typeof r.min_runtime_version !== "string" || !SEMVER_RE.test(r.min_runtime_version)) {
+        return { ok: false, error: `${ctx}.min_runtime_version 不是合法 SemVer` };
+      }
+      if (r.max_runtime_version !== undefined && r.max_runtime_version !== null) {
+        if (typeof r.max_runtime_version !== "string" || !SEMVER_RE.test(r.max_runtime_version)) {
+          return { ok: false, error: `${ctx}.max_runtime_version 不是合法 SemVer` };
+        }
+      }
+      if (r.rhai_api_version !== undefined) {
+        if (typeof r.rhai_api_version !== "number" || !Number.isInteger(r.rhai_api_version) || r.rhai_api_version < 1) {
+          return { ok: false, error: `${ctx}.rhai_api_version 必须为正整数` };
+        }
+      }
+      if (!Array.isArray(r.permissions)) {
+        return { ok: false, error: `${ctx}.permissions 必须为数组` };
+      }
+      for (const perm of r.permissions) {
+        if (typeof perm !== "string" || !ALLOWED_ORP_PERMISSIONS.has(perm)) {
+          return { ok: false, error: `${ctx}.permissions 包含未知权限：${String(perm)}` };
+        }
+      }
+      if (r.hooks !== undefined) {
+        if (!Array.isArray(r.hooks)) {
+          return { ok: false, error: `${ctx}.hooks 必须为数组` };
+        }
+        for (const h of r.hooks) {
+          if (typeof h !== "string" || !ALLOWED_ORP_HOOKS.has(h)) {
+            return { ok: false, error: `${ctx}.hooks 包含未知钩子：${String(h)}` };
+          }
+        }
+      }
+      if (r.superseded_by !== undefined && r.superseded_by !== null && !isSafePackId(r.superseded_by)) {
+        return { ok: false, error: `${ctx}.superseded_by 非法` };
+      }
+      if (typeof r.license !== "string" || r.license.trim().length === 0 || r.license.length > 128) {
+        return { ok: false, error: `${ctx}.license 不能为空` };
+      }
+      if (
+        typeof r.filename !== "string" ||
+        !SAFE_FILENAME_RE.test(r.filename) ||
+        !r.filename.endsWith(".orp") ||
+        r.filename.includes("..")
+      ) {
+        return { ok: false, error: `${ctx}.filename 必须为安全 .orp 文件名` };
+      }
+      if (
+        typeof r.size_bytes !== "number" ||
+        !Number.isInteger(r.size_bytes) ||
+        r.size_bytes <= 0 ||
+        r.size_bytes > MAX_ORP_ARCHIVE_BYTES
+      ) {
+        return { ok: false, error: `${ctx}.size_bytes 必须为不超过 16 MiB 的正整数` };
+      }
+      if (typeof r.sha256 !== "string" || !SHA256_RE.test(r.sha256)) {
+        return { ok: false, error: `${ctx}.sha256 必须为 64 位小写十六进制` };
+      }
+      const mirrorErr = validateMirrors(r.mirrors, ctx);
+      if (mirrorErr) return { ok: false, error: mirrorErr };
     }
   }
 
@@ -435,7 +656,7 @@ export function validateHeartbeatPayload(raw: unknown): { ok: true; data: Heartb
   }
   if (
     typeof model_id !== "string" ||
-    (model_id !== "none" && !MODEL_ID_RE.test(model_id))
+    (model_id !== "none" && !isSafeModelId(model_id))
   ) {
     return { ok: false, error: "model_id 格式非法" };
   }

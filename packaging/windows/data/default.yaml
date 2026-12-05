@@ -23,6 +23,8 @@ menu:
 
 ascii_composer:
   good_old_caps_lock: true
+  inline_uppercase: false
+  inline_keypad: false
   switch_key:
     Shift_L: commit_code
     Shift_R: commit_code

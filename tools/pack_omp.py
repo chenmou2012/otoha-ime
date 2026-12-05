@@ -39,6 +39,7 @@ ALLOWED_CAPABILITIES = {
     "decoder_engram_hanzi",
     "decoder_engram_dual_modal",
     "encoder_engram",
+    "context_v2",
     "olex_v1",
     "lexicon_rules_v1",
 }
@@ -73,6 +74,9 @@ def inspect_olex(path: Path) -> dict[str, Any]:
     if actual_body_sha != expected_body_sha:
         raise ValueError(f"词库内置载荷 SHA-256 校验失败：{path}")
 
+    if OLEX_HEADER_SIZE + section_count * OLEX_DIR_ENTRY_SIZE > len(raw):
+        raise ValueError(f"词库段目录表越界：{path}")
+
     sections: dict[int, tuple[int, int, int]] = {}
     for i in range(section_count):
         base = OLEX_HEADER_SIZE + i * OLEX_DIR_ENTRY_SIZE
@@ -87,10 +91,15 @@ def inspect_olex(path: Path) -> dict[str, Any]:
 
     pool_off, pool_len, _ = sections[7]
     pool = raw[pool_off : pool_off + pool_len]
-    syl_off, _, _ = sections[1]
+    syl_off, syl_len, _ = sections[1]
+    required_syl_bytes = (syllable_count + 1) * 8
+    if required_syl_bytes > syl_len or syl_off + required_syl_bytes > len(raw):
+        raise ValueError(f"词库音节表长度不足或越界：{path}")
     lex_syllables: set[str] = set()
     for sid in range(1, syllable_count + 1):
         s_off, s_len = struct.unpack_from("<II", raw, syl_off + sid * 8)
+        if s_off + s_len > pool_len:
+            raise ValueError(f"词库音节 {sid} 字符串偏移越界：{path}")
         lex_syllables.add(pool[s_off : s_off + s_len].decode("utf-8"))
 
     return {
@@ -107,8 +116,12 @@ def inspect_olex(path: Path) -> dict[str, Any]:
     }
 
 
-def compute_io_names(config: dict[str, Any], has_encoder_engram: bool) -> tuple[list[str], list[str], list[str], list[str]]:
-    """按 OMP v1.0 ONNX v2 图契约推导编码器与解码器张量名称列表。"""
+def compute_io_names(
+    config: dict[str, Any],
+    has_encoder_engram: bool,
+    context_spec: dict[str, Any] | None = None,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """按 OMP v1.0 ONNX v2（及可选 context_v2）图契约推导编码器与解码器张量名称列表。"""
     layers = int(config["decoder_layers"])
     cross_names = [f"cross_{j}_{kind}" for j in range(layers) for kind in ("k", "v")]
     past_names = [f"past_{j}_{kind}" for j in range(layers) for kind in ("k", "v")]
@@ -117,10 +130,38 @@ def compute_io_names(config: dict[str, Any], has_encoder_engram: bool) -> tuple[
     enc_outputs = ["aligned_proj", *cross_names]
     dec_inputs = ["x", "pointer", "hashes", *cross_names, *past_names]
     dec_outputs = ["hidden", *present_names]
+    if context_spec is not None:
+        for l in context_spec["enc_ctx_layers"]:
+            enc_inputs.extend((f"enc_ctx_{int(l)}_k", f"enc_ctx_{int(l)}_v"))
+        for l in context_spec["dec_ctx_layers"]:
+            dec_inputs.extend((f"dec_ctx_{int(l)}_k", f"dec_ctx_{int(l)}_v"))
     return enc_inputs, enc_outputs, dec_inputs, dec_outputs
 
 
-def infer_architecture(config: dict[str, Any], engram: dict[str, Any], has_enc_engram: bool) -> str:
+def compute_context_io_names(context_spec: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """按 context_v2 契约推导融合前文编码器的输入输出张量名列表。"""
+    ctx_layers = int(context_spec["ctx_layers"])
+    ctx_inputs = ["new_ctx_base_emb", "new_ctx_ids"]
+    ctx_outputs: list[str] = []
+    for i in range(ctx_layers):
+        for kind in ("k", "v"):
+            ctx_inputs.append(f"past_ctx_{i}_{kind}")
+            ctx_outputs.append(f"present_ctx_{i}_{kind}")
+    for l in context_spec["enc_ctx_layers"]:
+        for kind in ("k", "v"):
+            ctx_outputs.append(f"new_enc_ctx_{int(l)}_{kind}")
+    for l in context_spec["dec_ctx_layers"]:
+        for kind in ("k", "v"):
+            ctx_outputs.append(f"new_dec_ctx_{int(l)}_{kind}")
+    return ctx_inputs, ctx_outputs
+
+
+def infer_architecture(
+    config: dict[str, Any],
+    engram: dict[str, Any],
+    has_enc_engram: bool,
+    context_spec: dict[str, Any] | None = None,
+) -> str:
     """从模型配置推断可读架构摘要。"""
     enc_l = config.get("encoder_layers", 8)
     dec_l = config.get("decoder_layers", 3)
@@ -138,6 +179,8 @@ def infer_architecture(config: dict[str, Any], engram: dict[str, Any], has_enc_e
     buckets = int(config.get("engram_buckets", 65536) or 65536)
     bucket_tag = f"{buckets // 1024}K" if buckets % 1024 == 0 else str(buckets)
     parts.append(f"DualEngram{bucket_tag}" if mode == "dual_modal" else f"Engram{bucket_tag}")
+    if context_spec is not None:
+        parts.append(f"Ctx{int(context_spec.get('max_ctx_len', 64))}")
     return "-".join(parts)
 
 
@@ -209,6 +252,26 @@ def validate_omp_manifest(manifest: dict[str, Any], schema_path: Path | None = N
     ):
         raise ValueError("components.lm_head 声明与 OMP v1.0 规范不符")
 
+    has_ctx_cap = "context_v2" in caps
+    ctx_spec = manifest.get("context")
+    if has_ctx_cap or ctx_spec is not None:
+        if not has_ctx_cap or ctx_spec is None:
+            raise ValueError("required_capabilities 中的 context_v2 与顶层 context 配置必须同时存在")
+        ctx_enc = comps.get("context_encoder")
+        ctx_nk = comps.get("context_null_k")
+        if not isinstance(ctx_enc, dict) or ctx_enc.get("format") != "onnx" or not SHA256_RE.match(str(ctx_enc.get("sha256", ""))):
+            raise ValueError("context_v2 缺少合法的 components.context_encoder 声明")
+        if (
+            not isinstance(ctx_nk, dict)
+            or ctx_nk.get("format") != "raw_f32_le"
+            or not SHA256_RE.match(str(ctx_nk.get("sha256", "")))
+        ):
+            raise ValueError("context_v2 缺少合法的 components.context_null_k 声明")
+        expected_layers = len(ctx_spec.get("enc_ctx_layers", [])) + len(ctx_spec.get("dec_ctx_layers", []))
+        expected_nk_bytes = expected_layers * int(cfg["heads"]) * (int(cfg["hidden"]) // int(cfg["heads"])) * 4
+        if int(ctx_nk.get("layers", 0)) != expected_layers or int(ctx_nk.get("size_bytes", 0)) != expected_nk_bytes:
+            raise ValueError("components.context_null_k 维度或字节长度与 context 注入层配置不符")
+
     lex = manifest["lexicon"]
     if (
         lex.get("olex_version") != 1
@@ -255,6 +318,8 @@ def build_omp_manifest(
     architecture: str | None,
     homepage: str,
     policy_overrides: dict[str, Any] | None = None,
+    context_encoder_path: Path | None = None,
+    context_null_k_path: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """根据核心部件、词库与可选规则构建完整 OMP v1.0 清单，并返回词库校验信息。"""
     cfg = dict(base_manifest["config"])
@@ -265,6 +330,8 @@ def build_omp_manifest(
     engram = dict(base_manifest["engram"])
     encoder_engram = base_manifest.get("encoder_engram")
     has_enc_engram = encoder_engram is not None
+    context_spec = base_manifest.get("context")
+    has_context_v2 = context_spec is not None
     engram_mode = engram.get("mode") or cfg.get("engram_mode") or "hanzi"
     if engram_mode == "":
         engram_mode = "hanzi"
@@ -294,7 +361,7 @@ def build_omp_manifest(
             file=sys.stderr,
         )
 
-    enc_in, enc_out, dec_in, dec_out = compute_io_names(cfg, has_enc_engram)
+    enc_in, enc_out, dec_in, dec_out = compute_io_names(cfg, has_enc_engram, context_spec)
     caps = [
         "onnx_v2",
         "lm_head_f32",
@@ -303,6 +370,8 @@ def build_omp_manifest(
     ]
     if has_enc_engram:
         caps.append("encoder_engram")
+    if has_context_v2:
+        caps.append("context_v2")
 
     rules_sha = None
     rules_rel = None
@@ -333,7 +402,71 @@ def build_omp_manifest(
         if neural_license == lexicon_license
         else f"{neural_license} AND {lexicon_license}"
     )
-    arch_str = architecture or infer_architecture(cfg, engram, has_enc_engram)
+    arch_str = architecture or infer_architecture(cfg, engram, has_enc_engram, context_spec)
+
+    components: dict[str, Any] = {
+        "neural_license": neural_license,
+        "encoder": {
+            "path": "encoder.onnx",
+            "sha256": enc_sha,
+            "size_bytes": enc_size,
+            "format": "onnx",
+            "inputs": enc_in,
+            "outputs": enc_out,
+        },
+        "decoder": {
+            "path": "decoder.onnx",
+            "sha256": dec_sha,
+            "size_bytes": dec_size,
+            "format": "onnx",
+            "inputs": dec_in,
+            "outputs": dec_out,
+        },
+        "lm_head": {
+            "path": "lm_head.bin",
+            "sha256": lm_sha,
+            "size_bytes": lm_size,
+            "format": "raw_f32_le",
+            "layout": "weights_row_major_then_bias",
+            "rows": int(cfg["tokens"]),
+            "cols": int(cfg["hidden"]),
+            "has_bias": True,
+        },
+    }
+    if has_context_v2:
+        if context_encoder_path is None or context_null_k_path is None:
+            raise ValueError("context_v2 模型包必须同时提供 context_encoder_path 与 context_null_k_path")
+        ctx_enc_sha, ctx_enc_size = sha256_file(context_encoder_path)
+        ctx_nk_sha, ctx_nk_size = sha256_file(context_null_k_path)
+        ctx_in, ctx_out = compute_context_io_names(context_spec)
+        layer_order = [f"enc_{int(l)}" for l in context_spec["enc_ctx_layers"]] + [
+            f"dec_{int(l)}" for l in context_spec["dec_ctx_layers"]
+        ]
+        heads = int(cfg["heads"])
+        head_dim = int(cfg["hidden"]) // heads
+        expected_nk_bytes = len(layer_order) * heads * head_dim * 4
+        if ctx_nk_size != expected_nk_bytes:
+            raise ValueError(
+                f"context_null_k.bin 字节长度不匹配：预期 {expected_nk_bytes}，实际 {ctx_nk_size}"
+            )
+        components["context_encoder"] = {
+            "path": "context_encoder.onnx",
+            "sha256": ctx_enc_sha,
+            "size_bytes": ctx_enc_size,
+            "format": "onnx",
+            "inputs": ctx_in,
+            "outputs": ctx_out,
+        }
+        components["context_null_k"] = {
+            "path": "context_null_k.bin",
+            "sha256": ctx_nk_sha,
+            "size_bytes": ctx_nk_size,
+            "format": "raw_f32_le",
+            "layers": len(layer_order),
+            "layer_order": layer_order,
+            "heads": heads,
+            "head_dim": head_dim,
+        }
 
     manifest: dict[str, Any] = {
         "spec_version": OMP_SPEC_VERSION,
@@ -351,35 +484,7 @@ def build_omp_manifest(
         },
         "checkpoint_sha256": str(base_manifest["checkpoint_sha256"]).lower(),
         "step": int(base_manifest.get("step", 0)),
-        "components": {
-            "neural_license": neural_license,
-            "encoder": {
-                "path": "encoder.onnx",
-                "sha256": enc_sha,
-                "size_bytes": enc_size,
-                "format": "onnx",
-                "inputs": enc_in,
-                "outputs": enc_out,
-            },
-            "decoder": {
-                "path": "decoder.onnx",
-                "sha256": dec_sha,
-                "size_bytes": dec_size,
-                "format": "onnx",
-                "inputs": dec_in,
-                "outputs": dec_out,
-            },
-            "lm_head": {
-                "path": "lm_head.bin",
-                "sha256": lm_sha,
-                "size_bytes": lm_size,
-                "format": "raw_f32_le",
-                "layout": "weights_row_major_then_bias",
-                "rows": int(cfg["tokens"]),
-                "cols": int(cfg["hidden"]),
-                "has_bias": True,
-            },
-        },
+        "components": components,
         "lexicon": {
             "path": "lexicon.olex",
             "sha256": olex_info["sha256"],
@@ -396,7 +501,7 @@ def build_omp_manifest(
         "recommended_decoding": base_manifest.get(
             "recommended_decoding",
             {
-                "beam_width": 5,
+                "beam_width": 3 if has_context_v2 else 5,
                 "beam_prune_gap": 5.5,
                 "second_sentence_margin": 0.65,
                 "multipath_primary_score_threshold": -0.20,
@@ -413,6 +518,8 @@ def build_omp_manifest(
         manifest["max_runtime_version"] = max_runtime_version
     if encoder_engram is not None:
         manifest["encoder_engram"] = encoder_engram
+    if has_context_v2:
+        manifest["context"] = context_spec
     if base_manifest.get("quantization") is not None:
         manifest["quantization"] = base_manifest["quantization"]
     if base_manifest.get("exporter") is not None:
@@ -608,9 +715,18 @@ def main() -> None:
         if rules_src is None and (src_dir / "lexicon_rules.json").is_file():
             rules_src = src_dir / "lexicon_rules.json"
 
-        # 拷贝 3 个神经部件、内嵌词库与可选规则到暂存目录。
+        # 拷贝神经部件（含可选 context_v2 前文编码器与 Null-KV 常量）、内嵌词库与可选规则到暂存目录。
         for fname in ("encoder.onnx", "decoder.onnx", "lm_head.bin"):
             shutil.copy2(src_dir / fname, stage_dir / fname)
+        ctx_enc_stage: Path | None = None
+        ctx_nk_stage: Path | None = None
+        if base_manifest.get("context") is not None:
+            for ctx_fname in ("context_encoder.onnx", "context_null_k.bin"):
+                if not (src_dir / ctx_fname).is_file():
+                    raise FileNotFoundError(f"context_v2 源目录缺少必需部件 {ctx_fname}：{src_dir}")
+                shutil.copy2(src_dir / ctx_fname, stage_dir / ctx_fname)
+            ctx_enc_stage = stage_dir / "context_encoder.onnx"
+            ctx_nk_stage = stage_dir / "context_null_k.bin"
         shutil.copy2(lex_src, stage_dir / "lexicon.olex")
         if rules_src is not None:
             shutil.copy2(rules_src, stage_dir / "lexicon_rules.json")
@@ -633,6 +749,8 @@ def main() -> None:
             lexicon_source=args.lexicon_source,
             architecture=args.architecture,
             homepage=args.homepage,
+            context_encoder_path=ctx_enc_stage,
+            context_null_k_path=ctx_nk_stage,
         )
 
         schema_path = repo_root / "schema/otoha-model-manifest.schema.json"

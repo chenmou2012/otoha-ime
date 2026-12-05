@@ -20,7 +20,7 @@ TARGET_MODELS_DIR="$1"
 shift
 
 RUNTIME_BIN="${OTOHA_RUNTIME_BIN:-}"
-CACHE_DIR="${OTOHA_MODEL_CACHE_DIR:-/tmp/otoha-model-cache}"
+CACHE_DIR="${OTOHA_MODEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/otoha/model-cache}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

@@ -428,4 +428,73 @@ describe("otoha-update-server", () => {
     expect(degJson.recorded).toBe(false);
     expect(degJson.degraded).toBe(true);
   });
+
+  it("model_id 校验与客户端保持一致：拒绝尾随点、双点与 Windows 保留设备名", async () => {
+    const { validateHeartbeatPayload } = await import("../src/validation.js");
+    const base = {
+      client_id: "11111111-1111-4111-8111-111111111111",
+      os: "windows",
+      arch: "x86_64",
+      app_version: "0.4.2-rc.1",
+      channel: "beta",
+    };
+    expect(validateHeartbeatPayload({ ...base, model_id: "otoha-20261205h-fix.1" }).ok).toBe(true);
+    expect(validateHeartbeatPayload({ ...base, model_id: "none" }).ok).toBe(true);
+    for (const bad of ["otoha.", "a..b", "CON", "nul.v1", "com1", "lpt9.pack"]) {
+      expect(validateHeartbeatPayload({ ...base, model_id: bad }).ok).toBe(false);
+    }
+  });
+
+  it("支持官方 lexicons (OLP) 与 rules (ORP) 目录校验，兼容不含扩展包的历史目录并拦截非法字段", async () => {
+    const { validateCatalogPayload } = await import("../src/validation.js");
+
+    // 1. 含 lexicons 与 rules 的示例目录校验通过
+    const okRes = validateCatalogPayload(JSON.stringify(EXAMPLE_CATALOG));
+    expect(okRes.ok).toBe(true);
+
+    // 2. 向后兼容：缺省 lexicons 与 rules 的历史目录依然合法
+    const legacy = structuredClone(EXAMPLE_CATALOG);
+    delete legacy.lexicons;
+    delete legacy.rules;
+    expect(validateCatalogPayload(JSON.stringify(legacy)).ok).toBe(true);
+
+    // 3. 拦截错误扩展名、越界体积、重复 ID 与未知 ORP 权限
+    const badExt = structuredClone(EXAMPLE_CATALOG);
+    badExt.lexicons.releases[0].filename = "bad.omp";
+    expect(validateCatalogPayload(JSON.stringify(badExt)).ok).toBe(false);
+
+    const badSize = structuredClone(EXAMPLE_CATALOG);
+    badSize.rules.releases[0].size_bytes = 32 * 1024 * 1024;
+    expect(validateCatalogPayload(JSON.stringify(badSize)).ok).toBe(false);
+
+    const badPerm = structuredClone(EXAMPLE_CATALOG);
+    badPerm.rules.releases[0].permissions = ["network_access"];
+    expect(validateCatalogPayload(JSON.stringify(badPerm)).ok).toBe(false);
+
+    const dupLex = structuredClone(EXAMPLE_CATALOG);
+    dupLex.lexicons.releases.push(structuredClone(dupLex.lexicons.releases[0]));
+    expect(validateCatalogPayload(JSON.stringify(dupLex)).ok).toBe(false);
+
+    // 4. 完整发布流程返回 lexicons_count 与 rules_count
+    const { db } = createSqliteD1();
+    const { privateKey, rawPubB64 } = generateTestKeyPair();
+    const env: Env = {
+      DB: db,
+      ADMIN_API_TOKEN: "secret-pack-token",
+      TRUSTED_PUBLIC_KEYS_JSON: JSON.stringify({ "test-k1": rawPubB64 }),
+    };
+    const signed = signPayload(EXAMPLE_CATALOG, privateKey);
+    const pub = await handleFetch(
+      new Request("https://update.otoha.test/v1/admin/catalog", {
+        method: "PUT",
+        headers: { Authorization: "Bearer secret-pack-token" },
+        body: JSON.stringify(signed),
+      }),
+      env,
+    );
+    expect(pub.status).toBe(200);
+    const pubJson = (await pub.json()) as { lexicons_count: number; rules_count: number };
+    expect(pubJson.lexicons_count).toBe(1);
+    expect(pubJson.rules_count).toBe(1);
+  });
 });

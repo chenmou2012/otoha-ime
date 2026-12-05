@@ -65,6 +65,32 @@ function validateAndCanonicalizeCatalog(inPath) {
   ) {
     throw new Error("models.releases 中必须且仅有一条未弃用的 preferred=true 且匹配 models.preferred_model_id");
   }
+  const seenLex = new Set();
+  for (const l of parsed.lexicons?.releases ?? []) {
+    if (!l.lexicon_id || seenLex.has(l.lexicon_id)) {
+      throw new Error(`lexicons.releases 存在非法或重复 lexicon_id：${l.lexicon_id}`);
+    }
+    seenLex.add(l.lexicon_id);
+    if (!String(l.filename ?? "").endsWith(".olp")) {
+      throw new Error(`lexicons.releases[${l.lexicon_id}].filename 必须以 .olp 结尾`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(String(l.sha256 ?? ""))) {
+      throw new Error(`lexicons.releases[${l.lexicon_id}].sha256 必须为 64 位小写 hex`);
+    }
+  }
+  const seenRules = new Set();
+  for (const r of parsed.rules?.releases ?? []) {
+    if (!r.rule_id || seenRules.has(r.rule_id)) {
+      throw new Error(`rules.releases 存在非法或重复 rule_id：${r.rule_id}`);
+    }
+    seenRules.add(r.rule_id);
+    if (!String(r.filename ?? "").endsWith(".orp")) {
+      throw new Error(`rules.releases[${r.rule_id}].filename 必须以 .orp 结尾`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(String(r.sha256 ?? ""))) {
+      throw new Error(`rules.releases[${r.rule_id}].sha256 必须为 64 位小写 hex`);
+    }
+  }
   return { parsed, canonicalPayload: JSON.stringify(parsed) };
 }
 

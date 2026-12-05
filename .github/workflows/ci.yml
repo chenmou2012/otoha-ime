@@ -24,17 +24,21 @@ jobs:
       - name: Audit otoha-runtime zero network dependencies
         run: |
           tree_out="$(cargo tree --locked -p otoha-runtime)"
-          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|tokio|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|tokio|curl|ureq|surf|isahc|otoha-ctl)\b'; then
             echo "错误：otoha-runtime 禁止引入任何 HTTP/网络/控制面依赖！"
             exit 1
           fi
-          echo "OK: otoha-runtime 保持 100% 物理零网络依赖"
+          echo "OK: otoha-runtime 保持 100% 物理零网络依赖（纯本地加密 pgp 允许）"
       - name: Run release consistency & zero-network audit
         run: ./tools/check-release-consistency.sh --check-zero-net
-      - name: Run unit & integration tests (protocol, runtime, ctl)
-        run: cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
-      - name: Run clippy (protocol, runtime, ctl)
-        run: cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
+      - name: Run unit & integration tests (session, protocol, runtime, ctl)
+        run: cargo test --locked -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl
+      - name: Run clippy (session, protocol, runtime, ctl)
+        run: cargo clippy --locked --all-targets -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
+      - name: Verify Studio TypeScript types match otoha-protocol (ts-rs zero-drift)
+        run: |
+          cargo test --locked -p otoha-protocol --features ts-export export_studio_ts_types
+          git diff --exit-code apps/studio/src/types/generated.ts
 
   studio-frontend-and-rust:
     name: Otoha Studio Frontend & Tauri Tests (Linux)
@@ -103,8 +107,10 @@ jobs:
     steps:
       - name: Install Arch build dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel cmake ninja fcitx5 nlohmann-json git
+          pacman -Syu --noconfirm --needed base-devel cmake ninja fcitx5 nlohmann-json git rust
       - uses: actions/checkout@v4
+      - name: Build otoha-session static library
+        run: cargo build --release --locked -p otoha-session
       - name: Configure, build and test fcitx5-otoha
         run: |
           cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
@@ -162,28 +168,42 @@ jobs:
           cargo clippy --locked --all-targets --workspace -- -D warnings
 
   macos-compile-and-imk-test:
-    name: macOS Runtime, Swift IMK Build & IPC Smoke Test
+    name: macOS Runtime, Studio, Swift IMK Build & IPC Smoke Test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: macos-ci-debug
+      - name: Build Vue 3 frontend (for macOS Studio embed check)
+        working-directory: apps/studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
       - name: Run Rust tests & clippy on macOS
         run: |
-          cargo test --locked -p otoha-protocol -p otoha-runtime -p otoha-ctl
-          cargo clippy --locked --all-targets -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
-      - name: Build otoha-runtime binary for Swift IPC smoke test
-        run: cargo build --locked -p otoha-runtime
+          cargo test --locked -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -p otoha-studio
+          cargo clippy --locked --all-targets -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -p otoha-studio -- -D warnings
+      - name: Build otoha-runtime & otoha-session for Swift build and IPC smoke test
+        run: cargo build --locked -p otoha-runtime -p otoha-session
       - name: Compile Swift InputMethodKit frontend
         run: |
           SDK_PATH="$(xcrun --show-sdk-path)"
           swiftc \
             -swift-version 5 \
             -sdk "$SDK_PATH" \
+            -import-objc-header crates/otoha-session/include/otoha_session.h \
             -framework Cocoa \
             -framework InputMethodKit \
             -framework Carbon \
@@ -195,6 +215,7 @@ jobs:
             frontends/macos/Sources/OtohaKeyHandler.swift \
             frontends/macos/Sources/OtohaPanelAndTelemetry.swift \
             frontends/macos/Sources/main.swift \
+            target/debug/libotoha_session.a \
             -o "$RUNNER_TEMP/Otoha-macOS-CI"
       - name: Compile & run macOS Swift IPC smoke test
         run: |
@@ -202,9 +223,11 @@ jobs:
           swiftc \
             -swift-version 5 \
             -sdk "$SDK_PATH" \
+            -import-objc-header crates/otoha-session/include/otoha_session.h \
             -framework Cocoa \
             frontends/macos/Sources/OtohaTypes.swift \
             frontends/macos/Sources/OtohaIPC.swift \
             frontends/macos/Tests/ipc_smoke_test.swift \
+            target/debug/libotoha_session.a \
             -o "$RUNNER_TEMP/otoha-swift-smoke"
           "$RUNNER_TEMP/otoha-swift-smoke" --runtime target/debug/otoha-runtime

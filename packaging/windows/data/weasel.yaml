@@ -13,7 +13,7 @@ style:
   comment_font_face: "Microsoft YaHei UI"
   font_point: 13
   label_font_point: 11
-  comment_font_point: 10
+  comment_font_point: 9
   label_format: "%s"
   inline_preedit: false
   horizontal: true
@@ -27,7 +27,7 @@ style:
     margin_y: 9
     spacing: 8
     candidate_spacing: 14
-    hilite_spacing: 5
+    hilite_spacing: 6
     hilite_padding_x: 7
     hilite_padding_y: 4
     round_corner: 6
@@ -51,10 +51,10 @@ preset_color_schemes:
     hilited_candidate_back_color: 0xF8FAEC    # #ECFAF8
     hilited_candidate_border_color: 0xF1FBCC  # #CCFBF1
     hilited_label_color: 0x88940D             # #0D9488
-    hilited_comment_text_color: 0x989E5E      # #5E9E98
+    hilited_comment_text_color: 0x8C786958    # rgba(88, 105, 120, 0.55) 弱化中性灰，避免与主句混读
     candidate_text_color: 0x37291F            # #1F2937
     label_color: 0xAFA39C                     # #9CA3AF
-    comment_text_color: 0xA0958C              # #8C95A0
+    comment_text_color: 0x8C96887A            # rgba(122, 136, 150, 0.55)
     prevpage_color: 0xB8A394                  # #94A3B8
     nextpage_color: 0xB8A394                  # #94A3B8
 
@@ -71,10 +71,10 @@ preset_color_schemes:
     hilited_candidate_back_color: 0x3B3011    # #11303B
     hilited_candidate_border_color: 0x5A4E1A  # #1A4E5A
     hilited_label_color: 0xBFD42D             # #2DD4BF
-    hilited_comment_text_color: 0xB0B867      # #67B8B0
+    hilited_comment_text_color: 0x8CC2B4A6    # rgba(166, 180, 194, 0.55) 弱化柔灰，避免与主句混读
     candidate_text_color: 0xF0EBE5            # #E5EBF0
     label_color: 0x8C7B6B                     # #6B7B8C
-    comment_text_color: 0x978A7C              # #7C8A97
+    comment_text_color: 0x8CA6988A            # rgba(138, 152, 166, 0.55)
     prevpage_color: 0x8B7464                  # #64748B
     nextpage_color: 0x8B7464                  # #64748B
 

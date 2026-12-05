@@ -62,6 +62,65 @@ export interface ModelReleaseEntry {
   mirrors: MirrorUrl[];
 }
 
+export type LexiconRole = "base" | "domain" | "patch" | "mapping";
+export type LexiconLoadMode = "resident" | "paged";
+export type OrpPermission =
+  | "read_app_context"
+  | "read_surrounding_text"
+  | "read_clock"
+  | "rewrite_commit";
+export type OrpHook =
+  | "on_init"
+  | "on_segment"
+  | "on_decode_bias"
+  | "on_candidates"
+  | "on_commit";
+
+export interface LexiconReleaseEntry {
+  lexicon_id: string;
+  display_name: string;
+  version: string;
+  role: LexiconRole;
+  published_at: string;
+  min_runtime_version: string;
+  max_runtime_version?: string | null;
+  required_capabilities?: string[];
+  domain_tags?: string[];
+  entry_count?: number | null;
+  recommended_load_mode?: LexiconLoadMode | null;
+  deprecated?: boolean;
+  superseded_by?: string | null;
+  license: string;
+  summary?: string;
+  notes_md?: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  mirrors: MirrorUrl[];
+}
+
+export interface RuleReleaseEntry {
+  rule_id: string;
+  display_name: string;
+  version: string;
+  published_at: string;
+  min_runtime_version: string;
+  max_runtime_version?: string | null;
+  rhai_api_version?: number;
+  required_capabilities?: string[];
+  permissions: OrpPermission[];
+  hooks?: OrpHook[];
+  deprecated?: boolean;
+  superseded_by?: string | null;
+  license: string;
+  summary?: string;
+  notes_md?: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  mirrors: MirrorUrl[];
+}
+
 export interface AnnouncementEntry {
   id: string;
   level: "info" | "warning" | "critical";
@@ -101,6 +160,12 @@ export interface CatalogPayload {
     preferred_model_id: string;
     preferred_by_track?: Record<string, string>;
     releases: ModelReleaseEntry[];
+  };
+  lexicons?: {
+    releases: LexiconReleaseEntry[];
+  };
+  rules?: {
+    releases: RuleReleaseEntry[];
   };
   announcements: AnnouncementEntry[];
   feature_flags?: FeatureFlags;

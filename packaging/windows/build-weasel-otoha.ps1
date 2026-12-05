@@ -91,9 +91,41 @@ if (-not (Test-Path (Join-Path $WeaselDir "librime\CMakeLists.txt"))) {
   if ($LASTEXITCODE -ne 0) { throw "初始化 librime 子模块失败" }
 }
 
-# 2. 将 Otoha 极薄 Rime 插件与跨前端共享核心源码注入 librime/plugins/otoha/
+# 2. 编译跨前端共享纯计算静态库 otoha-session（x64 + Win32，启用 +crt-static 匹配 librime 的 /MT 静态运行库）
+$CargoToml = Join-Path $RepoRoot "Cargo.toml"
+$SessionTargetDir = Join-Path $WorkDir "target-otoha-session"
+$SessionHeader = Join-Path $RepoRoot "crates\otoha-session\include\otoha_session.h"
+$SessionLib64 = Join-Path $SessionTargetDir "x86_64-pc-windows-msvc\release\otoha_session.lib"
+$SessionLib32 = Join-Path $SessionTargetDir "i686-pc-windows-msvc\release\otoha_session.lib"
+$PrevRustFlags = $env:RUSTFLAGS
+try {
+  $env:RUSTFLAGS = if ([string]::IsNullOrWhiteSpace($PrevRustFlags)) {
+    "-C target-feature=+crt-static"
+  } else {
+    "$PrevRustFlags -C target-feature=+crt-static"
+  }
+  Write-Host "==> 编译 otoha-session 静态库（x86_64-pc-windows-msvc 与 i686-pc-windows-msvc，/MT）..."
+  & cargo build --release --locked --manifest-path $CargoToml --target-dir $SessionTargetDir -p otoha-session --target x86_64-pc-windows-msvc
+  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-session (x86_64-pc-windows-msvc) 失败" }
+  & cargo build --release --locked --manifest-path $CargoToml --target-dir $SessionTargetDir -p otoha-session --target i686-pc-windows-msvc
+  if ($LASTEXITCODE -ne 0) { throw "编译 otoha-session (i686-pc-windows-msvc) 失败，请确认已安装 i686-pc-windows-msvc 目标" }
+} finally {
+  if ($null -eq $PrevRustFlags) {
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+  } else {
+    $env:RUSTFLAGS = $PrevRustFlags
+  }
+}
+
+# 将 Otoha 极薄 Rime 插件、跨前端共享核心源码与 otoha-session 静态库注入 librime/plugins/otoha/
 $PluginDir = Join-Path $WeaselDir "librime\plugins\otoha"
+if (Test-Path $PluginDir) {
+  Remove-Item -Recurse -Force $PluginDir
+}
 New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+Copy-Item -Force $SessionHeader (Join-Path $PluginDir "otoha_session.h")
+Copy-Item -Force $SessionLib64 (Join-Path $PluginDir "otoha_session_x64.lib")
+Copy-Item -Force $SessionLib32 (Join-Path $PluginDir "otoha_session_x86.lib")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\weasel_runtime.h") (Join-Path $PluginDir "weasel_runtime.h")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\weasel_runtime.cpp") (Join-Path $PluginDir "weasel_runtime.cpp")
 Copy-Item -Force (Join-Path $RepoRoot "frontends\windows-weasel\processor.cpp") (Join-Path $PluginDir "processor.cpp")
@@ -148,7 +180,12 @@ endif()
 set(plugin_modules "otoha" PARENT_SCOPE)
 set(plugin_objs `${plugin_objs} PARENT_SCOPE)
 if(WIN32)
-  set(plugin_deps "advapi32" PARENT_SCOPE)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(_otoha_session_lib "`${CMAKE_CURRENT_SOURCE_DIR}/otoha_session_x64.lib")
+  else()
+    set(_otoha_session_lib "`${CMAKE_CURRENT_SOURCE_DIR}/otoha_session_x86.lib")
+  endif()
+  set(plugin_deps "`${_otoha_session_lib};advapi32;bcrypt;ntdll;userenv;ws2_32" PARENT_SCOPE)
 else()
   set(plugin_deps "" PARENT_SCOPE)
 endif()

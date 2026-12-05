@@ -210,7 +210,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: packaging/windows/work/weasel-stage
-          key: win-weasel-stage-0.17.4-v143-${{ hashFiles('packaging/windows/weasel-otoha.patch', 'packaging/windows/build-weasel-otoha.ps1', 'packaging/windows/data/**', 'frontends/windows-weasel/**', 'frontends/common/**') }}
+          key: win-weasel-stage-0.17.4-v143-${{ hashFiles('packaging/windows/weasel-otoha.patch', 'packaging/windows/build-weasel-otoha.ps1', 'packaging/windows/data/**', 'frontends/windows-weasel/**', 'frontends/common/**', 'crates/otoha-session/**') }}
+      - name: Setup Rust toolchain for otoha-session (on Weasel cache miss)
+        if: steps.cache-weasel.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc
       - name: Restore Boost 1.84.0 cache (on Weasel cache miss)
         if: steps.cache-weasel.outputs.cache-hit != 'true'
         id: cache-boost
@@ -317,17 +322,41 @@ jobs:
           OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
           OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
           OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+          OTOHA_GITHUB_VARS_JSON: ${{ toJSON(vars) }}
         run: |
           set -euo pipefail
           (cd apps/studio && pnpm install --frozen-lockfile && pnpm build)
-          env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-            cargo build --release --locked -p otoha-runtime -p otoha-studio
+          env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON -u OTOHA_GITHUB_VARS_JSON \
+            cargo build --release --locked -p otoha-runtime -p otoha-studio -p otoha-session
           UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
-          PGP_JSON="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
-          if [[ -z "$PGP_JSON" && -f packaging/otoha-release-keys.json ]]; then
-            PGP_JSON="$(< packaging/otoha-release-keys.json)"
-          fi
+          PGP_JSON="$(python3 - <<'PY'
+          import json, os, re
+          pgp = {}
+          raw_pgp = os.environ.get("OTOHA_UPDATE_PGP_KEYS_JSON", "").strip()
+          if raw_pgp:
+              for k, v in json.loads(raw_pgp).items():
+                  fpr = k.strip().upper()
+                  if re.fullmatch(r"[0-9A-F]{40}", fpr):
+                      pgp[fpr] = str(v).replace("\r\n", "\n").strip()
+          raw_vars = os.environ.get("OTOHA_GITHUB_VARS_JSON", "").strip()
+          if raw_vars:
+              for k, v in json.loads(raw_vars).items():
+                  m = re.fullmatch(r"_([0-9A-Fa-f]{40})", k)
+                  if m:
+                      armored = str(v).replace("\r\n", "\n").strip()
+                      if armored.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+                          pgp[m.group(1).upper()] = armored
+          if not pgp and os.path.isfile("packaging/otoha-release-keys.json"):
+              with open("packaging/otoha-release-keys.json", encoding="utf-8") as f:
+                  for k, v in json.load(f).items():
+                      fpr = k.strip().replace(" ", "").upper()
+                      if re.fullmatch(r"[0-9A-F]{40}", fpr):
+                          pgp[fpr] = str(v).replace("\r\n", "\n").strip()
+          print(json.dumps(pgp, separators=(",", ":")) if pgp else "")
+          PY
+          )"
           OTOHA_UPDATE_BASE_URL="$UPDATE_URL" \
+          OTOHA_UPDATE_PUBKEYS_JSON="${OTOHA_UPDATE_PUBKEYS_JSON:-}" \
           OTOHA_UPDATE_PGP_KEYS_JSON="$PGP_JSON" \
             cargo build --release --locked -p otoha-ctl --bin otohactl
       - name: Build native fcitx5-otoha plugin
@@ -349,6 +378,7 @@ jobs:
             "$STAGE/lib/fcitx5" \
             "$STAGE/share/fcitx5/addon" \
             "$STAGE/share/fcitx5/inputmethod" \
+            "$STAGE/share/fcitx5/themes" \
             "$STAGE/share/applications" \
             "$STAGE/share/icons/hicolor/scalable/apps" \
             "$STAGE/licenses"
@@ -356,6 +386,11 @@ jobs:
           cp frontends/fcitx5/build/libotoha.so "$STAGE/lib/fcitx5/libotoha.so"
           cp frontends/fcitx5/otoha-addon.conf "$STAGE/share/fcitx5/addon/otoha.conf"
           cp frontends/fcitx5/otoha-im.conf "$STAGE/share/fcitx5/inputmethod/otoha.conf"
+          for theme_dir in packaging/fcitx5-themes/otoha-light packaging/fcitx5-themes/otoha-dark; do
+            if [[ -d "$theme_dir" ]]; then
+              cp -r "$theme_dir" "$STAGE/share/fcitx5/themes/"
+            fi
+          done
           cp LICENSE "$STAGE/licenses/LICENSE-OTOHA-GPL-3.0.txt"
           cp NOTICE "$STAGE/licenses/NOTICE.md"
           if [[ -f apps/studio/src-tauri/icons/icon.svg ]]; then
@@ -414,11 +449,41 @@ jobs:
           shared-key: macos-arm64-release
       - name: Build self-contained Otoha.app & archive
         env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
           OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
           OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+          OTOHA_GITHUB_VARS_JSON: ${{ toJSON(vars) }}
         run: |
           set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
+          export OTOHA_UPDATE_PGP_KEYS_JSON="$(python3 - <<'PY'
+          import json, os, re
+          pgp = {}
+          raw_pgp = os.environ.get("OTOHA_UPDATE_PGP_KEYS_JSON", "").strip()
+          if raw_pgp:
+              for k, v in json.loads(raw_pgp).items():
+                  fpr = k.strip().upper()
+                  if re.fullmatch(r"[0-9A-F]{40}", fpr):
+                      pgp[fpr] = str(v).replace("\r\n", "\n").strip()
+          raw_vars = os.environ.get("OTOHA_GITHUB_VARS_JSON", "").strip()
+          if raw_vars:
+              for k, v in json.loads(raw_vars).items():
+                  m = re.fullmatch(r"_([0-9A-Fa-f]{40})", k)
+                  if m:
+                      armored = str(v).replace("\r\n", "\n").strip()
+                      if armored.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+                          pgp[m.group(1).upper()] = armored
+          if not pgp and os.path.isfile("packaging/otoha-release-keys.json"):
+              with open("packaging/otoha-release-keys.json", encoding="utf-8") as f:
+                  for k, v in json.load(f).items():
+                      fpr = k.strip().replace(" ", "").upper()
+                      if re.fullmatch(r"[0-9A-F]{40}", fpr):
+                          pgp[fpr] = str(v).replace("\r\n", "\n").strip()
+          print(json.dumps(pgp, separators=(",", ":")) if pgp else "")
+          PY
+          )"
+          unset OTOHA_GITHUB_VARS_JSON
           bash frontends/macos/build.sh
           mkdir -p packaging/dist
           tar -czf "packaging/dist/Otoha-${VER}-macos-arm64.tar.gz" -C frontends/macos/build Otoha.app
@@ -450,8 +515,7 @@ jobs:
         run: |
           cp tools/install.sh release-artifacts/install.sh
           cd release-artifacts
-          rm -f -- ./*.sha256
-          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs sha256sum -- > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name '*.sha256' -printf '%f\n' | sort | xargs sha256sum -- > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

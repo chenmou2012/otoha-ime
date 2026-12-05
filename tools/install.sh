@@ -170,6 +170,12 @@ detect_fcitx5_sys_addondir() {
 }
 
 try_reload_fcitx5() {
+  mode="${1:-reload}"
+  if [ "$mode" = "restart" ] && [ -x "$OTOHA_HOME/current/bin/otohactl" ]; then
+    if "$OTOHA_HOME/current/bin/otohactl" service reload-frontend --restart >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
   if ! command -v fcitx5-remote >/dev/null 2>&1; then
     return 0
   fi
@@ -289,9 +295,13 @@ uninstall_linux() {
     "$xdg_data/fcitx5/inputmethod/otoha.conf" \
     "$xdg_data/applications/otoha-studio.desktop" \
     "$xdg_data/icons/hicolor/scalable/apps/otoha-studio.svg" \
+    "$xdg_config/autostart/otoha-studio.desktop" \
     "$xdg_config/environment.d/60-otoha-fcitx5.conf"
-  rm -rf "$OTOHA_HOME"
-  try_reload_fcitx5
+  rm -rf \
+    "$xdg_data/fcitx5/themes/otoha-light" \
+    "$xdg_data/fcitx5/themes/otoha-dark" \
+    "$OTOHA_HOME"
+  try_reload_fcitx5 reload
   log_info "卸载完成。您的用户配置与下载模型保留在 $xdg_config/otoha 与 $xdg_data/otoha，如需彻底清除请手动删除。"
 }
 
@@ -351,11 +361,14 @@ install_linux() {
   rm -rf "$rel_dir"
   mv "$tmp_rel" "$rel_dir"
 
-  # 原子翻转 current 软链并暴露到 ~/.local/bin
+  # 原子翻转 current 软链并暴露到 ~/.local/bin（注意：mv -f 对已有目录软链会把源移进目标目录，必须用 -Tf 或 ln -sfn）
   tmp_link="$OTOHA_HOME/.current.tmp.$$"
   rm -f "$tmp_link"
   ln -s "releases/$VERSION" "$tmp_link"
-  mv -f "$tmp_link" "$OTOHA_HOME/current"
+  if ! mv -Tf "$tmp_link" "$OTOHA_HOME/current" 2>/dev/null; then
+    rm -f "$tmp_link"
+    ln -sfn "releases/$VERSION" "$OTOHA_HOME/current"
+  fi
 
   ln -sf "$OTOHA_HOME/current/bin/otoha-runtime" "$OTOHA_BIN_DIR/otoha-runtime"
   ln -sf "$OTOHA_HOME/current/bin/otohactl" "$OTOHA_BIN_DIR/otohactl"
@@ -369,6 +382,7 @@ install_linux() {
   mkdir -p \
     "$xdg_data/fcitx5/addon" \
     "$xdg_data/fcitx5/inputmethod" \
+    "$xdg_data/fcitx5/themes" \
     "$xdg_data/applications" \
     "$xdg_data/icons/hicolor/scalable/apps"
 
@@ -378,6 +392,12 @@ install_linux() {
   if [ -f "$rel_dir/share/fcitx5/inputmethod/otoha.conf" ]; then
     cp -f "$rel_dir/share/fcitx5/inputmethod/otoha.conf" "$xdg_data/fcitx5/inputmethod/otoha.conf"
   fi
+  for theme_name in otoha-light otoha-dark; do
+    if [ -d "$rel_dir/share/fcitx5/themes/$theme_name" ]; then
+      rm -rf "$xdg_data/fcitx5/themes/$theme_name"
+      cp -R "$rel_dir/share/fcitx5/themes/$theme_name" "$xdg_data/fcitx5/themes/$theme_name"
+    fi
+  done
   if [ -f "$rel_dir/share/applications/otoha-studio.desktop" ]; then
     sed "s|^Exec=.*|Exec=$OTOHA_BIN_DIR/otoha-studio|" \
       "$rel_dir/share/applications/otoha-studio.desktop" > "$xdg_data/applications/otoha-studio.desktop"
@@ -430,11 +450,11 @@ install_linux() {
   # 预解包自包含基础模型（已有模型时跳过重下）
   ensure_linux_base_model "$OTOHA_HOME/current/bin/otoha-runtime" "$work_dir"
 
-  # 配置启动后自动追新模型授权与后台托管服务
+  # 配置启动后自动追新模型授权与后台托管服务（仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
   if [ "$OFFLINE_MODE" -eq 1 ]; then
-    "$OTOHA_HOME/current/bin/otohactl" update deny >/dev/null 2>&1 || true
+    "$OTOHA_HOME/current/bin/otohactl" update deny --if-undecided >/dev/null 2>&1 || true
   else
-    "$OTOHA_HOME/current/bin/otohactl" update consent --allow-check --auto-model=true >/dev/null 2>&1 || true
+    "$OTOHA_HOME/current/bin/otohactl" update consent --if-undecided --allow-check --auto-model=true >/dev/null 2>&1 || true
   fi
 
   log_info "正在注册并启动后台推理服务与定时更新任务..."
@@ -446,7 +466,9 @@ install_linux() {
   fi
 
   if [ "$install_mode" = "system_addon" ]; then
-    try_reload_fcitx5
+    try_reload_fcitx5 restart
+  else
+    try_reload_fcitx5 reload
   fi
 
   # 检测可选 Otoha Studio 运行库（仅提示，不影响打字）
@@ -476,10 +498,19 @@ uninstall_macos() {
   if [ -x "$target_app/Contents/MacOS/otohactl" ]; then
     "$target_app/Contents/MacOS/otohactl" service uninstall >/dev/null 2>&1 || true
   fi
+  uid="$(id -u)"
+  for label in space.xyber-nova.otoha.runtime space.xyber-nova.otoha.updater space.xyber-nova.otoha.studio; do
+    launchctl bootout "gui/${uid}/${label}" >/dev/null 2>&1 || true
+    rm -f "$HOME/Library/LaunchAgents/${label}.plist"
+  done
   pkill -x Otoha >/dev/null 2>&1 || true
   pkill -x otoha-runtime >/dev/null 2>&1 || true
   rm -rf "$target_app"
-  rm -f "$OTOHA_BIN_DIR/otoha-runtime" "$OTOHA_BIN_DIR/otohactl"
+  rm -f \
+    "$HOME/Library/Caches/otoha/worker.sock" \
+    "$OTOHA_BIN_DIR/otoha-runtime" \
+    "$OTOHA_BIN_DIR/otohactl" \
+    "$OTOHA_BIN_DIR/otoha-studio"
   log_info "已卸载 $target_app（用户配置与下载模型保留在 ~/.config/otoha 与 ~/.local/share/otoha）。"
 }
 
@@ -487,7 +518,9 @@ install_macos() {
   arch_raw="$(uname -m)"
   case "$arch_raw" in
     arm64|aarch64) arch="arm64" ;;
-    x86_64) arch="x86_64" ;;
+    x86_64)
+      die "当前官方 macOS 预编译包仅提供 Apple Silicon (arm64) 架构；Intel Mac 请克隆仓库后运行 bash frontends/macos/build.sh 从源码编译安装。"
+      ;;
     *) die "暂不支持的 macOS CPU 架构：$arch_raw" ;;
   esac
 
@@ -524,9 +557,9 @@ install_macos() {
   ln -sf "$target_app/Contents/MacOS/otohactl" "$OTOHA_BIN_DIR/otohactl"
 
   if [ "$OFFLINE_MODE" -eq 1 ]; then
-    "$target_app/Contents/MacOS/otohactl" update deny >/dev/null 2>&1 || true
+    "$target_app/Contents/MacOS/otohactl" update deny --if-undecided >/dev/null 2>&1 || true
   else
-    "$target_app/Contents/MacOS/otohactl" update consent --allow-check --auto-model=true >/dev/null 2>&1 || true
+    "$target_app/Contents/MacOS/otohactl" update consent --if-undecided --allow-check --auto-model=true >/dev/null 2>&1 || true
   fi
 
   log_info "正在注册 macOS launchd 后台推理与更新服务..."

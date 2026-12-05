@@ -188,6 +188,69 @@
       }
     ]
   },
+  "lexicons": {
+    "releases": [
+      {
+        "lexicon_id": "otoha-acg-zh",
+        "display_name": "Otoha 官方 ACG 扩展词库",
+        "version": "1.0.0",
+        "role": "domain",
+        "published_at": "2026-12-13T00:00:00Z",
+        "min_runtime_version": "0.4.2-rc.1",
+        "max_runtime_version": null,
+        "required_capabilities": ["olex_v2", "long_phrases"],
+        "domain_tags": ["acg", "zh-cn"],
+        "entry_count": 32000,
+        "recommended_load_mode": "resident",
+        "deprecated": false,
+        "superseded_by": null,
+        "license": "CC-BY-SA-4.0",
+        "summary": "涵盖动画、轻小说、游戏专有名词与常用网络词汇。",
+        "filename": "otoha-acg-zh-1.0.0.olp",
+        "size_bytes": 2457600,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mirrors": [
+          {
+            "name": "Cloudflare R2",
+            "url": "https://dl.otoha.example/lexicons/otoha-acg-zh-1.0.0.olp",
+            "priority": 1,
+            "region": "global"
+          }
+        ]
+      }
+    ]
+  },
+  "rules": {
+    "releases": [
+      {
+        "rule_id": "otoha-auto-space",
+        "display_name": "官方中英混排自动空格规则",
+        "version": "1.0.0",
+        "published_at": "2026-12-13T00:00:00Z",
+        "min_runtime_version": "0.4.2-rc.1",
+        "max_runtime_version": null,
+        "rhai_api_version": 1,
+        "required_capabilities": ["rhai_otoha_v1", "hook_candidates"],
+        "permissions": ["read_app_context"],
+        "hooks": ["on_candidates"],
+        "deprecated": false,
+        "superseded_by": null,
+        "license": "GPL-3.0-or-later",
+        "summary": "在聊天与文档应用中自动为中英文与数字之间补齐空格，终端与编辑器自动跳过。",
+        "filename": "otoha-auto-space-1.0.0.orp",
+        "size_bytes": 16384,
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mirrors": [
+          {
+            "name": "Cloudflare R2",
+            "url": "https://dl.otoha.example/rules/otoha-auto-space-1.0.0.orp",
+            "priority": 1,
+            "region": "global"
+          }
+        ]
+      }
+    ]
+  },
   "feature_flags": {
     "short_lexicon_only": {
       "enabled": false

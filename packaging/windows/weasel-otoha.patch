@@ -1054,11 +1054,12 @@ diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
 index c885ddd..bccba97 100644
 --- a/WeaselTSF/KeyEventSink.cpp
 +++ b/WeaselTSF/KeyEventSink.cpp
-@@ -1,9 +1,156 @@
+@@ -1,9 +1,178 @@
  #include "stdafx.h"
  #include "WeaselIPC.h"
  #include "WeaselTSF.h"
 +#include <InputScope.h>
++#include <mutex>
  #include <KeyEvent.h>
  #include "CandidateList.h"
  
@@ -1137,16 +1138,19 @@ index c885ddd..bccba97 100644
 +  bool _isPassword;
 +};
 +
++static std::mutex g_otohaHintTimersMu;
 +static std::map<UINT_PTR, WeaselTSF*> g_otohaHintTimers;
 +
 +static VOID CALLBACK OtohaHintTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD) {
-+  auto it = g_otohaHintTimers.find(idEvent);
-+  if (it == g_otohaHintTimers.end()) {
-+    ::KillTimer(NULL, idEvent);
-+    return;
++  WeaselTSF* self = nullptr;
++  {
++    std::lock_guard<std::mutex> lk(g_otohaHintTimersMu);
++    auto it = g_otohaHintTimers.find(idEvent);
++    if (it != g_otohaHintTimers.end()) {
++      self = it->second;
++      g_otohaHintTimers.erase(it);
++    }
 +  }
-+  WeaselTSF* self = it->second;
-+  g_otohaHintTimers.erase(it);
 +  ::KillTimer(NULL, idEvent);
 +  if (self) {
 +    self->_OnHintTimer();
@@ -1175,10 +1179,14 @@ index c885ddd..bccba97 100644
 +
 +void WeaselTSF::_CancelHintTimer() {
 +  if (_hintTimerId != 0) {
-+    g_otohaHintTimers.erase(_hintTimerId);
++    {
++      std::lock_guard<std::mutex> lk(g_otohaHintTimersMu);
++      g_otohaHintTimers.erase(_hintTimerId);
++    }
 +    ::KillTimer(NULL, _hintTimerId);
 +    _hintTimerId = 0;
 +  }
++  _hintTimerAttempts = 0;
 +  _hintContext = nullptr;
 +}
 +
@@ -1190,7 +1198,9 @@ index c885ddd..bccba97 100644
 +  UINT_PTR id = ::SetTimer(NULL, 0, 420, OtohaHintTimerProc);
 +  if (id != 0) {
 +    _hintTimerId = id;
++    _hintTimerAttempts = 0;
 +    _hintContext = pContext;
++    std::lock_guard<std::mutex> lk(g_otohaHintTimersMu);
 +    g_otohaHintTimers[id] = this;
 +  }
 +}
@@ -1200,18 +1210,30 @@ index c885ddd..bccba97 100644
 +  com_ptr<ITfContext> ctx = _hintContext;
 +  _hintContext = nullptr;
 +  if (!_status.composing || !ctx || !_EnsureServerConnected()) {
++    _hintTimerAttempts = 0;
 +    return;
 +  }
 +  weasel::KeyEvent poll_ev(0, 0x8000);
 +  if (m_client.ProcessKeyEvent(poll_ev)) {
++    _hintTimerAttempts = 0;
 +    _UpdateComposition(ctx);
++  } else if (_hintTimerAttempts + 1 < 5 && _status.composing) {
++    // 支持用户配置 500-2000 ms 停手提示延迟，最多续约 5 轮后停止。
++    ++_hintTimerAttempts;
++    UINT_PTR id = ::SetTimer(NULL, 0, 420, OtohaHintTimerProc);
++    if (id != 0) {
++      _hintTimerId = id;
++      _hintContext = ctx;
++      std::lock_guard<std::mutex> lk(g_otohaHintTimersMu);
++      g_otohaHintTimers[id] = this;
++    }
 +  }
 +}
 +
  static weasel::KeyEvent prevKeyEvent;
  static BOOL prevfEaten = FALSE;
  static int keyCountToSimulate = 0;
-@@ -66,6 +213,7 @@ STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
+@@ -66,6 +235,7 @@ STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
    if (fForeground)
      m_client.FocusIn();
    else {
@@ -1219,7 +1241,7 @@ index c885ddd..bccba97 100644
      m_client.FocusOut();
      _AbortComposition();
    }
-@@ -88,14 +236,23 @@ STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
+@@ -88,14 +258,23 @@ STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
                                  LPARAM lParam,
                                  BOOL* pfEaten) {
    _fTestKeyUpPending = FALSE;
@@ -1244,7 +1266,7 @@ index c885ddd..bccba97 100644
    return S_OK;
  }
  
-@@ -104,12 +261,21 @@ STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
+@@ -104,12 +283,21 @@ STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
                              LPARAM lParam,
                              BOOL* pfEaten) {
    _fTestKeyUpPending = FALSE;
@@ -1367,12 +1389,18 @@ index 696d3cc..09b750d 100644
  
    BOOL _InitPreservedKey();
    void _UninitPreservedKey();
-@@ -233,4 +241,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+@@ -233,4 +241,12 @@ class WeaselTSF : public ITfTextInputProcessorEx,
    BOOL _async_edit = false;
    BOOL _committed = false;
    BOOL _isToOpenClose = false;
 +  UINT_PTR _hintTimerId = 0;
++  int _hintTimerAttempts = 0;
 +  com_ptr<ITfContext> _hintContext;
++  struct HintTimerAutoCancel {
++    WeaselTSF* self;
++    ~HintTimerAutoCancel() { if (self) self->_CancelHintTimer(); }
++  };
++  HintTimerAutoCancel _hintTimerAutoCancel{this};
  };
 diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
 index 3257ea6..9a120f2 100644

@@ -75,6 +75,9 @@ def extract_regex(rel: str, pattern: str, label: str) -> str:
 
 # 1. 收集全仓软件版本号声明
 versions: dict[str, str] = {
+    "crates/otoha-session/Cargo.toml": extract_regex(
+        "crates/otoha-session/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
+    ),
     "crates/otoha-protocol/Cargo.toml": extract_regex(
         "crates/otoha-protocol/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
     ),
@@ -332,9 +335,17 @@ print("\n==> 全部发版一致性检查项通过！")
 PY
 
 if [[ "$check_zero_net" -eq 1 ]]; then
-  echo "==> 检查 otoha-runtime 与 otoha-studio 双重零直接网络依赖约束..."
+  echo "==> 检查 otoha-session、otoha-runtime 与 otoha-studio 零直接网络依赖约束..."
+  session_tree="$(cd "$repo_root" && cargo tree -p otoha-session --locked)"
+  if [[ "$(printf '%s\n' "$session_tree" | wc -l)" -ne 1 ]]; then
+    echo "错误：otoha-session 必须保持零外部 crate 依赖（仅限 std），检测到额外依赖：" >&2
+    printf '%s\n' "$session_tree" >&2
+    exit 1
+  fi
+  echo "  [OK      ] otoha-session 零外部依赖审计通过（纯 std）"
   runtime_tree="$(cd "$repo_root" && cargo tree -p otoha-runtime --locked)"
-  if printf '%s\n' "$runtime_tree" | grep -iE '\b(reqwest|hyper|rustls|tokio|tokio-rustls|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
+  # otoha-runtime 仅允许引入零网络的纯本地 OpenPGP 加密库（pgp），继续严格封禁全部网络、TLS、异步运行时与控制面依赖
+  if printf '%s\n' "$runtime_tree" | grep -iE '\b(reqwest|hyper|rustls|tokio|tokio-rustls|curl|ureq|surf|isahc|otoha-ctl)\b'; then
     echo "错误：检测到 otoha-runtime 引入了网络或控制面依赖！" >&2
     exit 1
   fi

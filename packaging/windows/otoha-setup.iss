@@ -127,9 +127,9 @@ Root: HKCU; Subkey: "Software\Otoha"; Flags: uninsdeletekey dontcreatekey
 Filename: "{app}\weasel\OtohaWeaselSetup.exe"; Parameters: "/s"; StatusMsg: "正在注册 Otoha 音羽输入法 (Rime + Weasel) TSF 服务..."; Flags: runhidden waituntilterminated
 ; 2. 仅部署独立用户目录 %APPDATA%\OtohaRime（必须以原始登录用户身份运行，避免 UAC 提权写入管理员目录）
 Filename: "{app}\weasel\OtohaWeaselDeployer.exe"; Parameters: "/deploy"; StatusMsg: "正在初始化 Otoha 独立 Rime 方案..."; Flags: runhidden waituntilterminated runasoriginaluser
-; 3. 写入首次模型自动更新授权选择（勾选则开启签名更新与模型热更、关闭匿名统计；取消则设为纯离线）
-Filename: "{app}\bin\otohactl.exe"; Parameters: "update consent --allow-check --auto-model=true"; StatusMsg: "正在配置后台自动检查最新模型..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autoupdatemodel
-Filename: "{app}\bin\otohactl.exe"; Parameters: "update deny"; StatusMsg: "正在配置纯离线模式..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: not autoupdatemodel
+; 3. 写入首次模型自动更新授权选择（仅在尚未决策时生效，避免覆盖升级前用户的既有偏好）
+Filename: "{app}\bin\otohactl.exe"; Parameters: "update consent --if-undecided --allow-check --auto-model=true"; StatusMsg: "正在配置后台自动检查最新模型..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autoupdatemodel
+Filename: "{app}\bin\otohactl.exe"; Parameters: "update deny --if-undecided"; StatusMsg: "正在配置纯离线模式..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: not autoupdatemodel
 ; 4. 通过 otohactl 注册当前用户级计划任务（\OtohaRuntime 与 \OtohaUpdater）
 Filename: "{app}\bin\otohactl.exe"; Parameters: "service install"; StatusMsg: "正在注册 Otoha 后台推理服务与定时更新任务..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: autostart
 ; 5. 独立拉起 otoha-runtime 推理后台（经 otoha-launch.exe 无黑框分离启动，立即加载内置基础模型）与 Weasel 前端服务
@@ -140,7 +140,7 @@ Filename: "{app}\bin\otoha-launch.exe"; Parameters: """{app}\bin\otohactl.exe"" 
 ; 7. 可选立即打开 Otoha Studio 控制面板
 Filename: "{app}\bin\otoha-studio.exe"; Description: "立即打开 Otoha Studio 控制面板（自定义方案、短语与外观）"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; 8. 由 Otoha Studio 触发静默升级（/RELAUNCHSTUDIO=1）后自动恢复 Studio 窗口
-Filename: "{app}\bin\otoha-studio.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunchStudio
+Filename: "{app}\bin\otoha-studio.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunchStudio
 
 [UninstallRun]
 ; 卸载前先清理计划任务，再按依赖顺序停止全部 Otoha 专属进程（绝不触碰官方 WeaselServer.exe）
@@ -214,6 +214,9 @@ var
   RimeData: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
+    // 无论安装时是否勾选自启任务，卸载时均清理用户后续在 Studio 中写入的 Run 键值
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'OtohaStudio');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'OtohaWeaselServer');
     OtohaData := ExpandConstant('{localappdata}\Otoha');
     OtohaConfig := ExpandConstant('{userappdata}\Otoha');
     RimeData := ExpandConstant('{userappdata}\OtohaRime');

@@ -299,6 +299,8 @@ async function handleAdminPublishCatalog(request: Request, env: Env, now: Date):
     catalog_seq: catalog.catalog_seq,
     preferred_app: catalog.apps.preferred_version,
     preferred_model: catalog.models.preferred_model_id,
+    lexicons_count: catalog.lexicons?.releases.length ?? 0,
+    rules_count: catalog.rules?.releases.length ?? 0,
     announcements_count: catalog.announcements.length,
   });
 }
