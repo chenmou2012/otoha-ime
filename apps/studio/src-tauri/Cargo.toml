@@ -1,6 +1,6 @@
 [package]
 name = "otoha-studio"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法跨平台可选图形控制面板（零网络依赖，底层统一调用 otohactl）"

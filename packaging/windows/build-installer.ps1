@@ -17,7 +17,7 @@
 
 [CmdletBinding()]
 param(
-  [string]$Version = "0.4.1",
+  [string]$Version = "0.4.2-rc.1",
   [string]$BoostRoot = "",
   [string]$WeaselStageDir = "",
   [string]$PrebuiltBinDir = "",

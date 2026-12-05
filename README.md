@@ -56,7 +56,7 @@ curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
 ```
 
   Linux 端装完后在 Fcitx5 配置中添加「Otoha（音羽）」即可打字（无 root / 不可变发行版可加 `-s -- --no-sudo`，纯离线可加 `-s -- --offline`，卸载加 `-s -- --uninstall`）。详见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)。
-- **Windows 10 / 11**：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载自包含安装包 `Otoha-Setup-0.4.1-x64.exe`（已内置基础模型与 ONNX Runtime），安装后按 `Win + Space` 切换即可直接打字，后台会自动检查并热更新最新签名模型。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
+- **Windows 10 / 11**：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载自包含安装包 `Otoha-Setup-0.4.2-rc.1-x64.exe`（已内置基础模型与 ONNX Runtime），安装后按 `Win + Space` 切换即可直接打字，后台会自动检查并热更新最新签名模型。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
 - 如需手动导入本地 `.omp` 模型包或切换版本，可在 Otoha Studio「模型管理」操作，或通过命令行：
 
 ```bash

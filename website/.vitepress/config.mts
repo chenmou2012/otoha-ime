@@ -67,11 +67,11 @@ export default defineConfig({
       { text: "模型与评测", link: "/models/catalog", activeMatch: "^/models/" },
       { text: "开发者", link: "/spec/omp-v1", activeMatch: "^/(spec|security)/" },
       {
-        text: "v0.4.1",
+        text: "v0.4.2-rc.1",
         items: [
           {
-            text: "GitHub Release v0.4.1",
-            link: `${GITHUB_URL}/releases/tag/v0.4.1`,
+            text: "GitHub Release v0.4.2-rc.1",
+            link: `${GITHUB_URL}/releases/tag/v0.4.2-rc.1`,
           },
           {
             text: "线上签名更新目录",

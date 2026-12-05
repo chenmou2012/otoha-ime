@@ -532,7 +532,7 @@ onBeforeUnmount(() => {
             :models="runtime.models.value"
             :active-model-id="runtime.activeModelId.value"
             :model-ready="runtime.modelReady.value"
-            :runtime-version="runtime.status.value?.runtime_version ?? '0.4.1'"
+            :runtime-version="runtime.status.value?.runtime_version ?? '0.4.2-rc.1'"
             :config="runtime.config.value"
             :updater-state="updater.updaterState.value"
             :update-progress="updater.updateProgress.value"
@@ -644,7 +644,7 @@ onBeforeUnmount(() => {
           <span v-else class="text-error">后台推理服务离线</span>
         </div>
         <span class="mono-num shrink-0">
-          {{ runtime.online.value ? `本地引擎 v${runtime.status.value?.runtime_version ?? "0.4.1"}` : "离线" }}
+          {{ runtime.online.value ? `本地引擎 v${runtime.status.value?.runtime_version ?? "0.4.2-rc.1"}` : "离线" }}
         </span>
       </footer>
     </div>

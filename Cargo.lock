@@ -3177,7 +3177,7 @@ checksum = "d7b497d21a8b6fbb4b5a544f8fadb77e801a09ae0add9e411d31c6f89e3c1e90"
 
 [[package]]
 name = "otoha-ctl"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3205,7 +3205,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-protocol"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -3215,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-runtime"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-studio"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 dependencies = [
  "anyhow",
  "serde",

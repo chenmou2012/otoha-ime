@@ -1,6 +1,6 @@
 [package]
 name = "otoha-ctl"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法统一控制面、离线/在线模型管理、跨平台服务托管与更新验签工具"

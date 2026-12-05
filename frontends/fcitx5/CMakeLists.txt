@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(fcitx5-otoha VERSION 0.4.1 LANGUAGES CXX)
+project(fcitx5-otoha VERSION 0.4.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

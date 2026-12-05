@@ -174,13 +174,19 @@ for json_rel, key_path in [
 canonical = expected_arg or versions.get("crates/otoha-runtime/Cargo.toml", "")
 if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", canonical):
     errors.append(f"基准版本号非法：{canonical!r}")
+canonical_numeric = canonical.split("-", 1)[0]
+numeric_only_keys = {
+    "frontends/fcitx5/CMakeLists.txt",
+    "frontends/macos/Info.plist (CFBundleVersion)",
+}
 
-print(f"==> 基准版本号：{canonical}")
+print(f"==> 基准版本号：{canonical}（纯数字核心：{canonical_numeric}）")
 for rel, ver in versions.items():
-    mark = "OK" if ver == canonical else "MISMATCH"
+    expected_ver = canonical_numeric if rel in numeric_only_keys else canonical
+    mark = "OK" if ver == expected_ver else "MISMATCH"
     print(f"  [{mark:8s}] {rel}: {ver}")
-    if ver != canonical:
-        errors.append(f"版本号不一致：{rel} 为 {ver!r}，期望 {canonical!r}")
+    if ver != expected_ver:
+        errors.append(f"版本号不一致：{rel} 为 {ver!r}，期望 {expected_ver!r}")
 
 # 2. 检查默认自包含模型清单（packaging/default-model.json）与 install.sh / otoha-setup.iss 一致性
 dm_rel = "packaging/default-model.json"

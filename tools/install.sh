@@ -8,7 +8,7 @@
 # 许可证：GPL-3.0-or-later
 set -eu
 
-OTOHA_DEFAULT_VERSION="0.4.1"
+OTOHA_DEFAULT_VERSION="0.4.2-rc.1"
 OTOHA_DEFAULT_MODEL_ID="otoha-20261205h"
 OTOHA_DEFAULT_MODEL_FILENAME="otoha-20261205h.omp"
 OTOHA_DEFAULT_MODEL_URL="https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp"
@@ -35,7 +35,7 @@ Otoha 音羽输入法安装程序（Linux / macOS）
 
 选项：
   -y, --yes              跳过交互确认（通过管道执行时默认启用）
-  --version <ver>        指定安装版本号（默认：0.4.1）
+  --version <ver>        指定安装版本号（默认：0.4.2-rc.1）
   --no-sudo              Linux 纯用户态安装（将 libotoha.so 放在 ~/.otoha/fcitx5 并写 environment.d）
   --offline              纯离线模式（安装基础模型，关闭启动后自动联网追新）
   --offline-dir <dir>    从本地目录读取离线归档与 .omp 基础模型包，不访问网络

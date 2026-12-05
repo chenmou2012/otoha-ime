@@ -1,7 +1,7 @@
 {
   "name": "otoha-website",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.4.2-rc.1",
   "type": "module",
   "description": "Otoha 音羽输入法官方网站与技术文档站",
   "scripts": {

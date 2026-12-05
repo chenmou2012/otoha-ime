@@ -90,7 +90,7 @@ function compareSemver(a: string, b: string): number {
 }
 
 function isOnlineModelCompatible(m: ModelReleaseEntry): boolean {
-  const rt = props.runtimeVersion || props.updaterState?.app_version || "0.4.1";
+  const rt = props.runtimeVersion || props.updaterState?.app_version || "0.4.2-rc.1";
   if (compareSemver(rt, m.min_runtime_version) < 0) return false;
   if (m.max_runtime_version && compareSemver(rt, m.max_runtime_version) > 0) return false;
   return true;

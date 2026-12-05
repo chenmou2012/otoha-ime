@@ -137,7 +137,7 @@ function submitOffline() {
   "client_id": "&lt;本地可重置随机 UUID&gt;",
   "os": "windows | linux | macos",
   "arch": "x86_64 | aarch64",
-  "app_version": "0.4.1",
+  "app_version": "0.4.2-rc.1",
   "model_id": "otoha-20261202y",
   "channel": "stable"
 }</pre>

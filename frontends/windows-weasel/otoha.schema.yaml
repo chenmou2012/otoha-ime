@@ -6,7 +6,7 @@
 schema:
   schema_id: otoha
   name: Otoha 音羽
-  version: "0.4.1"
+  version: "0.4.2-rc.1"
   author:
     - Otoha Project
   description: |

@@ -16,7 +16,7 @@
 #define MyAppName "Otoha 音羽输入法 (over Rime + Weasel)"
 #define MyAppShortName "Otoha 音羽输入法"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.1"
+  #define MyAppVersion "0.4.2-rc.1"
 #endif
 #define MyAppPublisher "Otoha Project (over Rime + Weasel)"
 #define MyAppURL "https://github.com/sakura-madoromi/otoha-ime"
