@@ -105,6 +105,89 @@ pub struct ModelReleaseEntry {
     pub mirrors: Vec<MirrorUrl>,
 }
 
+/// 官方扩展词库包（OLP v1.0，`.olp`）目录条目。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LexiconReleaseEntry {
+    pub lexicon_id: String,
+    pub display_name: String,
+    pub version: String,
+    pub role: String,
+    pub published_at: String,
+    pub min_runtime_version: String,
+    #[serde(default)]
+    pub max_runtime_version: Option<String>,
+    #[serde(default)]
+    pub required_capabilities: Vec<String>,
+    #[serde(default)]
+    pub domain_tags: Vec<String>,
+    #[serde(default)]
+    pub entry_count: Option<u64>,
+    #[serde(default)]
+    pub recommended_load_mode: Option<String>,
+    #[serde(default)]
+    pub deprecated: bool,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    pub license: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub notes_md: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub mirrors: Vec<MirrorUrl>,
+}
+
+fn default_rhai_api_version() -> u32 {
+    1
+}
+
+/// 官方可编程规则包（ORP v1.0，`.orp`）目录条目。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuleReleaseEntry {
+    pub rule_id: String,
+    pub display_name: String,
+    pub version: String,
+    pub published_at: String,
+    pub min_runtime_version: String,
+    #[serde(default)]
+    pub max_runtime_version: Option<String>,
+    #[serde(default = "default_rhai_api_version")]
+    pub rhai_api_version: u32,
+    #[serde(default)]
+    pub required_capabilities: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub hooks: Vec<String>,
+    #[serde(default)]
+    pub deprecated: bool,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    pub license: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub notes_md: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub mirrors: Vec<MirrorUrl>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LexiconsCatalog {
+    #[serde(default)]
+    pub releases: Vec<LexiconReleaseEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RulesCatalog {
+    #[serde(default)]
+    pub releases: Vec<RuleReleaseEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AnnouncementEntry {
     pub id: String,
@@ -170,6 +253,10 @@ pub struct CatalogPayload {
     pub published_at: String,
     pub apps: AppsCatalog,
     pub models: ModelsCatalog,
+    #[serde(default)]
+    pub lexicons: LexiconsCatalog,
+    #[serde(default)]
+    pub rules: RulesCatalog,
     pub announcements: Vec<AnnouncementEntry>,
     #[serde(default)]
     pub feature_flags: CatalogFeatureFlags,
@@ -219,6 +306,7 @@ pub struct UpdaterSettingsView {
     pub client_id: Option<String>,
     pub last_telemetry_utc_day: Option<String>,
     pub auto_update_model: bool,
+    pub auto_update_packs: bool,
     pub model_update_scope: String,
     pub auto_download_app_update: bool,
     pub channel: String,
@@ -243,6 +331,7 @@ pub struct UpdaterSettingsPatch {
     pub update_check_enabled: Option<bool>,
     pub telemetry_enabled: Option<bool>,
     pub auto_update_model: Option<bool>,
+    pub auto_update_packs: Option<bool>,
     pub model_update_scope: Option<String>,
     pub auto_download_app_update: Option<bool>,
     pub channel: Option<String>,

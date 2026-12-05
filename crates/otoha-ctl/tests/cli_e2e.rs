@@ -444,3 +444,80 @@ fn privacy_and_learning_cli_offline_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn serve_stdio_reuses_single_process_and_exits_cleanly_on_eof() {
+    let (dir, cfg, state, cache, sock) = new_sandbox("serve-stdio");
+    fs::create_dir_all(&state).unwrap();
+
+    let payload = [
+        r#"{"id":1,"argv":["config","get"]}"#,
+        r#"{"id":2,"argv":["config","patch","--stdin"],"stdin_json":{"beam_width":4}}"#,
+        r#"{"id":3,"argv":["config","get","beam_width"]}"#,
+        r#"{"id":4,"argv":["serve-stdio"]}"#,
+        r#"{"id":5,"argv":["unknown-cmd"]}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let (code, stdout, stderr) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["serve-stdio"],
+        Some(&payload),
+    );
+    assert_eq!(code, 0, "serve-stdio 遇到 EOF 应优雅退出 0，stderr={stderr}");
+    let lines: Vec<Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5, "应逐条返回 5 行响应，实际 stdout={stdout}");
+
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[0]["ok"], true);
+    assert!(lines[0]["data"]["config"].is_object());
+
+    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines[1]["ok"], true);
+    assert_eq!(lines[1]["data"]["config"]["beam_width"], 4);
+
+    assert_eq!(lines[2]["id"], 3);
+    assert_eq!(lines[2]["ok"], true);
+    assert_eq!(lines[2]["data"]["value"], 4);
+
+    assert_eq!(lines[3]["id"], 4);
+    assert_eq!(lines[3]["ok"], false);
+    assert_eq!(lines[3]["code"], "INVALID_ARGUMENT");
+
+    assert_eq!(lines[4]["id"], 5);
+    assert_eq!(lines[4]["ok"], false);
+    assert_eq!(lines[4]["code"], "INVALID_ARGUMENT");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trace_validate_key_stdin_rejects_oversized_payload() {
+    let (dir, cfg, state, cache, sock) = new_sandbox("stdin-limit");
+    fs::create_dir_all(&state).unwrap();
+
+    // 构造超过 256 KiB 上限的标准输入载荷，确认 CLI 直接拒绝而非静默截断。
+    let oversized = "A".repeat(256 * 1024 + 16);
+    let (code, stdout, _) = run_ctl(
+        &cfg,
+        &state,
+        &cache,
+        &sock,
+        &["trace", "validate-key", "--stdin", "--json"],
+        Some(&oversized),
+    );
+    assert_eq!(code, 2, "超限标准输入应返回 INVALID_ARGUMENT(2)，stdout={stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["code"], "INVALID_ARGUMENT");
+
+    let _ = fs::remove_dir_all(&dir);
+}

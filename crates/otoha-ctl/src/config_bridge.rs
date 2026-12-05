@@ -21,6 +21,8 @@ use std::{
 
 /// 原子写入私有 JSON 文件（Unix 上以 `0600` 创建唯一临时文件、落盘 `sync_all` 后再 rename）。
 pub fn write_atomic_json_private<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("创建配置目录失败：{}", parent.display()))?;
@@ -29,11 +31,15 @@ pub fn write_atomic_json_private<T: serde::Serialize + ?Sized>(path: &Path, valu
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config.json");
-    let tmp = path.with_file_name(format!("{file_name}.{}.{nanos}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
     let mut data = serde_json::to_vec_pretty(value)?;
     data.push(b'\n');
 
@@ -63,9 +69,22 @@ pub fn write_atomic_json_private<T: serde::Serialize + ?Sized>(path: &Path, valu
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).with_context(|| format!("原子替换文件失败：{}", path.display()));
+    for attempt in 0..5 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if cfg!(windows)
+                    && (err.kind() == ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5) | Some(32)))
+                    && attempt < 4 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(err).with_context(|| format!("原子替换文件失败：{}", path.display()));
+            }
+        }
     }
     Ok(())
 }
@@ -174,8 +193,40 @@ pub fn patch_runtime_config(
         return Ok((true, resp));
     }
 
+    let trace_pubkey_updated = parsed_patch
+        .trace_capture
+        .as_ref()
+        .and_then(|p| p.recipient_public_key.as_ref())
+        .is_some();
     let mut cfg = load_config_from_disk_strict(config_path)?;
     cfg.apply_patch(parsed_patch);
+    if trace_pubkey_updated || cfg.trace_capture.enabled {
+        if cfg.trace_capture.recipient_public_key.trim().is_empty() {
+            if cfg.trace_capture.enabled {
+                bail!("启用加密输入诊断语料采集前，必须导入合法的 OpenPGP 公钥");
+            }
+            cfg.trace_capture.recipient_fingerprint.clear();
+            cfg.trace_capture.recipient_uid.clear();
+            cfg.trace_capture.recipient_key_alg.clear();
+        } else {
+            let info = crate::trace_bridge::validate_public_key_offline(
+                cfg.trace_capture.recipient_public_key.as_bytes(),
+            )?;
+            cfg.trace_capture.recipient_public_key = info.armored_public_key;
+            cfg.trace_capture.recipient_fingerprint = info.fingerprint;
+            cfg.trace_capture.recipient_uid = info.primary_uid;
+            cfg.trace_capture.recipient_key_alg = info.encryption_subkey_alg;
+        }
+    }
+    if cfg.trace_capture.enabled {
+        anyhow::ensure!(
+            cfg.trace_capture.consent_manifest_version
+                == otoha_protocol::types::TRACE_CONSENT_MANIFEST_VERSION
+                && cfg.trace_capture.consented_at.is_some(),
+            "启用加密输入诊断语料采集前，必须阅读完整采集清单并完成 10 秒知情确认"
+        );
+    }
+    cfg.sanitize();
     write_atomic_json_private(config_path, &cfg)?;
     drop(guard);
     if should_sync_weasel {

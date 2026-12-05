@@ -13,7 +13,8 @@ use crate::updater::{
     },
     verify::{check_model_runtime_compat, is_newer_version, verify_catalog_envelope_with_keys},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
 use std::{path::PathBuf, time::Duration};
 
 pub(super) enum FetchCatalogResult {
@@ -55,18 +56,25 @@ impl UpdaterService {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         if let Some(cl) = resp.content_length()
-            && cl as usize > MAX_CATALOG_RESPONSE_BYTES
+            && cl > MAX_CATALOG_RESPONSE_BYTES as u64
         {
             bail!("更新目录响应超过安全大小上限（{MAX_CATALOG_RESPONSE_BYTES} 字节）");
         }
-        let body_bytes = resp
-            .bytes()
-            .await
-            .context("读取更新目录响应体失败")?;
-        ensure!(
-            body_bytes.len() <= MAX_CATALOG_RESPONSE_BYTES,
-            "更新目录响应超过安全大小上限（{MAX_CATALOG_RESPONSE_BYTES} 字节）"
+        // 流式增量读取并在每块校验体积上限，防止分块传输（无 Content-Length）导致无界内存分配。
+        let mut body_bytes = Vec::with_capacity(
+            resp.content_length()
+                .and_then(|cl| usize::try_from(cl).ok())
+                .map(|cl| cl.min(MAX_CATALOG_RESPONSE_BYTES))
+                .unwrap_or(8 * 1024),
         );
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.context("读取更新目录响应体失败")?;
+            if body_bytes.len().saturating_add(chunk.len()) > MAX_CATALOG_RESPONSE_BYTES {
+                bail!("更新目录响应超过安全大小上限（{MAX_CATALOG_RESPONSE_BYTES} 字节）");
+            }
+            body_bytes.extend_from_slice(&chunk);
+        }
         let envelope: SignedCatalogEnvelope = serde_json::from_slice(&body_bytes)
             .context("解析更新目录签名信封 JSON 失败")?;
         let catalog = verify_catalog_envelope_with_keys(

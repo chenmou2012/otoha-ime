@@ -266,6 +266,19 @@ pub fn uninstall_services() -> Result<String> {
     }
 }
 
+/// 安全重载或重启当前平台的输入法前端（Linux 区分 KDE Wayland / 其他桌面；其他平台返回说明）。
+pub fn reload_frontend(restart_for_so: bool) -> Result<String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::reload_fcitx5_frontend(restart_for_so)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = restart_for_so;
+        Ok("当前平台无需执行 Linux Fcitx5 前端重载".to_owned())
+    }
+}
+
 /// 联动启用或停用当前平台的后台定时更新任务（忽略无服务管理器环境下的非致命失败）。
 pub fn sync_update_timer(enabled: bool) -> Result<String> {
     #[cfg(target_os = "linux")]

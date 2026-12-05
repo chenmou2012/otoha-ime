@@ -272,10 +272,14 @@ async fn opt_in_gate_ed25519_verification_mirror_fallback_and_pinning_work() {
     );
     assert_eq!(snap.active_announcements.len(), 1);
 
-    // 3. Linux 下硬禁止程序本体自动更新下载
+    // 3. 非 Windows 下根据本机便携安装清单动态判定是否允许程序本体自动更新，
+    //    且当前 0.4.1 测试条目未携带可用安装包资产，下载必须失败。
     #[cfg(not(windows))]
     {
-        assert!(!snap.can_auto_update_app);
+        assert_eq!(
+            snap.can_auto_update_app,
+            crate::updater::platform::can_auto_update_app()
+        );
         assert!(svc.download_app_installer("0.4.1", |_| {}).await.is_err());
     }
 
@@ -928,4 +932,290 @@ fn linux_portable_update_user_only_updates_addon_and_rolls_back_on_failure() {
     assert!(evil_err.to_string().contains("路径穿越"), "应拒绝路径穿越：{evil_err}");
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn openpgp_primary_signing_key_rejects_tampered_payload() {
+    use pgp::{
+        composed::{ArmorOptions, DetachedSignature, KeyType, SecretKeyParamsBuilder},
+        crypto::hash::HashAlgorithm,
+        types::{KeyDetails, KeyVersion, Password},
+    };
+
+    let mut rng = rand::thread_rng();
+    let params = SecretKeyParamsBuilder::default()
+        .version(KeyVersion::V4)
+        .key_type(KeyType::Ed25519Legacy)
+        .can_certify(true)
+        .can_sign(true)
+        .primary_user_id("Otoha Primary Signer <primary@otoha.local>".into())
+        .passphrase(None)
+        .build()
+        .unwrap();
+    let secret_key = params.generate(&mut rng).unwrap();
+    let public_key = secret_key.to_public_key();
+    let armored_pub = public_key.to_armored_string(ArmorOptions::default()).unwrap();
+    let primary_fpr: String = public_key
+        .primary_key
+        .fingerprint()
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+
+    let omp_bytes = b"sample-omp-primary-pgp".to_vec();
+    let catalog_val = make_sample_catalog(1, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    let payload = serde_json::to_string(&catalog_val).unwrap();
+    let detached = DetachedSignature::sign_binary_data(
+        &mut rng,
+        &secret_key.primary_key,
+        &Password::empty(),
+        HashAlgorithm::Sha256,
+        payload.as_bytes(),
+    )
+    .unwrap();
+    let armored_sig = detached.to_armored_string(ArmorOptions::default()).unwrap();
+
+    let mut ring = TrustedKeyRing::default();
+    ring.pgp_keys.insert(primary_fpr.clone(), armored_pub);
+    let envelope = SignedCatalogEnvelope {
+        sig_format: "openpgp".to_owned(),
+        key_id: primary_fpr,
+        signature: armored_sig,
+        payload: payload.clone(),
+    };
+    // catalog_seq == 1 且主密钥直签应通过
+    assert!(verify_catalog_envelope_with_keys(&envelope, &ring, 0, false).is_ok());
+
+    // 主密钥具备 sign 标志时，篡改载荷必须被拒绝（防止 primary_can_sign || detached 短路绕过）
+    let mut tampered = envelope.clone();
+    tampered.payload = payload.replace("0.4.1", "0.9.9");
+    assert!(verify_catalog_envelope_with_keys(&tampered, &ring, 0, false).is_err());
+}
+
+#[test]
+fn catalog_invariants_reject_zero_size_mismatched_preferred_bad_channel_and_bad_filename() {
+    let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+    let mut keys = TrustedKeyRing::default();
+    keys.ed25519_keys.insert(
+        "k1".to_owned(),
+        BASE64.encode(signing_key.verifying_key().to_bytes()),
+    );
+    let omp_bytes = b"sample-omp-inv".to_vec();
+    let sign = |val: serde_json::Value| make_signed_envelope(&signing_key, "k1", val);
+
+    // 1. catalog_seq == 0 拒绝，catalog_seq == 1 允许
+    let c_seq1 = make_sample_catalog(1, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_seq1), &keys, 0, false).is_ok());
+    let c_seq0 = make_sample_catalog(0, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_seq0), &keys, 0, false).is_err());
+
+    // 2. apps.preferred_version 与唯一 preferred 条目不匹配必须拒绝
+    let mut c_bad_app_pref = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_bad_app_pref["apps"]["preferred_version"] = serde_json::json!("0.4.9");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_bad_app_pref), &keys, 0, false).is_err());
+
+    // 3. models.preferred_model_id 与唯一 preferred 模型不匹配必须拒绝
+    let mut c_bad_mod_pref = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_bad_mod_pref["models"]["preferred_model_id"] = serde_json::json!("otoha-other");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_bad_mod_pref), &keys, 0, false).is_err());
+
+    // 4. 资产体积或模型体积为 0 必须拒绝
+    let mut c_zero_asset = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_zero_asset["apps"]["releases"][0]["assets"]["linux_x86_64"] = serde_json::json!({
+        "filename": "otoha-0.4.0-linux-x86_64.tar.gz",
+        "size_bytes": 0,
+        "sha256": hex_sha256_bytes(&omp_bytes),
+        "mirrors": [{"name": "primary", "url": "https://dl.otoha.example/otoha.tar.gz"}]
+    });
+    assert!(verify_catalog_envelope_with_keys(&sign(c_zero_asset), &keys, 0, false).is_err());
+
+    let mut c_zero_model = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_zero_model["models"]["releases"][0]["size_bytes"] = serde_json::json!(0);
+    assert!(verify_catalog_envelope_with_keys(&sign(c_zero_model), &keys, 0, false).is_err());
+
+    // 5. 模型文件名非 .omp 或路径穿越必须拒绝
+    let mut c_non_omp = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_non_omp["models"]["releases"][0]["filename"] = serde_json::json!("otoha.tar.gz");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_non_omp), &keys, 0, false).is_err());
+
+    let mut c_evil_omp = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    c_evil_omp["models"]["releases"][0]["filename"] = serde_json::json!("../evil.omp");
+    assert!(verify_catalog_envelope_with_keys(&sign(c_evil_omp), &keys, 0, false).is_err());
+
+    // 6. apps.preferred_by_channel：stable 指向 beta 拒绝，beta 指向 beta 允许，指向已撤回版本拒绝
+    let mut c_chan = make_sample_catalog(2, "https://dl.otoha.example", &omp_bytes, "0.4.1");
+    let mut beta_rel = c_chan["apps"]["releases"][0].clone();
+    beta_rel["version"] = serde_json::json!("0.4.2-rc.1");
+    beta_rel["channel"] = serde_json::json!("beta");
+    beta_rel["preferred"] = serde_json::json!(false);
+    c_chan["apps"]["releases"].as_array_mut().unwrap().push(beta_rel);
+
+    c_chan["apps"]["preferred_by_channel"] = serde_json::json!({"stable": "0.4.1", "beta": "0.4.2-rc.1"});
+    assert!(verify_catalog_envelope_with_keys(&sign(c_chan.clone()), &keys, 0, false).is_ok());
+
+    c_chan["apps"]["preferred_by_channel"] = serde_json::json!({"stable": "0.4.2-rc.1"});
+    assert!(verify_catalog_envelope_with_keys(&sign(c_chan.clone()), &keys, 0, false).is_err());
+
+    c_chan["apps"]["releases"][2]["yanked"] = serde_json::json!(true);
+    c_chan["apps"]["preferred_by_channel"] = serde_json::json!({"beta": "0.4.2-rc.1"});
+    assert!(verify_catalog_envelope_with_keys(&sign(c_chan), &keys, 0, false).is_err());
+}
+
+#[tokio::test]
+async fn http_client_blocks_redirect_downgrade_to_non_https_host() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://example.com/downgrade.omp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // 允许本机回环 HTTP 连接本地测试桩，但重定向到外部非 HTTPS 主机必须被拦截
+    let client = crate::updater::download::build_http_client(true).unwrap();
+    let err = client
+        .get(format!("http://{addr}/mirror"))
+        .send()
+        .await
+        .expect_err("跨主机明文 HTTP 重定向必须被拒绝");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("非 HTTPS") || msg.contains("redirect") || msg.contains("example.com"),
+        "错误详情应说明重定向被拦截：{msg}"
+    );
+    let _ = server.await;
+}
+
+#[test]
+fn catalog_olp_orp_verification_and_auto_pack_upgrade_selection_work() {
+    use std::collections::BTreeMap;
+
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pub_b64 = BASE64.encode(sk.verifying_key().to_bytes());
+    let mut keys = BTreeMap::new();
+    keys.insert("k1".to_owned(), pub_b64);
+    let ring = TrustedKeyRing {
+        ed25519_keys: keys,
+        pgp_keys: BTreeMap::new(),
+    };
+
+    let mut cat = make_sample_catalog(3, "https://dl.otoha.test", b"fake-omp", "0.4.1");
+    cat["lexicons"] = json!({
+        "releases": [{
+            "lexicon_id": "otoha-acg-zh",
+            "display_name": "官方 ACG 词库",
+            "version": "1.2.0",
+            "role": "domain",
+            "published_at": "2026-12-13T00:00:00Z",
+            "min_runtime_version": "0.4.2-rc.1",
+            "max_runtime_version": null,
+            "required_capabilities": ["olex_v2"],
+            "domain_tags": ["acg"],
+            "entry_count": 12000,
+            "recommended_load_mode": "resident",
+            "deprecated": false,
+            "superseded_by": null,
+            "license": "CC-BY-SA-4.0",
+            "summary": "ACG 领域词库",
+            "filename": "otoha-acg-zh-1.2.0.olp",
+            "size_bytes": 1048576,
+            "sha256": "b".repeat(64),
+            "mirrors": [{
+                "name": "primary",
+                "url": "https://dl.otoha.test/otoha-acg-zh-1.2.0.olp",
+                "priority": 1
+            }]
+        }]
+    });
+    cat["rules"] = json!({
+        "releases": [{
+            "rule_id": "otoha-auto-space",
+            "display_name": "中英自动空格",
+            "version": "1.1.0",
+            "published_at": "2026-12-13T00:00:00Z",
+            "min_runtime_version": "0.4.2-rc.1",
+            "max_runtime_version": null,
+            "rhai_api_version": 1,
+            "required_capabilities": ["rhai_otoha_v1"],
+            "permissions": ["read_app_context"],
+            "hooks": ["on_candidates"],
+            "deprecated": false,
+            "superseded_by": null,
+            "license": "GPL-3.0-or-later",
+            "summary": "自动补齐中英空格",
+            "filename": "otoha-auto-space-1.1.0.orp",
+            "size_bytes": 8192,
+            "sha256": "c".repeat(64),
+            "mirrors": [{
+                "name": "primary",
+                "url": "https://dl.otoha.test/otoha-auto-space-1.1.0.orp",
+                "priority": 1
+            }]
+        }]
+    });
+
+    let env = make_signed_envelope(&sk, "k1", cat.clone());
+    let verified = verify_catalog_envelope_with_keys(&env, &ring, 0, false).unwrap();
+    assert_eq!(verified.lexicons.releases.len(), 1);
+    assert_eq!(verified.rules.releases.len(), 1);
+
+    // 校验非法 ORP 权限与越界体积必被拒绝
+    let mut bad_perm = cat.clone();
+    bad_perm["rules"]["releases"][0]["permissions"] = json!(["read_app_context", "exec_shell"]);
+    let bad_env = make_signed_envelope(&sk, "k1", bad_perm);
+    assert!(verify_catalog_envelope_with_keys(&bad_env, &ring, 0, false).is_err());
+
+    let mut bad_size = cat.clone();
+    bad_size["rules"]["releases"][0]["size_bytes"] = json!(32 * 1024 * 1024);
+    let bad_size_env = make_signed_envelope(&sk, "k1", bad_size);
+    assert!(verify_catalog_envelope_with_keys(&bad_size_env, &ring, 0, false).is_err());
+
+    // 校验已安装 OLP/ORP 自动升级筛选逻辑
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "otoha-ctl-olp-orp-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let svc = UpdaterService::new_custom(
+        String::new(),
+        tmp_dir.join("config.json"),
+        tmp_dir.join("state.json"),
+        tmp_dir.join("cache"),
+        "0.4.2-rc.1".to_owned(),
+        "https://dl.otoha.test".to_owned(),
+        ring,
+        false,
+    )
+    .unwrap();
+    svc.inner.lock().unwrap().catalog = Some(verified);
+
+    let (lex_up, rule_up) = svc.decide_auto_pack_targets(
+        &[
+            ("otoha-acg-zh".to_owned(), "1.0.0".to_owned()),
+            ("unlisted-pack".to_owned(), "1.0.0".to_owned()),
+        ],
+        &[("otoha-auto-space".to_owned(), "1.1.0".to_owned())],
+        "0.4.2-rc.1",
+    );
+    assert_eq!(lex_up.len(), 1);
+    assert_eq!(lex_up[0].lexicon_id, "otoha-acg-zh");
+    // 同版本不重复更新
+    assert!(rule_up.is_empty());
+
+    // 关闭 auto_update_packs 后不返回任何自动升级目标
+    svc.inner.lock().unwrap().cfg.auto_update_packs = false;
+    let (lex_off, _) = svc.decide_auto_pack_targets(
+        &[("otoha-acg-zh".to_owned(), "1.0.0".to_owned())],
+        &[],
+        "0.4.2-rc.1",
+    );
+    assert!(lex_off.is_empty());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

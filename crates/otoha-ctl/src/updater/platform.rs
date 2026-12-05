@@ -277,7 +277,8 @@ pub fn launch_windows_uninstaller() -> Result<()> {
                 "未检测到安装版卸载程序（unins000.exe）。若您使用便携版或开发构建，请运行 packaging\\windows\\uninstall.ps1 或直接删除解压目录"
             )
         })?;
-        let path_str = unins.to_string_lossy();
+        let raw_path = unins.to_string_lossy();
+        let path_str = strip_windows_verbatim_prefix(&raw_path);
         shell_execute("runas", &path_str, None)
     }
     #[cfg(target_os = "macos")]

@@ -727,7 +727,9 @@ pub fn set_app_mode_override(
 
     let apply_online = |mut overrides: BTreeMap<String, String>| -> Result<Value> {
         if clean_mode == "auto" {
-            overrides.remove(clean_app);
+            if overrides.remove(clean_app).is_none() {
+                overrides.retain(|k, _| !otoha_protocol::types::app_id_matches(k, clean_app));
+            }
         } else {
             overrides.insert(clean_app.to_owned(), clean_mode.clone());
         }
@@ -769,7 +771,10 @@ pub fn set_app_mode_override(
 
     let mut cfg = config_bridge::load_config_from_disk_strict(config_path)?;
     if clean_mode == "auto" {
-        cfg.app_mode_overrides.remove(clean_app);
+        if cfg.app_mode_overrides.remove(clean_app).is_none() {
+            cfg.app_mode_overrides
+                .retain(|k, _| !otoha_protocol::types::app_id_matches(k, clean_app));
+        }
     } else {
         cfg.app_mode_overrides
             .insert(clean_app.to_owned(), clean_mode.clone());
@@ -1005,6 +1010,19 @@ mod tests {
         assert_eq!(rst["removed"], true);
         let after_rst = list_app_modes(&ep, &cfg, &db).unwrap();
         assert_eq!(after_rst["entries"].as_array().unwrap().len(), 1);
+
+        // 通过跨平台规则匹配的别名（Code.exe -> code）切回 auto 时必须清除原固定项
+        set_app_mode_override(&ep, &cfg, "Code.exe", "en").unwrap();
+        set_app_mode_override(&ep, &cfg, "code", "auto").unwrap();
+        let after_auto = list_app_modes(&ep, &cfg, &db).unwrap();
+        assert!(
+            !after_auto["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["app"] == "Code.exe" || e["app"] == "code"),
+            "切回 auto 后不应残留 Code.exe 手动固定规则"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

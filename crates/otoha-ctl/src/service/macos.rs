@@ -25,6 +25,7 @@ fn xml_escape(raw: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// 生成保活 `otoha-runtime` 的 macOS LaunchAgent plist 文本（单一事实来源）。
@@ -107,13 +108,10 @@ fn launch_agents_dir() -> Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn gui_domain() -> String {
-    let uid = Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "501".to_owned());
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let uid = unsafe { geteuid() };
     format!("gui/{uid}")
 }
 
@@ -189,11 +187,11 @@ fn run_launchctl(args: &[&str]) -> Result<std::process::Output> {
         .with_context(|| format!("调用 launchctl {} 失败", args.join(" ")))
 }
 
-/// 执行 `launchctl bootstrap` 并在刚 `bootout` 后的短暂竞态下重试。
+/// 执行 `launchctl bootstrap` 并在刚 `bootout` 后的异步卸载竞态下退避重试。
 #[cfg(target_os = "macos")]
 fn bootstrap_agent(domain: &str, plist_path: &str) -> Result<()> {
     let mut last_err = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..12 {
         let out = run_launchctl(&["bootstrap", domain, plist_path])?;
         if out.status.success() {
             return Ok(());
@@ -202,8 +200,8 @@ fn bootstrap_agent(domain: &str, plist_path: &str) -> Result<()> {
         if last_err.is_empty() {
             last_err = format!("退出码 {}", out.status);
         }
-        if attempt < 2 {
-            std::thread::sleep(Duration::from_millis(150));
+        if attempt < 11 {
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
     bail!("launchctl bootstrap {domain} {plist_path} 失败：{last_err}")
@@ -411,5 +409,8 @@ mod tests {
         assert!(upd.contains("<integer>21600</integer>"));
         assert!(upd.contains("<string>tick</string>"));
         assert!(upd.contains("<key>Umask</key>"));
+
+        let quoted = render_runtime_plist("/Users/O'Connor/Library/Input Methods/Otoha.app/otoha-runtime");
+        assert!(quoted.contains("O&apos;Connor"));
     }
 }

@@ -14,6 +14,7 @@ pub mod lock;
 pub mod notify;
 pub mod paths;
 pub mod service;
+pub mod trace_bridge;
 pub mod updater;
 pub mod weasel;
 pub mod workflow;

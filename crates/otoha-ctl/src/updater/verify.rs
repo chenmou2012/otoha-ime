@@ -5,7 +5,8 @@
 use crate::{
     error::CtlError,
     updater::types::{
-        AnnouncementEntry, CatalogPayload, ModelReleaseEntry, SignedCatalogEnvelope,
+        AnnouncementEntry, CatalogPayload, LexiconReleaseEntry, ModelReleaseEntry,
+        RuleReleaseEntry, SignedCatalogEnvelope,
     },
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -106,6 +107,73 @@ fn is_safe_filename(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// 严格校验在线目录中的模型标识（拦截路径分隔符、尾随点、控制字符及 Windows 保留设备名）。
+pub(crate) fn is_safe_model_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 128 {
+        return false;
+    }
+    if id.starts_with('.') || id.ends_with('.') || id.starts_with(' ') || id.ends_with(' ') {
+        return false;
+    }
+    if id.bytes().any(|b| {
+        b < 0x20
+            || b == 0x7f
+            || matches!(
+                b,
+                b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|'
+            )
+    }) {
+        return false;
+    }
+    let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 严格校验 OLP / ORP 包标识（`^[a-z0-9][a-z0-9._-]{1,63}$` 且拦截尾随点、双点与 Windows 保留名）。
+pub(crate) fn is_safe_pack_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if !(2..=64).contains(&bytes.len()) {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    if id.contains("..") {
+        return false;
+    }
+    is_safe_model_id(id)
 }
 
 fn is_valid_sha256_hex(hex: &str) -> bool {
@@ -233,7 +301,19 @@ fn verify_openpgp_envelope(
         .flat_map(|u| u.signatures.iter())
         .filter(|s| is_primary_self_sig(s))
         .max_by_key(|s| s.created().map_or(0, |t| t.as_secs()));
-    let latest_primary_self_sig = latest_direct_self_sig.or(latest_uid_self_sig);
+    let latest_primary_self_sig = match (latest_direct_self_sig, latest_uid_self_sig) {
+        (Some(direct), Some(uid)) => {
+            if uid.created().map_or(0, |t| t.as_secs()) > direct.created().map_or(0, |t| t.as_secs())
+            {
+                Some(uid)
+            } else {
+                Some(direct)
+            }
+        }
+        (Some(direct), None) => Some(direct),
+        (None, Some(uid)) => Some(uid),
+        (None, None) => None,
+    };
     if let Some(psig) = latest_primary_self_sig
         && is_key_expired(primary_created, psig.key_expiration_time(), now_secs)
     {
@@ -299,8 +379,8 @@ fn verify_openpgp_envelope(
         }
     }
 
-    // 2. 仅当主密钥自身允许签名（最新自签名含 sign 标志）时，允许由主密钥直接签发
-    let primary_can_sign = latest_primary_self_sig.is_none_or(|s| s.key_flags().sign());
+    // 2. 仅当主密钥自身存在自签名且允许签名（最新自签名含 sign 标志）时，允许由主密钥直接签发
+    let primary_can_sign = latest_primary_self_sig.is_some_and(|s| s.key_flags().sign());
     if primary_can_sign
         && detached
             .verify(&pubkey.primary_key, envelope.payload.as_bytes())
@@ -426,6 +506,11 @@ pub fn verify_catalog_envelope_with_keys(
 
     // 校验模型多版本目录与唯一首选模型
     ensure!(
+        is_safe_model_id(&catalog.models.preferred_model_id),
+        "首选模型标识格式非法：{}",
+        catalog.models.preferred_model_id
+    );
+    ensure!(
         !catalog.models.releases.is_empty(),
         "models.releases 不能为空"
     );
@@ -433,6 +518,11 @@ pub fn verify_catalog_envelope_with_keys(
     let mut pref_model_cnt = 0usize;
     let mut pref_model_matched = false;
     for m in &catalog.models.releases {
+        ensure!(
+            is_safe_model_id(&m.model_id),
+            "模型标识格式非法：{}",
+            m.model_id
+        );
         ensure!(
             seen_models.insert(m.model_id.clone()),
             "存在重复模型标识：{}",
@@ -500,6 +590,160 @@ pub fn verify_catalog_envelope_with_keys(
         );
     }
 
+    // 校验可选官方扩展词库包（OLP v1.0，.olp）与规则包（ORP v1.0，.orp）
+    const MAX_OLP_ARCHIVE_BYTES: u64 = 2_684_354_560;
+    const MAX_ORP_ARCHIVE_BYTES: u64 = 16_777_216;
+
+    let mut seen_lexicons = HashSet::new();
+    for l in &catalog.lexicons.releases {
+        ensure!(
+            is_safe_pack_id(&l.lexicon_id),
+            "词库包 lexicon_id 非法：{}",
+            l.lexicon_id
+        );
+        ensure!(
+            seen_lexicons.insert(l.lexicon_id.clone()),
+            "存在重复词库包 lexicon_id：{}",
+            l.lexicon_id
+        );
+        ensure!(
+            !l.display_name.trim().is_empty() && l.display_name.len() <= 128,
+            "词库包 display_name 非法：{}",
+            l.lexicon_id
+        );
+        ensure!(
+            Version::parse(&l.version).is_ok(),
+            "词库包 version 非法：{}",
+            l.version
+        );
+        ensure!(
+            matches!(l.role.as_str(), "base" | "domain" | "patch" | "mapping"),
+            "词库包 role 非法：{}",
+            l.role
+        );
+        DateTime::parse_from_rfc3339(&l.published_at)
+            .with_context(|| format!("词库包 {} published_at 非法", l.lexicon_id))?;
+        ensure!(
+            Version::parse(&l.min_runtime_version).is_ok(),
+            "词库包 min_runtime_version 非法：{}",
+            l.min_runtime_version
+        );
+        if let Some(max_rt) = &l.max_runtime_version {
+            ensure!(
+                Version::parse(max_rt).is_ok(),
+                "词库包 max_runtime_version 非法：{max_rt}"
+            );
+        }
+        if let Some(mode) = &l.recommended_load_mode {
+            ensure!(
+                matches!(mode.as_str(), "resident" | "paged"),
+                "词库包 recommended_load_mode 非法：{mode}"
+            );
+        }
+        ensure!(
+            is_safe_filename(&l.filename) && l.filename.ends_with(".olp"),
+            "词库包文件名必须为安全 .olp：{}",
+            l.filename
+        );
+        ensure!(
+            l.size_bytes > 0 && l.size_bytes <= MAX_OLP_ARCHIVE_BYTES,
+            "词库包体积非法或超过 2560 MiB：{}",
+            l.lexicon_id
+        );
+        ensure!(
+            is_valid_sha256_hex(&l.sha256),
+            "词库包 SHA-256 格式非法：{}",
+            l.lexicon_id
+        );
+        ensure!(!l.mirrors.is_empty(), "词库包至少需配置一个镜像源");
+        for mirror in &l.mirrors {
+            ensure!(
+                is_allowed_url(&mirror.url, allow_loopback_http),
+                "词库包镜像链接仅允许 https://：{}",
+                mirror.url
+            );
+        }
+    }
+
+    let mut seen_rules = HashSet::new();
+    for r in &catalog.rules.releases {
+        ensure!(
+            is_safe_pack_id(&r.rule_id),
+            "规则包 rule_id 非法：{}",
+            r.rule_id
+        );
+        ensure!(
+            seen_rules.insert(r.rule_id.clone()),
+            "存在重复规则包 rule_id：{}",
+            r.rule_id
+        );
+        ensure!(
+            !r.display_name.trim().is_empty() && r.display_name.len() <= 128,
+            "规则包 display_name 非法：{}",
+            r.rule_id
+        );
+        ensure!(
+            Version::parse(&r.version).is_ok(),
+            "规则包 version 非法：{}",
+            r.version
+        );
+        DateTime::parse_from_rfc3339(&r.published_at)
+            .with_context(|| format!("规则包 {} published_at 非法", r.rule_id))?;
+        ensure!(
+            Version::parse(&r.min_runtime_version).is_ok(),
+            "规则包 min_runtime_version 非法：{}",
+            r.min_runtime_version
+        );
+        if let Some(max_rt) = &r.max_runtime_version {
+            ensure!(
+                Version::parse(max_rt).is_ok(),
+                "规则包 max_runtime_version 非法：{max_rt}"
+            );
+        }
+        ensure!(r.rhai_api_version >= 1, "规则包 rhai_api_version 必须 >= 1");
+        for perm in &r.permissions {
+            ensure!(
+                matches!(
+                    perm.as_str(),
+                    "read_app_context" | "read_surrounding_text" | "read_clock" | "rewrite_commit"
+                ),
+                "规则包包含未知权限：{perm}"
+            );
+        }
+        for hook in &r.hooks {
+            ensure!(
+                matches!(
+                    hook.as_str(),
+                    "on_init" | "on_segment" | "on_decode_bias" | "on_candidates" | "on_commit"
+                ),
+                "规则包包含未知钩子：{hook}"
+            );
+        }
+        ensure!(
+            is_safe_filename(&r.filename) && r.filename.ends_with(".orp"),
+            "规则包文件名必须为安全 .orp：{}",
+            r.filename
+        );
+        ensure!(
+            r.size_bytes > 0 && r.size_bytes <= MAX_ORP_ARCHIVE_BYTES,
+            "规则包体积非法或超过 16 MiB：{}",
+            r.rule_id
+        );
+        ensure!(
+            is_valid_sha256_hex(&r.sha256),
+            "规则包 SHA-256 格式非法：{}",
+            r.rule_id
+        );
+        ensure!(!r.mirrors.is_empty(), "规则包至少需配置一个镜像源");
+        for mirror in &r.mirrors {
+            ensure!(
+                is_allowed_url(&mirror.url, allow_loopback_http),
+                "规则包镜像链接仅允许 https://：{}",
+                mirror.url
+            );
+        }
+    }
+
     // 校验公告外链安全
     for a in &catalog.announcements {
         if let Some(url) = &a.action_url {
@@ -535,28 +779,63 @@ pub fn check_model_runtime_compat(
     model: &ModelReleaseEntry,
     runtime_version: &str,
 ) -> std::result::Result<(), String> {
+    check_runtime_version_bounds(
+        &model.min_runtime_version,
+        model.max_runtime_version.as_deref(),
+        runtime_version,
+        "模型",
+    )
+}
+
+/// 检查在线 OLP 词库包是否兼容当前 `otoha-runtime` 版本。
+pub fn check_lexicon_runtime_compat(
+    lex: &LexiconReleaseEntry,
+    runtime_version: &str,
+) -> std::result::Result<(), String> {
+    check_runtime_version_bounds(
+        &lex.min_runtime_version,
+        lex.max_runtime_version.as_deref(),
+        runtime_version,
+        "词库包",
+    )
+}
+
+/// 检查在线 ORP 规则包是否兼容当前 `otoha-runtime` 版本。
+pub fn check_rule_runtime_compat(
+    rule: &RuleReleaseEntry,
+    runtime_version: &str,
+) -> std::result::Result<(), String> {
+    check_runtime_version_bounds(
+        &rule.min_runtime_version,
+        rule.max_runtime_version.as_deref(),
+        runtime_version,
+        "规则包",
+    )
+}
+
+fn check_runtime_version_bounds(
+    min_raw: &str,
+    max_raw: Option<&str>,
+    runtime_version: &str,
+    label: &str,
+) -> std::result::Result<(), String> {
     let Ok(rt) = Version::parse(runtime_version) else {
         return Err(format!("无法解析当前运行时版本：{runtime_version}"));
     };
-    let Ok(min_v) = Version::parse(&model.min_runtime_version) else {
-        return Err(format!(
-            "模型 min_runtime_version 非法：{}",
-            model.min_runtime_version
-        ));
+    let Ok(min_v) = Version::parse(min_raw) else {
+        return Err(format!("{label} min_runtime_version 非法：{min_raw}"));
     };
     if rt < min_v {
         return Err(format!(
-            "需要 otoha-runtime >= {}（当前 {}）",
-            model.min_runtime_version, runtime_version
+            "需要 otoha-runtime >= {min_raw}（当前 {runtime_version}）"
         ));
     }
-    if let Some(max_raw) = &model.max_runtime_version
-        && let Ok(max_v) = Version::parse(max_raw)
+    if let Some(max_s) = max_raw
+        && let Ok(max_v) = Version::parse(max_s)
         && rt > max_v
     {
         return Err(format!(
-            "仅支持 otoha-runtime <= {}（当前 {}）",
-            max_raw, runtime_version
+            "仅支持 otoha-runtime <= {max_s}（当前 {runtime_version}）"
         ));
     }
     Ok(())
@@ -609,8 +888,12 @@ pub fn verify_file_sha256_and_size(
     expected_sha256: &str,
     expected_size: u64,
 ) -> Result<()> {
-    let meta = std::fs::metadata(path)
+    let mut file = File::open(path)
+        .with_context(|| format!("打开待校验文件失败：{}", path.display()))?;
+    let meta = file
+        .metadata()
         .with_context(|| format!("读取待校验文件元数据失败：{}", path.display()))?;
+    ensure!(meta.is_file(), "待校验路径不是普通文件：{}", path.display());
     if meta.len() != expected_size {
         return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
             "文件体积不匹配：预期 {} 字节，实际 {} 字节",
@@ -618,15 +901,28 @@ pub fn verify_file_sha256_and_size(
             meta.len()
         ))));
     }
-    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut total_read = 0u64;
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
+        total_read = total_read.saturating_add(n as u64);
+        if total_read > expected_size {
+            return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
+                "文件实际读取体积超出预期：预期 {} 字节，已读超过上限",
+                expected_size
+            ))));
+        }
         hasher.update(&buf[..n]);
+    }
+    if total_read != expected_size {
+        return Err(anyhow::Error::new(CtlError::signature_invalid(format!(
+            "文件实际读取体积不匹配：预期 {} 字节，实际读取 {} 字节",
+            expected_size, total_read
+        ))));
     }
     let digest = hasher.finalize();
     let actual_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -647,4 +943,75 @@ pub fn hex_sha256_bytes(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod model_id_tests {
+    use super::{
+        is_allowed_url, is_key_expired, is_newer_version, is_safe_filename, is_safe_model_id,
+        is_valid_sha256_hex,
+    };
+
+    #[test]
+    fn catalog_model_id_rejects_traversal_and_windows_reserved_names() {
+        assert!(is_safe_model_id("otoha-20261205h-fix.1"));
+        assert!(is_safe_model_id(&"a".repeat(128)));
+        assert!(!is_safe_model_id(&"a".repeat(129)));
+        assert!(is_safe_model_id("a b"));
+        assert!(!is_safe_model_id("a\x1fb"));
+        assert!(!is_safe_model_id("a\x7fb"));
+        assert!(!is_safe_model_id(""));
+        assert!(!is_safe_model_id("../evil"));
+        assert!(!is_safe_model_id("a/b"));
+        assert!(!is_safe_model_id("a\\b"));
+        assert!(!is_safe_model_id("CON"));
+        assert!(!is_safe_model_id("nul.omp"));
+        assert!(!is_safe_model_id("trail."));
+    }
+
+    #[test]
+    fn url_filename_sha256_expiry_and_semver_boundaries() {
+        // URL 白名单与边界
+        assert!(is_allowed_url("https://dl.otoha.example/a.omp", false));
+        assert!(!is_allowed_url("http://dl.otoha.example/a.omp", false));
+        assert!(!is_allowed_url("http://127.0.0.1:8080/a.omp", false));
+        assert!(is_allowed_url("http://127.0.0.1:8080/a.omp", true));
+        assert!(is_allowed_url("http://localhost:8080/a.omp", true));
+        assert!(!is_allowed_url("", true));
+        assert!(!is_allowed_url("not a url", true));
+        assert!(!is_allowed_url("file:///etc/passwd", true));
+        assert!(!is_allowed_url("data:text/plain,hello", true));
+        assert!(!is_allowed_url("https://dl.otoha.example/a\rb", false));
+        let base = "https://dl.otoha.example/";
+        assert!(is_allowed_url(&format!("{base}{}", "a".repeat(1024 - base.len())), false));
+        assert!(!is_allowed_url(&format!("{base}{}", "a".repeat(1025 - base.len())), false));
+
+        // 文件名安全检查边界
+        assert!(is_safe_filename("otoha-20261205h.omp"));
+        assert!(is_safe_filename(&"a".repeat(160)));
+        assert!(!is_safe_filename(&"a".repeat(161)));
+        assert!(!is_safe_filename(""));
+        assert!(!is_safe_filename(".."));
+        assert!(!is_safe_filename("a..b.omp"));
+        assert!(!is_safe_filename("dir/a.omp"));
+        assert!(!is_safe_filename("dir\\a.omp"));
+        assert!(!is_safe_filename("a;b.omp"));
+
+        // SHA-256 精确 64 位小写十六进制
+        assert!(is_valid_sha256_hex(&"a".repeat(64)));
+        assert!(!is_valid_sha256_hex(&"a".repeat(63)));
+        assert!(!is_valid_sha256_hex(&"g".repeat(64)));
+        assert!(!is_valid_sha256_hex(&"A".repeat(64)));
+
+        // OpenPGP 密钥过期边界：0 秒表示永不过期，恰好等于到期秒数尚未过期，超过 1 秒过期
+        assert!(!is_key_expired(1_000, None, 9_999_999));
+        assert!(!is_key_expired(1_000, Some(pgp::types::Duration::from_secs(0)), 9_999_999));
+        assert!(!is_key_expired(1_000, Some(pgp::types::Duration::from_secs(500)), 1_500));
+        assert!(is_key_expired(1_000, Some(pgp::types::Duration::from_secs(500)), 1_501));
+
+        // SemVer 严格大于
+        assert!(!is_newer_version("0.4.2-rc.1", "0.4.2-rc.1"));
+        assert!(is_newer_version("0.4.2-rc.1", "0.4.2"));
+        assert!(!is_newer_version("0.4.2", "0.4.2-rc.1"));
+    }
 }

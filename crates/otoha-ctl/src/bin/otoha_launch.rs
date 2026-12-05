@@ -7,10 +7,13 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::process::{Command, ExitCode, Stdio};
+use std::{
+    ffi::OsString,
+    process::{Command, ExitCode, Stdio},
+};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
         return ExitCode::from(2);
     }

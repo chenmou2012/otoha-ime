@@ -112,9 +112,30 @@ pub fn sync_windows_weasel_style(inline_preedit: bool, horizontal: bool) {
     let custom_path = rime_dir.join("weasel.custom.yaml");
     let existing = fs::read_to_string(&custom_path).unwrap_or_default();
     let updated = upsert_weasel_custom_yaml(&existing, inline_preedit, horizontal);
-    let tmp = rime_dir.join("weasel.custom.yaml.new");
-    if fs::write(&tmp, updated.as_bytes()).is_ok() {
-        let _ = fs::rename(&tmp, &custom_path);
+    let tmp = rime_dir.join(format!("weasel.custom.yaml.tmp.{}", std::process::id()));
+    let write_ok = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(updated.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if write_ok.is_ok() {
+        for attempt in 0..4 {
+            match fs::rename(&tmp, &custom_path) {
+                Ok(()) => break,
+                Err(_) if attempt < 3 => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(_) => {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+        }
+    } else {
+        let _ = fs::remove_file(&tmp);
     }
 
     if let Ok(exe) = std::env::current_exe()

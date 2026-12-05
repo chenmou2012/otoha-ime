@@ -50,6 +50,10 @@ fn copy_utf16_trunc(dst: &mut [u16], src: &str) {
         dst[idx] = unit;
         idx += 1;
     }
+    // 防止截断落在 UTF-16 高代理项（0xD800..=0xDBFF）产生孤立代理码元。
+    if idx > 0 && (0xD800..=0xDBFF).contains(&dst[idx - 1]) {
+        idx -= 1;
+    }
     dst[idx] = 0;
 }
 
@@ -154,7 +158,7 @@ pub fn send_desktop_notification(title: &str, body: &str, urgent: bool) {
             copy_utf16_trunc(&mut nid.szInfo, body);
 
             if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
-                std::thread::sleep(Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(1500));
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
             let _ = DestroyWindow(hwnd);
@@ -164,8 +168,13 @@ pub fn send_desktop_notification(title: &str, body: &str, urgent: bool) {
     #[cfg(target_os = "macos")]
     {
         let _ = urgent;
-        let safe_body = body.replace('\\', "\\\\").replace('"', "\\\"");
-        let safe_title = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let escape_as = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace(['\r', '\n'], " ")
+        };
+        let safe_body = escape_as(body);
+        let safe_title = escape_as(title);
         let script = format!("display notification \"{safe_body}\" with title \"{safe_title}\"");
         let _ = Command::new("osascript")
             .args(["-e", &script])

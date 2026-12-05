@@ -38,6 +38,7 @@ fn xml_escape(raw: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// 当可执行路径包含空白字符时补齐外层双引号再执行 XML 转义，防止 `Program Files` 截断。
@@ -478,6 +479,7 @@ pub fn sync_update_timer(enabled: bool) -> Result<String> {
             ));
         }
         let launcher = locate_launcher_bin();
+        ensure_absolute_bin(&launcher, "otoha-launch.exe")?;
         let ctl = current_ctl_bin_string();
         let user_id = current_task_user_id();
         register_updater_task(&launcher, &ctl, true, user_id.as_deref())?;
@@ -555,5 +557,13 @@ mod tests {
             utf16.extend_from_slice(&u.to_le_bytes());
         }
         assert!(!parse_task_enabled_from_xml(&utf16));
+
+        // 校验含单引号的用户目录路径会被正确转义为 &apos;
+        let quoted_rt = render_runtime_task_xml(
+            r"C:\Users\O'Connor\Otoha\otoha-launch.exe",
+            r"C:\Users\O'Connor\Otoha\otoha-runtime.exe",
+            None,
+        );
+        assert!(quoted_rt.contains("O&apos;Connor"));
     }
 }

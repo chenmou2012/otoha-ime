@@ -27,6 +27,8 @@ pub struct UpdateCycleReport {
     pub skipped_no_consent: bool,
     pub skipped_busy: bool,
     pub auto_swapped_model_id: Option<String>,
+    pub auto_updated_lexicons: Vec<String>,
+    pub auto_updated_rules: Vec<String>,
     pub staged_app_version: Option<String>,
     pub feature_flags_synced: bool,
 }
@@ -49,6 +51,8 @@ where
             skipped_no_consent: true,
             skipped_busy: false,
             auto_swapped_model_id: None,
+            auto_updated_lexicons: Vec::new(),
+            auto_updated_rules: Vec::new(),
             staged_app_version: None,
             feature_flags_synced: false,
         });
@@ -63,6 +67,8 @@ where
                 skipped_no_consent: false,
                 skipped_busy: true,
                 auto_swapped_model_id: None,
+                auto_updated_lexicons: Vec::new(),
+                auto_updated_rules: Vec::new(),
                 staged_app_version: None,
                 feature_flags_synced: false,
             });
@@ -84,6 +90,8 @@ where
     };
 
     let mut auto_swapped_model_id = None;
+    let mut auto_updated_lexicons = Vec::new();
+    let mut auto_updated_rules = Vec::new();
     let mut staged_app_version = None;
 
     if apply_auto_actions && runtime_online && let Some(model) = outcome.auto_model_target {
@@ -210,6 +218,95 @@ where
         }
     }
 
+    // 自动热升级本地已安装的官方 OLP 词库包与 ORP 规则包（保持原有启停状态不变）
+    if apply_auto_actions && runtime_online {
+        let installed_lexicons: Vec<(String, String)> = ipc::list_lexicon_packs(endpoint)
+            .ok()
+            .and_then(|v| v["packs"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p["valid"].as_bool().unwrap_or(false))
+            .filter_map(|p| {
+                Some((
+                    p["lexicon_id"].as_str()?.to_owned(),
+                    p["version"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let installed_rules: Vec<(String, String)> = ipc::list_rule_packs(endpoint)
+            .ok()
+            .and_then(|v| v["packs"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p["valid"].as_bool().unwrap_or(false))
+            .filter_map(|p| {
+                Some((
+                    p["rule_id"].as_str()?.to_owned(),
+                    p["version"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let (lex_targets, rule_targets) =
+            updater.decide_auto_pack_targets(&installed_lexicons, &installed_rules, &runtime_ver);
+
+        for lex_entry in lex_targets {
+            let lid = lex_entry.lexicon_id.clone();
+            if let Ok((_e, olp_path, busy_guard)) = updater
+                .download_lexicon_to_cache(&lid, &runtime_ver, &mut on_progress)
+                .await
+            {
+                let p_str = olp_path.to_string_lossy().to_string();
+                let ok = ipc::import_lexicon_pack(endpoint, &p_str, false)
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false);
+                let _ = fs::remove_file(&olp_path);
+                drop(busy_guard);
+                if ok {
+                    auto_updated_lexicons.push(lid.clone());
+                    on_progress(UpdateProgressEvent {
+                        kind: "lexicon".to_owned(),
+                        target_id: lid.clone(),
+                        stage: "done".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: lex_entry.size_bytes,
+                        total_bytes: lex_entry.size_bytes,
+                        percent: 100.0,
+                        message: format!("已自动更新词库包 {lid} 至 v{}", lex_entry.version),
+                    });
+                }
+            }
+        }
+        for rule_entry in rule_targets {
+            let rid = rule_entry.rule_id.clone();
+            if let Ok((_e, orp_path, busy_guard)) = updater
+                .download_rule_to_cache(&rid, &runtime_ver, &mut on_progress)
+                .await
+            {
+                let p_str = orp_path.to_string_lossy().to_string();
+                let ok = ipc::import_rule_pack(endpoint, &p_str, false)
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false);
+                let _ = fs::remove_file(&orp_path);
+                drop(busy_guard);
+                if ok {
+                    auto_updated_rules.push(rid.clone());
+                    on_progress(UpdateProgressEvent {
+                        kind: "rule".to_owned(),
+                        target_id: rid.clone(),
+                        stage: "done".to_owned(),
+                        mirror_name: String::new(),
+                        downloaded_bytes: rule_entry.size_bytes,
+                        total_bytes: rule_entry.size_bytes,
+                        percent: 100.0,
+                        message: format!("已自动更新规则包 {rid} 至 v{}", rule_entry.version),
+                    });
+                }
+            }
+        }
+    }
+
     // 在构造最终快照前显式释放任务锁，避免 snapshot() 误将本进程尚持有的锁识别为跨进程忙碌态
     drop(_task_guard);
 
@@ -218,6 +315,8 @@ where
         skipped_no_consent: outcome.skipped_no_consent,
         skipped_busy: false,
         auto_swapped_model_id,
+        auto_updated_lexicons,
+        auto_updated_rules,
         staged_app_version,
         feature_flags_synced,
     })
@@ -361,6 +460,138 @@ where
     Ok(updater.snapshot())
 }
 
+/// 从已验签官方目录下载指定 `.olp` 词库包，校验 SHA-256 并导入受管仓库（默认自动启用）。
+pub async fn download_and_install_lexicon_pack<F>(
+    endpoint: &str,
+    updater: &UpdaterService,
+    lexicon_id: &str,
+    auto_enable: bool,
+    mut on_progress: F,
+) -> CtlResult<Value>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    let (online, _active_mid, runtime_ver) = ipc::query_runtime_identity(endpoint);
+    if !online {
+        return Err(CtlError::runtime_offline(
+            "otoha-runtime 后台离线，请先运行 otohactl service start 后再安装词库包",
+        ));
+    }
+
+    let Some(_task_guard) = lock::try_lock_update_task(updater.state_path())
+        .map_err(CtlError::from_anyhow)?
+    else {
+        return Err(CtlError::task_busy("另一项更新任务正在运行中，请稍候"));
+    };
+
+    let (entry, olp_path, busy_guard) = updater
+        .download_lexicon_to_cache(lexicon_id, &runtime_ver, &mut on_progress)
+        .await
+        .map_err(CtlError::from_anyhow)?;
+
+    on_progress(UpdateProgressEvent {
+        kind: "lexicon".to_owned(),
+        target_id: lexicon_id.to_owned(),
+        stage: "importing".to_owned(),
+        mirror_name: String::new(),
+        downloaded_bytes: entry.size_bytes,
+        total_bytes: entry.size_bytes,
+        percent: 100.0,
+        message: format!("正在解包并校验词库包 {}...", entry.display_name),
+    });
+
+    let p_str = olp_path.to_string_lossy().to_string();
+    let imp_res = ipc::import_lexicon_pack(endpoint, &p_str, auto_enable)
+        .map_err(|e| CtlError::runtime_offline(e.to_string()));
+    let _ = fs::remove_file(&olp_path);
+    drop(busy_guard);
+    let imp = imp_res?;
+    if !imp["ok"].as_bool().unwrap_or(false) {
+        return Err(CtlError::internal(
+            imp["error"].as_str().unwrap_or("导入扩展词库包失败"),
+        ));
+    }
+    updater.clear_last_error();
+    on_progress(UpdateProgressEvent {
+        kind: "lexicon".to_owned(),
+        target_id: lexicon_id.to_owned(),
+        stage: "done".to_owned(),
+        mirror_name: String::new(),
+        downloaded_bytes: entry.size_bytes,
+        total_bytes: entry.size_bytes,
+        percent: 100.0,
+        message: format!("词库包 {} v{} 已安装并生效", entry.display_name, entry.version),
+    });
+    drop(_task_guard);
+    Ok(imp)
+}
+
+/// 从已验签官方目录下载指定 `.orp` 规则包，校验 SHA-256 并导入受管仓库（默认自动启用）。
+pub async fn download_and_install_rule_pack<F>(
+    endpoint: &str,
+    updater: &UpdaterService,
+    rule_id: &str,
+    auto_enable: bool,
+    mut on_progress: F,
+) -> CtlResult<Value>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    let (online, _active_mid, runtime_ver) = ipc::query_runtime_identity(endpoint);
+    if !online {
+        return Err(CtlError::runtime_offline(
+            "otoha-runtime 后台离线，请先运行 otohactl service start 后再安装规则包",
+        ));
+    }
+
+    let Some(_task_guard) = lock::try_lock_update_task(updater.state_path())
+        .map_err(CtlError::from_anyhow)?
+    else {
+        return Err(CtlError::task_busy("另一项更新任务正在运行中，请稍候"));
+    };
+
+    let (entry, orp_path, busy_guard) = updater
+        .download_rule_to_cache(rule_id, &runtime_ver, &mut on_progress)
+        .await
+        .map_err(CtlError::from_anyhow)?;
+
+    on_progress(UpdateProgressEvent {
+        kind: "rule".to_owned(),
+        target_id: rule_id.to_owned(),
+        stage: "importing".to_owned(),
+        mirror_name: String::new(),
+        downloaded_bytes: entry.size_bytes,
+        total_bytes: entry.size_bytes,
+        percent: 100.0,
+        message: format!("正在解包并校验规则包 {}...", entry.display_name),
+    });
+
+    let p_str = orp_path.to_string_lossy().to_string();
+    let imp_res = ipc::import_rule_pack(endpoint, &p_str, auto_enable)
+        .map_err(|e| CtlError::runtime_offline(e.to_string()));
+    let _ = fs::remove_file(&orp_path);
+    drop(busy_guard);
+    let imp = imp_res?;
+    if !imp["ok"].as_bool().unwrap_or(false) {
+        return Err(CtlError::internal(
+            imp["error"].as_str().unwrap_or("导入规则包失败"),
+        ));
+    }
+    updater.clear_last_error();
+    on_progress(UpdateProgressEvent {
+        kind: "rule".to_owned(),
+        target_id: rule_id.to_owned(),
+        stage: "done".to_owned(),
+        mirror_name: String::new(),
+        downloaded_bytes: entry.size_bytes,
+        total_bytes: entry.size_bytes,
+        percent: 100.0,
+        message: format!("规则包 {} v{} 已安装并生效", entry.display_name, entry.version),
+    });
+    drop(_task_guard);
+    Ok(imp)
+}
+
 /// 回滚至上次自动模型热更新前的旧模型，并记录手动钉选。
 pub fn rollback_previous_model(
     endpoint: &str,
@@ -468,6 +699,16 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
     } else {
         None
     };
+    let lexicon_packs = if runtime_online {
+        ipc::list_lexicon_packs(endpoint).ok()
+    } else {
+        None
+    };
+    let rule_packs = if runtime_online {
+        ipc::list_rule_packs(endpoint).ok()
+    } else {
+        None
+    };
     let service_status = service::query_service_status_with_online(runtime_online);
     let telemetry_preview = updater.preview_telemetry_payload(&active_model_id);
     let learning = status
@@ -488,6 +729,8 @@ pub fn collect_snapshot(endpoint: &str, updater: &UpdaterService, tray_only: boo
         "status": status,
         "config": config,
         "models": models,
+        "lexicon_packs": lexicon_packs,
+        "rule_packs": rule_packs,
         "schemes": schemes,
         "service": service_status,
         "updater": updater_snap,
@@ -558,6 +801,9 @@ pub fn run_doctor(endpoint: &str, updater: &UpdaterService) -> Value {
             "当前为开发构建（未注入官方发版公钥），仅影响在线签名目录校验。"
         },
     }));
+
+    #[cfg(target_os = "linux")]
+    checks.extend(service::linux::collect_linux_fcitx5_doctor_checks());
 
     let has_error = checks.iter().any(|c| c["status"] == "error");
     let lexicon = runtime_diag

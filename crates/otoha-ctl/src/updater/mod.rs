@@ -35,12 +35,13 @@ use crate::{
         },
         types::{
             AnnouncementEntry, AppReleaseEntry, BinaryAsset, CatalogPayload, ConsentSubmission,
-            HeartbeatPayload, ModelReleaseEntry, StagedAppUpdate, UpdateProgressEvent,
-            UpdaterSettingsPatch, UpdaterStateSnapshot,
+            HeartbeatPayload, LexiconReleaseEntry, ModelReleaseEntry, RuleReleaseEntry,
+            StagedAppUpdate, UpdateProgressEvent, UpdaterSettingsPatch, UpdaterStateSnapshot,
         },
         verify::{
             COMPILE_TIME_UPDATE_BASE_URL, TrustedKeyRing, announcement_matches,
-            check_model_runtime_compat, default_trusted_key_ring, is_allowed_url, is_newer_version,
+            check_lexicon_runtime_compat, check_model_runtime_compat, check_rule_runtime_compat,
+            default_trusted_key_ring, is_allowed_url, is_newer_version,
             verify_catalog_envelope_with_keys, verify_file_sha256_and_size,
         },
     },
@@ -174,7 +175,7 @@ impl UpdaterService {
         };
 
         let persisted_err = state.last_error.clone();
-        let http = build_http_client()?;
+        let http = build_http_client(allow_loopback_http)?;
         Ok(Self {
             runtime_endpoint,
             config_path,
@@ -304,6 +305,10 @@ impl UpdaterService {
         }
     }
 
+    pub fn is_consent_decided(&self) -> bool {
+        self.inner.lock().unwrap().cfg.consent_decided
+    }
+
     pub fn is_update_check_allowed(&self) -> bool {
         let g = self.inner.lock().unwrap();
         g.cfg.consent_decided && g.cfg.update_check_enabled
@@ -352,6 +357,7 @@ impl UpdaterService {
             update_check_enabled: patch.update_check_enabled,
             telemetry_enabled: patch.telemetry_enabled,
             auto_update_model: patch.auto_update_model,
+            auto_update_packs: patch.auto_update_packs,
             model_update_scope: patch.model_update_scope,
             auto_download_app_update: patch
                 .auto_download_app_update
@@ -780,6 +786,181 @@ impl UpdaterService {
 
         let verified_path = res?;
         Ok((model, verified_path, busy_guard))
+    }
+
+    /// 计算当前需要后台自动更新的已安装官方 OLP 词库包与 ORP 规则包列表。
+    pub fn decide_auto_pack_targets(
+        &self,
+        installed_lexicons: &[(String, String)],
+        installed_rules: &[(String, String)],
+        runtime_version: &str,
+    ) -> (Vec<LexiconReleaseEntry>, Vec<RuleReleaseEntry>) {
+        let g = self.inner.lock().unwrap();
+        if !g.cfg.auto_update_packs {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(cat) = g.catalog.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut lex_targets = Vec::new();
+        for (id, cur_ver) in installed_lexicons {
+            if let Some(entry) = cat
+                .lexicons
+                .releases
+                .iter()
+                .find(|x| x.lexicon_id == *id && !x.deprecated)
+                && is_newer_version(cur_ver, &entry.version)
+                && check_lexicon_runtime_compat(entry, runtime_version).is_ok()
+            {
+                lex_targets.push(entry.clone());
+            }
+        }
+        let mut rule_targets = Vec::new();
+        for (id, cur_ver) in installed_rules {
+            if let Some(entry) = cat
+                .rules
+                .releases
+                .iter()
+                .find(|x| x.rule_id == *id && !x.deprecated)
+                && is_newer_version(cur_ver, &entry.version)
+                && check_rule_runtime_compat(entry, runtime_version).is_ok()
+            {
+                rule_targets.push(entry.clone());
+            }
+        }
+        (lex_targets, rule_targets)
+    }
+
+    /// 查找并下载指定官方 `.olp` 词库包至暂存目录并完成精确体积与 SHA-256 核验。
+    pub async fn download_lexicon_to_cache<F>(
+        &self,
+        lexicon_id: &str,
+        runtime_version: &str,
+        on_progress: F,
+    ) -> Result<(LexiconReleaseEntry, PathBuf, BusyTaskGuard<'_>)>
+    where
+        F: FnMut(UpdateProgressEvent),
+    {
+        let entry = {
+            let mut g = self.inner.lock().unwrap();
+            if g.busy_task.is_some() {
+                return Err(anyhow::Error::new(CtlError::task_busy(
+                    "已有其他更新下载任务正在执行，请稍候",
+                )));
+            }
+            let cat = g.catalog.as_ref().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "尚未获取签名更新目录，请先检查更新",
+                ))
+            })?;
+            let found = cat
+                .lexicons
+                .releases
+                .iter()
+                .find(|x| x.lexicon_id == lexicon_id)
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::Error::new(CtlError::invalid_argument(format!(
+                        "官方目录中未找到扩展词库包：{lexicon_id}"
+                    )))
+                })?;
+            if let Err(reason) = check_lexicon_runtime_compat(&found, runtime_version) {
+                return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
+                    "词库包 {lexicon_id} 与当前运行时不兼容：{reason}"
+                ))));
+            }
+            g.busy_task = Some(format!("lexicon:{lexicon_id}"));
+            found
+        };
+        let busy_guard = BusyTaskGuard(&self.inner);
+
+        let dest = self.cache_dir.join(&entry.filename);
+        let res = download_verified_asset(
+            &self.http,
+            "lexicon",
+            &entry.lexicon_id,
+            &entry.mirrors,
+            &dest,
+            entry.size_bytes,
+            &entry.sha256,
+            self.allow_loopback_http,
+            on_progress,
+        )
+        .await;
+
+        if let Err(e) = &res {
+            let telemetry = self.inner.lock().unwrap().cfg.telemetry_enabled;
+            self.persist_last_error(telemetry, Some(e.to_string()));
+        }
+
+        let verified_path = res?;
+        Ok((entry, verified_path, busy_guard))
+    }
+
+    /// 查找并下载指定官方 `.orp` 规则包至暂存目录并完成精确体积与 SHA-256 核验。
+    pub async fn download_rule_to_cache<F>(
+        &self,
+        rule_id: &str,
+        runtime_version: &str,
+        on_progress: F,
+    ) -> Result<(RuleReleaseEntry, PathBuf, BusyTaskGuard<'_>)>
+    where
+        F: FnMut(UpdateProgressEvent),
+    {
+        let entry = {
+            let mut g = self.inner.lock().unwrap();
+            if g.busy_task.is_some() {
+                return Err(anyhow::Error::new(CtlError::task_busy(
+                    "已有其他更新下载任务正在执行，请稍候",
+                )));
+            }
+            let cat = g.catalog.as_ref().ok_or_else(|| {
+                anyhow::Error::new(CtlError::invalid_argument(
+                    "尚未获取签名更新目录，请先检查更新",
+                ))
+            })?;
+            let found = cat
+                .rules
+                .releases
+                .iter()
+                .find(|x| x.rule_id == rule_id)
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::Error::new(CtlError::invalid_argument(format!(
+                        "官方目录中未找到规则包：{rule_id}"
+                    )))
+                })?;
+            if let Err(reason) = check_rule_runtime_compat(&found, runtime_version) {
+                return Err(anyhow::Error::new(CtlError::invalid_argument(format!(
+                    "规则包 {rule_id} 与当前运行时不兼容：{reason}"
+                ))));
+            }
+            g.busy_task = Some(format!("rule:{rule_id}"));
+            found
+        };
+        let busy_guard = BusyTaskGuard(&self.inner);
+
+        let dest = self.cache_dir.join(&entry.filename);
+        let res = download_verified_asset(
+            &self.http,
+            "rule",
+            &entry.rule_id,
+            &entry.mirrors,
+            &dest,
+            entry.size_bytes,
+            &entry.sha256,
+            self.allow_loopback_http,
+            on_progress,
+        )
+        .await;
+
+        if let Err(e) = &res {
+            let telemetry = self.inner.lock().unwrap().cfg.telemetry_enabled;
+            self.persist_last_error(telemetry, Some(e.to_string()));
+        }
+
+        let verified_path = res?;
+        Ok((entry, verified_path, busy_guard))
     }
 
     /// 下载并核验对应平台的程序升级包（Windows 安装包 / Linux 与 macOS 自托管便携包）。

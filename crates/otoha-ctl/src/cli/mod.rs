@@ -3,6 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 mod handlers;
+mod stdio_server;
 
 use crate::{
     error::{CtlError, CtlResult},
@@ -94,6 +95,16 @@ pub enum Commands {
         #[command(subcommand)]
         action: ModelCmd,
     },
+    /// 管理本地与官方在线 .olp 扩展词库包
+    Lexicon {
+        #[command(subcommand)]
+        action: LexiconCmd,
+    },
+    /// 管理本地与官方在线 .orp 可编程规则包
+    Rule {
+        #[command(subcommand)]
+        action: RuleCmd,
+    },
     /// 读写主配置 config.json（在线经 IPC，离线持锁原子更新）
     Config {
         #[command(subcommand)]
@@ -124,11 +135,19 @@ pub enum Commands {
         #[command(subcommand)]
         action: LearningCmd,
     },
+    /// 管理高危开发者选项：本地 OpenPGP 加密输入诊断语料采集（全栈零私钥接触）
+    Trace {
+        #[command(subcommand)]
+        action: TraceCmd,
+    },
     /// 管理在线签名目录、模型自动热更新、公告、定时任务与匿名遥测
     Update {
         #[command(subcommand)]
         action: UpdateCmd,
     },
+    /// 内部长驻管道模式（供 Otoha Studio 复用单进程，读 stdin NDJSON、写 stdout NDJSON）
+    #[command(hide = true, name = "serve-stdio")]
+    ServeStdio,
 }
 
 #[derive(Debug, Subcommand)]
@@ -155,6 +174,12 @@ pub enum ServiceCmd {
     },
     /// 停用并清理当前平台的原生服务与定时更新定义
     Uninstall,
+    /// 安全重载或重启输入法前端（Linux 端自动识别 KDE Wayland KWin 托管以避免失联）
+    ReloadFrontend {
+        /// 替换共享插件后执行完整重启（默认仅热重载配置与主题）
+        #[arg(long)]
+        restart: bool,
+    },
     /// Windows 端定位并 UAC 拉起官方卸载向导
     UninstallApp,
 }
@@ -185,6 +210,54 @@ pub enum ModelCmd {
     Rollback,
     /// 解除手动模型钉选，恢复跟随官方首选
     Unpin,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LexiconCmd {
+    /// 列出本地已安装的 .olp 扩展词库包
+    List,
+    /// 列出已验签官方目录中的扩展词库包
+    Remote,
+    /// 导入本地 .olp 归档或词库目录（默认自动启用）
+    Import {
+        path: String,
+        /// 仅导入到本地仓库，暂不自动启用
+        #[arg(long)]
+        no_enable: bool,
+    },
+    /// 从官方签名目录下载指定词库包并安装启用
+    Install {
+        lexicon_id: String,
+        /// 仅下载导入到本地仓库，暂不自动启用
+        #[arg(long)]
+        no_enable: bool,
+    },
+    /// 卸载指定扩展词库包并移出启用列表
+    Remove { lexicon_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCmd {
+    /// 列出本地已安装的 .orp 规则包及熔断健康态
+    List,
+    /// 列出已验签官方目录中的规则包
+    Remote,
+    /// 导入本地 .orp 归档或规则目录（默认自动启用）
+    Import {
+        path: String,
+        /// 仅导入到本地仓库，暂不自动启用
+        #[arg(long)]
+        no_enable: bool,
+    },
+    /// 从官方签名目录下载指定规则包并安装启用
+    Install {
+        rule_id: String,
+        /// 仅下载导入到本地仓库，暂不自动启用
+        #[arg(long)]
+        no_enable: bool,
+    },
+    /// 卸载指定规则包并清理配置
+    Remove { rule_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -339,6 +412,41 @@ pub enum AppModeCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum TraceCmd {
+    /// 查看加密输入诊断语料采集状态、公钥指纹、敏感词拦截计数与磁盘占用
+    Status,
+    /// 校验 OpenPGP 公钥（支持文件或标准输入，严格拒绝私钥块）
+    ValidateKey {
+        /// OpenPGP 公钥文件路径（.asc / .pub / .gpg）
+        #[arg(long)]
+        file: Option<String>,
+        /// 从标准输入读取 ASCII Armored 公钥文本
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// 交互式高危启用：展示完整采集清单与私钥保管警告，并执行真实 10 秒倒计时确认
+    Enable {
+        /// OpenPGP 公钥文件路径（.asc / .pub / .gpg）
+        #[arg(long)]
+        pubkey_file: String,
+    },
+    /// 关闭加密输入诊断语料采集
+    Disable {
+        /// 直接丢弃并清零未落盘内存缓冲（默认先将已有非隐私缓冲加密落盘后再停止）
+        #[arg(long)]
+        discard_buffer: bool,
+    },
+    /// 立即将内存中待落盘的非隐私缓冲经敏感词拦截与 OpenPGP 公钥加密落盘
+    Flush,
+    /// 一键彻底删除全部密文分片并清零内存缓冲
+    Clear {
+        /// 确认执行不可逆物理清除
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum UpdateCmd {
     /// 查看更新状态、已验签目录与有效公告快照
     Status,
@@ -356,9 +464,16 @@ pub enum UpdateCmd {
         /// 是否允许兼容推荐模型自动热更新
         #[arg(long)]
         auto_model: Option<bool>,
+        /// 仅在用户尚未做过联网授权决策时写入（避免升级安装覆盖既有偏好）
+        #[arg(long)]
+        if_undecided: bool,
     },
     /// 快捷设为完全离线模式并停用定时更新任务
-    Deny,
+    Deny {
+        /// 仅在用户尚未做过联网授权决策时写入（避免升级安装覆盖既有偏好）
+        #[arg(long)]
+        if_undecided: bool,
+    },
     /// 从标准输入读取更新设置补丁并增量更新
     Settings {
         #[arg(long)]
@@ -484,5 +599,8 @@ pub fn emit_error(mode: OutputMode, err: &CtlError) {
 
 /// 解析命令行参数并执行。
 pub async fn run_cli(cli: Cli) -> CtlResult<()> {
+    if matches!(cli.command, Commands::ServeStdio) {
+        return stdio_server::run_serve_stdio(cli.endpoint).await;
+    }
     handlers::dispatch(cli).await
 }

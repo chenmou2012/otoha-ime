@@ -20,6 +20,11 @@ pub fn default_config_path() -> PathBuf {
     default_config_dir().join("config.json")
 }
 
+/// 返回加密输入诊断语料密文根目录（与 `otoha-runtime` 保持一致）。
+pub fn default_trace_dir() -> PathBuf {
+    default_data_dir().join("traces")
+}
+
 /// 返回配置目录（Linux / macOS `$XDG_CONFIG_HOME/otoha`，Windows `%APPDATA%\Otoha`）。
 pub fn default_config_dir() -> PathBuf {
     #[cfg(unix)]

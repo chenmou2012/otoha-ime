@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, BufReader, Read},
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
@@ -128,6 +128,29 @@ fn sanitize_rel_path(path: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
+/// 校验目标路径在 `dest_dir` 下的所有祖先组件均不是符号链接，防止链接串联穿越解压根目录。
+#[cfg(unix)]
+fn ensure_no_symlink_ancestors(dest_dir: &Path, rel: &Path, check_leaf: bool) -> Result<()> {
+    let comps: Vec<_> = rel.components().collect();
+    let limit = if check_leaf {
+        comps.len()
+    } else {
+        comps.len().saturating_sub(1)
+    };
+    let mut cur = dest_dir.to_path_buf();
+    for comp in comps.into_iter().take(limit) {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "升级归档路径穿越已有符号链接：{}",
+                rel.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 流式安全解压 `.tar.gz` 到空目录 `dest_dir`，拒绝路径穿越、解压炸弹与越界链接。
 #[cfg(unix)]
 pub fn safe_extract_tar_gz(archive_path: &Path, dest_dir: &Path, allow_rel_symlinks: bool) -> Result<()> {
@@ -164,9 +187,11 @@ pub fn safe_extract_tar_gz(archive_path: &Path, dest_dir: &Path, allow_rel_symli
 
         match etype {
             EntryType::Directory => {
+                ensure_no_symlink_ancestors(dest_dir, &rel, true)?;
                 fs::create_dir_all(&target)?;
             }
             EntryType::Regular => {
+                ensure_no_symlink_ancestors(dest_dir, &rel, true)?;
                 let declared_size = entry.size();
                 ensure!(
                     declared_size <= MAX_SINGLE_FILE_BYTES,
@@ -176,7 +201,10 @@ pub fn safe_extract_tar_gz(archive_path: &Path, dest_dir: &Path, allow_rel_symli
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                let mut out_file = File::create(&target)
+                let mut out_file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
                     .with_context(|| format!("创建解压文件失败：{}", target.display()))?;
                 let remaining = MAX_TOTAL_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
                 let cap = remaining.min(MAX_SINGLE_FILE_BYTES);
@@ -195,6 +223,12 @@ pub fn safe_extract_tar_gz(archive_path: &Path, dest_dir: &Path, allow_rel_symli
                 }
             }
             EntryType::Symlink if allow_rel_symlinks => {
+                ensure_no_symlink_ancestors(dest_dir, &rel, false)?;
+                ensure!(
+                    fs::symlink_metadata(&target).is_err(),
+                    "升级归档重复写入符号链接路径：{}",
+                    rel.display()
+                );
                 let link_target = entry
                     .link_name()
                     .context("读取符号链接目标失败")?
@@ -254,7 +288,7 @@ fn unwrap_single_root_if_needed(dir: &Path, anchor_rel: &str) -> Result<()> {
     }
     if entries.len() == 1 && entries[0].is_dir() && entries[0].join(anchor_rel).exists() {
         let inner = entries.pop().unwrap();
-        let tmp_inner = dir.join(".otoha-unwrap-stage");
+        let tmp_inner = dir.join(format!(".otoha-unwrap-stage-{}", uuid::Uuid::new_v4()));
         fs::rename(&inner, &tmp_inner)?;
         for child in fs::read_dir(&tmp_inner)? {
             let src = child?.path();
@@ -311,11 +345,28 @@ fn atomic_copy_file(src: &Path, dst: &Path, mode: u32) -> Result<()> {
 }
 
 #[cfg(unix)]
+fn command_in_path(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(name);
+        if let Ok(meta) = fs::metadata(&cand)
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o111) != 0
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
 fn install_system_fcitx5_addon(src_so: &Path, dst_so: &Path) -> Result<()> {
     let has_gui = std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
         || std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
     let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
-    let use_pkexec = has_gui && !is_tty && Command::new("which").arg("pkexec").status().is_ok_and(|s| s.success());
+    let use_pkexec = has_gui && !is_tty && command_in_path("pkexec");
 
     let status = if use_pkexec {
         Command::new("pkexec")
@@ -341,7 +392,44 @@ fn install_system_fcitx5_addon(src_so: &Path, dst_so: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn reload_fcitx5_best_effort() {
+fn sync_theme_dir_files(src_dir: &Path, dst_dir: &Path) -> Result<bool> {
+    if !src_dir.is_dir() {
+        return Ok(false);
+    }
+    fs::create_dir_all(dst_dir)?;
+    let mut updated = false;
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        if !src_path.is_file() {
+            continue;
+        }
+        let dst_path = dst_dir.join(entry.file_name());
+        let changed = !dst_path.is_file()
+            || sha256_file_hex(&dst_path).ok() != sha256_file_hex(&src_path).ok();
+        if changed {
+            atomic_copy_file(&src_path, &dst_path, 0o644)?;
+            updated = true;
+        }
+    }
+    Ok(updated)
+}
+
+#[cfg(unix)]
+fn reload_fcitx5_best_effort(restart_for_so: bool) {
+    #[cfg(test)]
+    {
+        let _ = restart_for_so;
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        if crate::service::linux::reload_fcitx5_frontend(restart_for_so).is_ok() {
+            return;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = restart_for_so;
+    #[cfg(not(test))]
     let _ = Command::new("fcitx5-remote")
         .arg("-r")
         .stdin(Stdio::null())
@@ -352,11 +440,24 @@ fn reload_fcitx5_best_effort() {
 
 #[cfg(unix)]
 fn write_manifest_atomic(path: &Path, manifest: &InstallManifest) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
     let mut bytes = serde_json::to_vec_pretty(manifest)?;
     bytes.push(b'\n');
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    let write_res = (|| -> Result<()> {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -427,6 +528,7 @@ where
 
     // 1. 按安装模式与 SHA-256 差分更新 Fcitx5 插件（仅在插件确有变化且为系统目录时请求提权）
     let mut addon_updated = false;
+    let mut user_only_so_dst: Option<PathBuf> = None;
     let final_so = if release_dir.join("lib/fcitx5/libotoha.so").is_file() {
         Some(release_dir.join("lib/fcitx5/libotoha.so"))
     } else if release_dir.join("fcitx5/libotoha.so").is_file() {
@@ -448,6 +550,7 @@ where
             if changed {
                 atomic_copy_file(&new_so, &dst_so, 0o755)?;
                 addon_updated = true;
+                user_only_so_dst = Some(dst_so);
             }
         } else if let Some(sys_dir) = manifest.fcitx5_addon_dir.as_deref().filter(|s| !s.is_empty()) {
             let dst_so = Path::new(sys_dir).join("libotoha.so");
@@ -460,7 +563,8 @@ where
         }
     }
 
-    // 2. 同步用户级 Fcitx5 配置（免提权）
+    // 2. 同步用户级 Fcitx5 配置与官方候选主题（免提权）
+    let mut themes_updated = false;
     if let Ok(home_dir) = std::env::var("HOME")
         && !home_dir.is_empty()
     {
@@ -481,6 +585,13 @@ where
                 let _ = atomic_copy_file(&src, &xdg_data.join(dst_rel), 0o644);
             }
         }
+        for theme_name in ["otoha-light", "otoha-dark"] {
+            let src_theme = release_dir.join("share/fcitx5/themes").join(theme_name);
+            let dst_theme = xdg_data.join("fcitx5/themes").join(theme_name);
+            if sync_theme_dir_files(&src_theme, &dst_theme).unwrap_or(false) {
+                themes_updated = true;
+            }
+        }
     }
 
     // 3. 记录旧软链并原子翻转 current -> releases/<version>
@@ -489,18 +600,35 @@ where
     let new_rel_target = PathBuf::from("releases").join(version);
     atomic_swap_symlink(&current_link, &new_rel_target)?;
 
-    // 4. 重启并验证新版本健康状态，失败则立即原子回滚至上一版本
+    // 4. 重启并验证新版本健康状态，失败则立即原子回滚至上一版本（含 user_only 插件副本）
     if let Err(err) = restart_and_verify(&release_dir) {
         if let Some(prev) = &previous_target {
             let _ = atomic_swap_symlink(&current_link, prev);
+            if let Some(dst_so) = &user_only_so_dst {
+                let prev_dir = if prev.is_absolute() {
+                    prev.clone()
+                } else {
+                    otoha_home.join(prev)
+                };
+                let prev_so = if prev_dir.join("lib/fcitx5/libotoha.so").is_file() {
+                    Some(prev_dir.join("lib/fcitx5/libotoha.so"))
+                } else if prev_dir.join("fcitx5/libotoha.so").is_file() {
+                    Some(prev_dir.join("fcitx5/libotoha.so"))
+                } else {
+                    None
+                };
+                if let Some(old_so) = prev_so {
+                    let _ = atomic_copy_file(&old_so, dst_so, 0o755);
+                }
+            }
             rollback_restart();
             bail!("升级至 v{version} 后健康检查失败（{err}），已自动回滚至上一版本");
         }
         bail!("升级至 v{version} 后健康检查失败：{err}");
     }
 
-    if addon_updated {
-        reload_fcitx5_best_effort();
+    if addon_updated || themes_updated {
+        reload_fcitx5_best_effort(addon_updated);
     }
 
     // 5. 更新安装清单并裁剪多余历史槽位（保留当前 + 上一版本）
@@ -530,7 +658,6 @@ where
         let studio_bin = current_link.join("bin/otoha-studio");
         if studio_bin.is_file() {
             let _ = Command::new(&studio_bin)
-                .arg("--minimized")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -634,6 +761,198 @@ pub fn apply_macos_portable_update(
     if Path::new(lsreg).is_file() {
         let _ = Command::new(lsreg).args(["-f"]).arg(&target_app).status();
     }
-    let _ = relaunch_studio;
+    if relaunch_studio {
+        let mut launched = false;
+        let home_dir = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from);
+        let mut app_candidates: Vec<PathBuf> = vec![PathBuf::from("/Applications/Otoha Studio.app")];
+        if let Some(ref home) = home_dir {
+            app_candidates.push(home.join("Applications/Otoha Studio.app"));
+        }
+        for app_path in app_candidates {
+            if app_path.exists()
+                && Command::new("/usr/bin/open")
+                    .arg(&app_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+            {
+                launched = true;
+                break;
+            }
+        }
+        if !launched
+            && let Some(home) = home_dir
+        {
+            let studio_bin = home.join(".local/bin/otoha-studio");
+            if studio_bin.is_file() {
+                let _ = Command::new(&studio_bin)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
+    }
     Ok(format!("已原子升级至 macOS v{version} 并重启后台推理服务"))
+}
+
+#[cfg(all(test, unix))]
+mod portable_theme_tests {
+    use super::sync_theme_dir_files;
+    use std::fs;
+
+    #[test]
+    fn sync_theme_dir_files_copies_and_is_idempotent() {
+        let root = std::env::temp_dir().join(format!("otoha-theme-sync-{}", uuid::Uuid::new_v4()));
+        let src = root.join("src/otoha-light");
+        let dst = root.join("dst/otoha-light");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("theme.conf"), "CommentTextSizeFactor=70\n").unwrap();
+        fs::write(src.join("panel.svg"), "<svg/>").unwrap();
+
+        assert!(sync_theme_dir_files(&src, &dst).unwrap());
+        assert_eq!(
+            fs::read_to_string(dst.join("theme.conf")).unwrap(),
+            "CommentTextSizeFactor=70\n"
+        );
+        // 二次同步内容一致应返回 false（幂等不触发多余重载）
+        assert!(!sync_theme_dir_files(&src, &dst).unwrap());
+
+        // 源文件变更后应原子覆盖并返回 true
+        fs::write(src.join("theme.conf"), "CommentTextSizeFactor=65\n").unwrap();
+        assert!(sync_theme_dir_files(&src, &dst).unwrap());
+        assert_eq!(
+            fs::read_to_string(dst.join("theme.conf")).unwrap(),
+            "CommentTextSizeFactor=65\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safe_extract_tar_gz_rejects_symlink_chain_traversal() {
+        use super::safe_extract_tar_gz;
+        use flate2::{Compression, write::GzEncoder};
+        use tar::{Builder, EntryType, Header};
+
+        let root = std::env::temp_dir().join(format!("otoha-tar-sec-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("evil.tar.gz");
+        let dest = root.join("extract");
+
+        {
+            let f = fs::File::create(&archive_path).unwrap();
+            let enc = GzEncoder::new(f, Compression::default());
+            let mut builder = Builder::new(enc);
+
+            // 先在深层建一个合法相对符号链接，指回解压根目录
+            let mut link_hdr = Header::new_gnu();
+            link_hdr.set_entry_type(EntryType::Symlink);
+            link_hdr.set_size(0);
+            link_hdr.set_mode(0o777);
+            link_hdr.set_cksum();
+            builder
+                .append_link(&mut link_hdr, "a/b/c/rootlink", "../../..")
+                .unwrap();
+
+            // 再借该符号链接路径写入子条目，应被祖先符号链接检查拒绝
+            let data = b"escape";
+            let mut file_hdr = Header::new_gnu();
+            file_hdr.set_entry_type(EntryType::Regular);
+            file_hdr.set_size(data.len() as u64);
+            file_hdr.set_mode(0o644);
+            file_hdr.set_cksum();
+            builder
+                .append_data(&mut file_hdr, "a/b/c/rootlink/pwn.txt", &data[..])
+                .unwrap();
+
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+
+        let err = safe_extract_tar_gz(&archive_path, &dest, true)
+            .expect_err("应拒绝借已有符号链接写入路径的归档");
+        assert!(
+            err.to_string().contains("符号链接"),
+            "实际错误消息：{err}"
+        );
+        assert!(!dest.join("pwn.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linux_portable_update_rollback_restores_user_only_fcitx5_addon() {
+        use super::{InstallManifest, apply_linux_portable_update_with};
+        use flate2::{Compression, write::GzEncoder};
+        use tar::{Builder, EntryType, Header};
+
+        let root = std::env::temp_dir().join(format!("otoha-rb-so-{}", uuid::Uuid::new_v4()));
+        let old_rel = root.join("releases/0.4.1");
+        let addon_dir = root.join("fcitx5");
+        fs::create_dir_all(old_rel.join("bin")).unwrap();
+        fs::create_dir_all(old_rel.join("lib/fcitx5")).unwrap();
+        fs::create_dir_all(&addon_dir).unwrap();
+        fs::write(old_rel.join("bin/otoha-runtime"), b"old-rt").unwrap();
+        fs::write(old_rel.join("bin/otohactl"), b"old-ctl").unwrap();
+        fs::write(old_rel.join("lib/fcitx5/libotoha.so"), b"OLD_SO_BYTES").unwrap();
+        fs::write(addon_dir.join("libotoha.so"), b"OLD_SO_BYTES").unwrap();
+        std::os::unix::fs::symlink("releases/0.4.1", root.join("current")).unwrap();
+
+        let manifest = InstallManifest {
+            schema_version: 1,
+            install_mode: "user_only".to_owned(),
+            current_version: "0.4.1".to_owned(),
+            fcitx5_addon_dir: Some(addon_dir.display().to_string()),
+            updated_at: String::new(),
+        };
+        fs::write(
+            root.join("install-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let archive = root.join("new.tar.gz");
+        {
+            let f = fs::File::create(&archive).unwrap();
+            let enc = GzEncoder::new(f, Compression::default());
+            let mut builder = Builder::new(enc);
+            for (path, data, mode) in [
+                ("bin/otoha-runtime", &b"new-rt"[..], 0o755),
+                ("bin/otohactl", &b"new-ctl"[..], 0o755),
+                ("lib/fcitx5/libotoha.so", &b"NEW_SO_BYTES"[..], 0o755),
+            ] {
+                let mut hdr = Header::new_gnu();
+                hdr.set_entry_type(EntryType::Regular);
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(mode);
+                hdr.set_cksum();
+                builder.append_data(&mut hdr, path, data).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        let err = apply_linux_portable_update_with(
+            &root,
+            &archive,
+            "0.4.2",
+            false,
+            |_| anyhow::bail!("模拟重启健康检查失败"),
+            || {},
+        )
+        .expect_err("健康检查失败应触发回滚");
+        assert!(err.to_string().contains("已自动回滚"));
+        assert_eq!(
+            fs::read_link(root.join("current")).unwrap(),
+            std::path::PathBuf::from("releases/0.4.1")
+        );
+        assert_eq!(
+            fs::read(addon_dir.join("libotoha.so")).unwrap(),
+            b"OLD_SO_BYTES"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }

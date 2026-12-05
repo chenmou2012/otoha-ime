@@ -12,6 +12,38 @@ pub fn get_status(endpoint: &str) -> Result<Value> {
     roundtrip(endpoint, &json!({"type": "status"}), Duration::from_secs(2))
 }
 
+pub fn get_trace_status(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "get_trace_status"}),
+        Duration::from_secs(2),
+    )
+}
+
+pub fn validate_trace_public_key(endpoint: &str, armored_key: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "validate_trace_public_key", "armored_key": armored_key}),
+        Duration::from_secs(5),
+    )
+}
+
+pub fn flush_trace_now(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "flush_trace_now"}),
+        Duration::from_secs(15),
+    )
+}
+
+pub fn clear_trace_data(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "clear_trace_data"}),
+        Duration::from_secs(15),
+    )
+}
+
 pub fn get_config(endpoint: &str) -> Result<Value> {
     roundtrip(
         endpoint,
@@ -21,10 +53,11 @@ pub fn get_config(endpoint: &str) -> Result<Value> {
 }
 
 pub fn update_config(endpoint: &str, patch: Value) -> Result<Value> {
+    // 配置补丁可能触发推理后端热重载（native/ORT）或关闭加密语料采集时的同步落盘，需预留充足等待窗口
     roundtrip(
         endpoint,
         &json!({"type": "update_config", "patch": patch}),
-        Duration::from_secs(2),
+        Duration::from_secs(15),
     )
 }
 
@@ -49,6 +82,66 @@ pub fn import_model(endpoint: &str, source_path: &str) -> Result<Value> {
         endpoint,
         &json!({"type": "import_model", "source_path": source_path}),
         Duration::from_secs(30),
+    )
+}
+
+pub fn list_lexicon_packs(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "list_lexicon_packs"}),
+        Duration::from_secs(3),
+    )
+}
+
+pub fn import_lexicon_pack(
+    endpoint: &str,
+    source_path: &str,
+    auto_enable: bool,
+) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({
+            "type": "import_lexicon_pack",
+            "source_path": source_path,
+            "auto_enable": auto_enable,
+        }),
+        Duration::from_secs(30),
+    )
+}
+
+pub fn remove_lexicon_pack(endpoint: &str, lexicon_id: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "remove_lexicon_pack", "lexicon_id": lexicon_id}),
+        Duration::from_secs(10),
+    )
+}
+
+pub fn list_rule_packs(endpoint: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "list_rule_packs"}),
+        Duration::from_secs(3),
+    )
+}
+
+pub fn import_rule_pack(endpoint: &str, source_path: &str, auto_enable: bool) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({
+            "type": "import_rule_pack",
+            "source_path": source_path,
+            "auto_enable": auto_enable,
+        }),
+        Duration::from_secs(15),
+    )
+}
+
+pub fn remove_rule_pack(endpoint: &str, rule_id: &str) -> Result<Value> {
+    roundtrip(
+        endpoint,
+        &json!({"type": "remove_rule_pack", "rule_id": rule_id}),
+        Duration::from_secs(10),
     )
 }
 
