@@ -1,8 +1,8 @@
 ---
 layout: page
-title: Otoha 音羽输入法 · 本地中文神经整句输入法
+title: Otoha 音羽输入法 · Linux Tier 1 本地上下文神经整句输入法
 titleTemplate: false
-description: 在本地单核 CPU 上运行中文拼音整句神经模型，推理进程不联网，支持 OMP v1.0 单文件模型包、Linux Fcitx5 与 Windows 10/11。
+description: 为 Linux 桌面打造的本地上下文感知中文神经整句输入法：纯 Rust Native SIMD 推理、推理进程物理断网、OMP v2 + OLP + ORP 模块化生态。
 ---
 
 <HomeLanding />

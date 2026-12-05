@@ -1,15 +1,17 @@
 ---
 title: 下载中心
-description: 下载 Otoha 音羽输入法 Windows x64 安装包，或配置 Arch Linux、Ubuntu、Debian 与 Fedora 官方签名软件源。
+description: 获取 Otoha 音羽输入法 Linux（Tier 1）一键部署命令、Windows（Tier 2）安装包，或查看 macOS（Tier 3）维护者认领入口。
 ---
 
 # 下载中心
 
-按操作系统获取最新正式版。程序装好后，打开 Otoha Studio 在「模型管理」里下载首个模型即可打字。
+Otoha 将 **Linux 作为 Tier 1 主力平台**优先保障；Windows 为 Tier 2 次级支持，macOS 为 Tier 3 实验占位并正在招募平台维护者。详见 [平台支持分级与维护者招募](/guide/platform-support)。
 
 <DownloadMatrix />
 
-## 安装后还要做的两步
+## 安装后的启用步骤
 
-1. 启用输入法：Windows 按 `Win + Space` 切换到「Otoha 音羽输入法」；Linux 启用 `otoha-worker.service` 后在 Fcitx5 配置中添加「Otoha（音羽）」。
-2. 加载模型：打开 **Otoha Studio -> 模型管理** 下载推荐模型，或在 [官方模型卡](/models/catalog) 下载 `.omp` 文件后离线导入。
+1. **Linux（Tier 1）**：脚本会自动部署内置模型并启用 `systemd --user` 服务；在 Fcitx5 配置（`fcitx5-configtool`）中添加 **Otoha（音羽）** 即可直接打字。详细发行版依赖见 [Linux 安装指南](/guide/install-linux)。
+2. **Windows（Tier 2）**：完成向导后按 `Win + Space` 切换到 **Otoha 音羽输入法**，默认自带基础模型。详见 [Windows 安装指南](/guide/install-windows)。
+3. **切换模型与扩展包**：随时打开 **Otoha Studio → 模型与包管理** 或运行 `otohactl model` 切换 `.omp` 模型、导入离线 `.olp` 词库与 `.orp` 规则包，详见 [模型选型与官方 .omp 卡](/models/catalog)。
+4. **独立核验下载完整性**：如需手工复核安装包 SHA-256 或线上更新目录的 GPG 签名，参见 [独立校验指南](/security/verification)。

@@ -1,14 +1,9 @@
 <script setup lang="ts">
 /**
- * 1:1 复刻现行 Otoha 输入法（Fcitx5 / Weasel）悬浮候选窗与 Tab 原地整句轮换动画。
- *
- * 全部例句、Beam-5 / 多路径整句候选、差异注释与 #2–#7 候选均直接取自旗舰模型
- * `otoha-20261202y` 经本地 `otoha-runtime` 实测的真实推理输出：
- * - 默认 `inline_preedit = false`：宿主光标不抖动，编码固定显示在悬浮窗第一行并以 `'` 分隔音节；
- * - 默认 `candidate_page_size = 7`、`candidate_underline = true`：第 1 候选为带底线的整句，
- *   第 2–7 候选为词库验证前缀词（带神经底线）与经典词/单字；
- * - 默认 `beam_width = 5`（多路径切分时扩展至 6 路）：低分差停手后亮起单字符 `⇥`，
- *   按下 Tab 时仅第 1 候选原地切换并附带 `ranker.rs` 原生 `{k}/{n} · 旧→新` 差异注释。
+ * 1:1 复刻 Otoha V2（Fcitx5 / Weasel）极光悬浮候选窗，涵盖五大真实交互演示：
+ * 1. 上下文消歧（默认）：用户可直接点击切换前文语境，观察同一串拼音实时翻转首选结果；
+ * 2. 离线工具箱（ORP v1）：展示数学计算、日期、人民币大写与直角引号等零网络即时结果；
+ * 3. 复杂同音 / 4. 切分歧义 / 5. 小鹤双拼：完整保留 Tab 原地整句轮换与差异注释。
  *
  * 许可证：GPL-3.0-or-later
  */
@@ -20,18 +15,44 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 interface SentenceVariant {
   text: string;
   preedit: string;
-  /** 严格对齐 ranker.rs `format_sentence_diff_summary` 的真实差异注释（首句为空） */
   diffComment?: string;
 }
 
 interface PrefixCandidate {
   text: string;
-  /** 对齐 OtohaCandidateWord：神经 Beam 提取的前缀词带有底线下划线标识 */
   neuralUnderline?: boolean;
+  comment?: string;
 }
 
-interface DemoScene {
+interface ContextOption {
   id: string;
+  tag: string;
+  contextText: string;
+  topText: string;
+  diffComment: string;
+  prefixCandidates: PrefixCandidate[];
+}
+
+interface ContextPairGroup {
+  id: string;
+  label: string;
+  pinyin: string;
+  options: [ContextOption, ContextOption];
+}
+
+interface ToolboxCase {
+  id: string;
+  label: string;
+  promptBefore: string;
+  preedit: string;
+  primaryText: string;
+  primaryComment: string;
+  prefixCandidates: PrefixCandidate[];
+  note: string;
+}
+
+interface TabCycleScene {
+  id: "homophone" | "segmentation" | "flypy";
   label: string;
   promptBefore: string;
   variants: SentenceVariant[];
@@ -47,14 +68,160 @@ interface TextSegment {
 interface PreeditToken {
   text: string;
   changed: boolean;
-  /** 仅在音节分隔符 `'` 后允许折行，避免移动端把单个音节截断到两行 */
   breakAfter: boolean;
 }
 
-/**
- * 全部 3 组场景均来自 otoha-20261202y 旗舰模型本地实测输出（12–13 字黄金展示长度，单行编码、hint_eligible=true、完整 5–6 路整句与 7 候选）。
- */
-const scenes: DemoScene[] = [
+type SceneId = "context" | "toolbox" | "homophone" | "segmentation" | "flypy";
+
+const SCENE_TABS: { id: SceneId; label: string }[] = [
+  { id: "context", label: "上下文消歧" },
+  { id: "toolbox", label: "离线工具箱" },
+  { id: "homophone", label: "复杂同音" },
+  { id: "segmentation", label: "切分歧义" },
+  { id: "flypy", label: "小鹤双拼" },
+];
+
+/** V2 上下文消歧两组真实反事实最小对（同一串拼音随前文语境实时翻转） */
+const CONTEXT_GROUPS: ContextPairGroup[] = [
+  {
+    id: "yingxiang",
+    label: "影像 ↔ 影响",
+    pinyin: "kan'yi'xia'ying'xiang",
+    options: [
+      {
+        id: "medical",
+        tag: "医疗语境",
+        contextText: "医院刚做完 CT MRI 肺部平扫，",
+        topText: "看一下影像",
+        diffComment: "上下文命中 · 影像",
+        prefixCandidates: [
+          { text: "看一下", neuralUnderline: true },
+          { text: "影像", neuralUnderline: true },
+          { text: "影响" },
+          { text: "看" },
+          { text: "坎" },
+          { text: "勘" },
+        ],
+      },
+      {
+        id: "macro",
+        tag: "宏观财经",
+        contextText: "CPI GDP 降息政策落地后，",
+        topText: "看一下影响",
+        diffComment: "上下文命中 · 影响",
+        prefixCandidates: [
+          { text: "看一下", neuralUnderline: true },
+          { text: "影响", neuralUnderline: true },
+          { text: "影像" },
+          { text: "看" },
+          { text: "坎" },
+          { text: "勘" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "xiancun",
+    label: "显存 ↔ 现存",
+    pinyin: "xian'cun'yi'jing'man'le",
+    options: [
+      {
+        id: "gpu",
+        tag: "本地推理",
+        contextText: "NVIDIA RTX CUDA 跑大模型，",
+        topText: "显存已经满了",
+        diffComment: "上下文命中 · 显存",
+        prefixCandidates: [
+          { text: "显存", neuralUnderline: true },
+          { text: "现存" },
+          { text: "已经", neuralUnderline: true },
+          { text: "县村" },
+          { text: "显" },
+          { text: "现" },
+        ],
+      },
+      {
+        id: "warehouse",
+        tag: "仓储盘点",
+        contextText: "冷库盘点应急物资储备，",
+        topText: "现存已经满了",
+        diffComment: "上下文命中 · 现存",
+        prefixCandidates: [
+          { text: "现存", neuralUnderline: true },
+          { text: "显存" },
+          { text: "已经", neuralUnderline: true },
+          { text: "县村" },
+          { text: "现" },
+          { text: "显" },
+        ],
+      },
+    ],
+  },
+];
+
+/** ORP v1 零网络离线实用工具箱演示 */
+const TOOLBOX_CASES: ToolboxCase[] = [
+  {
+    id: "calc",
+    label: "=sqrt(2)*100",
+    promptBefore: "估算斜边长度：",
+    preedit: "=sqrt(2)*100",
+    primaryText: "141.4214",
+    primaryComment: "ORP 本地求值",
+    prefixCandidates: [
+      { text: "141.42", comment: "两位小数" },
+      { text: "141.421356", comment: "高精度" },
+      { text: "=sqrt(2)*100", comment: "原式" },
+    ],
+    note: "输入 = 即可离线执行四则、幂次与常用数学函数求值，零网络、零外部进程。",
+  },
+  {
+    id: "date",
+    label: "date",
+    promptBefore: "发布记录日期：",
+    preedit: "date",
+    primaryText: "2026-12-13",
+    primaryComment: "ISO 日期",
+    prefixCandidates: [
+      { text: "2026年12月13日", comment: "中文日期" },
+      { text: "2026/12/13" },
+      { text: "星期日" },
+      { text: "date", comment: "英文原文" },
+    ],
+    note: "ORP 规则包内置日期、时间与星期展开，按 1–5 直接上屏。",
+  },
+  {
+    id: "rmb",
+    label: "rmb",
+    promptBefore: "报销单大写金额：",
+    preedit: "rmb12345",
+    primaryText: "壹万贰仟叁佰肆拾伍元整",
+    primaryComment: "人民币大写",
+    prefixCandidates: [
+      { text: "¥12,345.00", comment: "千分位" },
+      { text: "12345元" },
+      { text: "rmb12345" },
+    ],
+    note: "输入 rmb + 数字即时转换财务规范人民币大写与千分位金额，全程本机计算。",
+  },
+  {
+    id: "quote",
+    label: "Shift+[",
+    promptBefore: "技术文档排版：",
+    preedit: "Shift + [",
+    primaryText: "「」",
+    primaryComment: "直角引号 · 光标居中",
+    prefixCandidates: [
+      { text: "『』", comment: "双直角引号" },
+      { text: "【】" },
+      { text: "《》" },
+      { text: "〔〕" },
+    ],
+    note: "内置成对中文排版符号与直角引号快捷输出，方便技术写作与 Markdown 编辑。",
+  },
+];
+
+const TAB_SCENES: TabCycleScene[] = [
   {
     id: "homophone",
     label: "复杂同音",
@@ -113,12 +280,12 @@ const scenes: DemoScene[] = [
       {
         text: "她说这个周末想去西安看展览",
         preedit: "ta'shuo'zhe'ge'zhou'mo'xiang'qu'xi'an'kan'zhan'lan",
-        diffComment: "3/6 · 他说这个周…→她说这个周…",
+        diffComment: "3/6 · 他说→她说",
       },
       {
         text: "她说这个周末想去先看展览",
         preedit: "ta'shuo'zhe'ge'zhou'mo'xiang'qu'xian'kan'zhan'lan",
-        diffComment: "4/6 · 他说→她说",
+        diffComment: "4/6 · 西安→先",
       },
       {
         text: "他说这个周末想去现看展览",
@@ -181,11 +348,10 @@ const scenes: DemoScene[] = [
       { text: "她" },
     ],
     caption:
-      "小鹤双拼自动在编码行展开全拼音节，同样支持 ⇥ 低分差提示与 5 路整句 Tab 轮换。",
+      "小鹤双拼自动在编码行展开全拼音节，同样支持上下文消歧、⇥ 提示与 5 路整句 Tab 轮换。",
   },
 ];
 
-/** 计算相邻两次切换的字符差异区段，用于在切句瞬间柔和高亮发生变化的字 */
 function computeDiffSegments(prev: string, curr: string): TextSegment[] {
   if (!prev || prev === curr) {
     return [{ text: curr, changed: false }];
@@ -210,24 +376,20 @@ function computeDiffSegments(prev: string, curr: string): TextSegment[] {
 
   const minLen = Math.min(a.length, b.length);
   let pref = 0;
-  while (pref < minLen && a[pref] === b[pref]) {
-    pref += 1;
-  }
+  while (pref < minLen && a[pref] === b[pref]) pref += 1;
   let suf = 0;
-  while (pref + suf < minLen && a[a.length - 1 - suf] === b[b.length - 1 - suf]) {
-    suf += 1;
-  }
+  while (pref + suf < minLen && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf += 1;
   const out: TextSegment[] = [];
   if (pref > 0) out.push({ text: b.slice(0, pref).join(""), changed: false });
-  if (b.length - suf > pref) {
-    out.push({ text: b.slice(pref, b.length - suf).join(""), changed: true });
-  }
+  if (b.length - suf > pref) out.push({ text: b.slice(pref, b.length - suf).join(""), changed: true });
   if (suf > 0) out.push({ text: b.slice(b.length - suf).join(""), changed: false });
   return out;
 }
 
-/** 按音节拆分编码行并在切分路径变化（如 xian ↔ xi'an）时高亮完整受影响音节段 */
 function buildPreeditTokens(prev: string, curr: string): PreeditToken[] {
+  if (!curr.includes("'")) {
+    return [{ text: curr, changed: Boolean(prev && prev !== curr), breakAfter: false }];
+  }
   const prevParts = prev ? prev.split("'") : [];
   const currParts = curr.split("'");
 
@@ -236,9 +398,7 @@ function buildPreeditTokens(prev: string, curr: string): PreeditToken[] {
   const hasChange = Boolean(prev && prev !== curr);
   if (hasChange) {
     const minLen = Math.min(prevParts.length, currParts.length);
-    while (pref < minLen && prevParts[pref] === currParts[pref]) {
-      pref += 1;
-    }
+    while (pref < minLen && prevParts[pref] === currParts[pref]) pref += 1;
     while (
       pref + suf < minLen &&
       prevParts[prevParts.length - 1 - suf] === currParts[currParts.length - 1 - suf]
@@ -260,47 +420,96 @@ function buildPreeditTokens(prev: string, curr: string): PreeditToken[] {
 }
 
 const { isDark } = useData();
-const activeSceneId = ref<string>(scenes[0].id);
+const activeSceneId = ref<SceneId>("context");
+
+// 上下文消歧状态
+const ctxGroupIdx = ref<number>(0);
+const ctxOptIdx = ref<0 | 1>(0);
+
+// 工具箱状态
+const toolboxIdx = ref<number>(0);
+
+// 传统 Tab 整句轮换状态
 const cycleIndex = ref<number>(0);
 const prevText = ref<string>("");
 const prevPreedit = ref<string>("");
 const transitionEpoch = ref<number>(0);
-const dwellDurationMs = ref<number>(2200);
+const dwellDurationMs = ref<number>(2600);
 const dwellEpoch = ref<number>(0);
 const hintRevealed = ref<boolean>(true);
 const tabPressed = ref<boolean>(false);
 const rimActive = ref<boolean>(false);
 const isPlaying = ref<boolean>(true);
-const candidateTheme = ref<"dark" | "light">("light");
+const candidateTheme = ref<"dark" | "light">("dark");
 
 let stepTimer: ReturnType<typeof setTimeout> | null = null;
 let keyReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let switchLeadTimer: ReturnType<typeof setTimeout> | null = null;
 let rimTimer: ReturnType<typeof setTimeout> | null = null;
 
-const currentScene = computed<DemoScene>(
-  () => scenes.find((s) => s.id === activeSceneId.value) ?? scenes[0],
+const currentCtxGroup = computed<ContextPairGroup>(
+  () => CONTEXT_GROUPS[ctxGroupIdx.value] ?? CONTEXT_GROUPS[0],
+);
+const currentCtxOpt = computed<ContextOption>(
+  () => currentCtxGroup.value.options[ctxOptIdx.value],
+);
+const currentToolbox = computed<ToolboxCase>(
+  () => TOOLBOX_CASES[toolboxIdx.value] ?? TOOLBOX_CASES[0],
+);
+const currentTabScene = computed<TabCycleScene>(
+  () => TAB_SCENES.find((s) => s.id === activeSceneId.value) ?? TAB_SCENES[0],
+);
+const activeTabVariant = computed<SentenceVariant>(
+  () => currentTabScene.value.variants[cycleIndex.value] ?? currentTabScene.value.variants[0],
 );
 
-const activeVariant = computed<SentenceVariant>(
-  () => currentScene.value.variants[cycleIndex.value] ?? currentScene.value.variants[0],
-);
+/** 统一输出当前候选窗视图模型，保持同一极光候选窗外观 */
+const displayPrompt = computed<string>(() => {
+  if (activeSceneId.value === "context") return currentCtxOpt.value.contextText;
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.promptBefore;
+  return currentTabScene.value.promptBefore;
+});
+
+const displayPreedit = computed<string>(() => {
+  if (activeSceneId.value === "context") return currentCtxGroup.value.pinyin;
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.preedit;
+  return activeTabVariant.value.preedit;
+});
+
+const displayPrimaryText = computed<string>(() => {
+  if (activeSceneId.value === "context") return currentCtxOpt.value.topText;
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.primaryText;
+  return activeTabVariant.value.text;
+});
+
+const displayPrimaryComment = computed<string>(() => {
+  if (activeSceneId.value === "context") return currentCtxOpt.value.diffComment;
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.primaryComment;
+  if (cycleIndex.value > 0) return activeTabVariant.value.diffComment ?? "";
+  return hintRevealed.value ? "⇥" : "";
+});
+
+const displayPrefixCandidates = computed<PrefixCandidate[]>(() => {
+  if (activeSceneId.value === "context") return currentCtxOpt.value.prefixCandidates;
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.prefixCandidates;
+  return currentTabScene.value.prefixCandidates;
+});
+
+const displayCaption = computed<string>(() => {
+  if (activeSceneId.value === "context") {
+    return "点击上方不同前文：同一串拼音在本地上下文编码器作用下实时翻转首选词，无需云端联想。";
+  }
+  if (activeSceneId.value === "toolbox") return currentToolbox.value.note;
+  return currentTabScene.value.caption;
+});
 
 const sentenceSegments = computed<TextSegment[]>(() =>
-  computeDiffSegments(prevText.value, activeVariant.value.text),
+  computeDiffSegments(prevText.value, displayPrimaryText.value),
 );
 
 const preeditTokens = computed<PreeditToken[]>(() =>
-  buildPreeditTokens(prevPreedit.value, activeVariant.value.preedit),
+  buildPreeditTokens(prevPreedit.value, displayPreedit.value),
 );
-
-/** 第 1 候选末尾注释：首句在停手防抖后亮起单字符 `⇥`，轮换态展示 `{k}/{n} · 旧→新` */
-const primaryComment = computed<string>(() => {
-  if (cycleIndex.value > 0) {
-    return activeVariant.value.diffComment ?? "";
-  }
-  return hintRevealed.value ? "⇥" : "";
-});
 
 function clearTimers() {
   if (stepTimer) {
@@ -321,18 +530,60 @@ function clearTimers() {
   }
 }
 
-function applyVariantSwitch(nextIndex: number, resetHintOnWrap: boolean) {
-  prevText.value = activeVariant.value.text;
-  prevPreedit.value = activeVariant.value.preedit;
-  cycleIndex.value = nextIndex;
-  hintRevealed.value = nextIndex === 0 ? !resetHintOnWrap : false;
-  transitionEpoch.value += 1;
-
+function flashRim() {
   rimActive.value = true;
   if (rimTimer) clearTimeout(rimTimer);
   rimTimer = setTimeout(() => {
     rimActive.value = false;
-  }, 560);
+  }, 540);
+}
+
+function selectContextOption(optIndex: 0 | 1, fromManual: boolean) {
+  if (fromManual) {
+    isPlaying.value = false;
+    clearTimers();
+  }
+  if (optIndex === ctxOptIdx.value) return;
+  prevText.value = displayPrimaryText.value;
+  prevPreedit.value = displayPreedit.value;
+  ctxOptIdx.value = optIndex;
+  transitionEpoch.value += 1;
+  flashRim();
+}
+
+function selectContextGroup(groupIndex: number, fromManual: boolean) {
+  if (fromManual) {
+    isPlaying.value = false;
+    clearTimers();
+  }
+  prevText.value = "";
+  prevPreedit.value = "";
+  ctxGroupIdx.value = groupIndex;
+  ctxOptIdx.value = 0;
+  transitionEpoch.value += 1;
+  flashRim();
+}
+
+function selectToolboxCase(index: number, fromManual: boolean) {
+  if (fromManual) {
+    isPlaying.value = false;
+    clearTimers();
+  }
+  if (index === toolboxIdx.value) return;
+  prevText.value = "";
+  prevPreedit.value = "";
+  toolboxIdx.value = index;
+  transitionEpoch.value += 1;
+  flashRim();
+}
+
+function applyVariantSwitch(nextIndex: number, resetHintOnWrap: boolean) {
+  prevText.value = activeTabVariant.value.text;
+  prevPreedit.value = activeTabVariant.value.preedit;
+  cycleIndex.value = nextIndex;
+  hintRevealed.value = nextIndex === 0 ? !resetHintOnWrap : false;
+  transitionEpoch.value += 1;
+  flashRim();
 }
 
 function triggerTabTo(nextIndex: number, leadMs: number, resetHintOnWrap: boolean) {
@@ -340,14 +591,13 @@ function triggerTabTo(nextIndex: number, leadMs: number, resetHintOnWrap: boolea
   if (keyReleaseTimer) clearTimeout(keyReleaseTimer);
   keyReleaseTimer = setTimeout(() => {
     tabPressed.value = false;
-  }, leadMs > 0 ? 380 : 250);
+  }, leadMs > 0 ? 360 : 240);
 
   if (switchLeadTimer) {
     clearTimeout(switchLeadTimer);
     switchLeadTimer = null;
   }
 
-  // 自动演示时键帽提前 120ms 按下，使视线先捕捉 Tab 按键再自然跟进第 1 候选原地变化；手动操作即时响应
   if (leadMs > 0) {
     switchLeadTimer = setTimeout(() => {
       applyVariantSwitch(nextIndex, resetHintOnWrap);
@@ -364,48 +614,62 @@ function scheduleNextFrame() {
   }
   if (!isPlaying.value) return;
 
-  // 舒缓自然的阅读节奏：初态停顿 -> 防抖点亮 ⇥ -> 依次按 Tab 遍历全部 5–6 路整句 -> 柔和回环
+  if (activeSceneId.value === "context") {
+    dwellDurationMs.value = 2800;
+    dwellEpoch.value += 1;
+    stepTimer = setTimeout(() => {
+      if (ctxOptIdx.value === 0) {
+        selectContextOption(1, false);
+      } else {
+        const nextGroup = (ctxGroupIdx.value + 1) % CONTEXT_GROUPS.length;
+        selectContextGroup(nextGroup, false);
+      }
+      scheduleNextFrame();
+    }, 2800);
+    return;
+  }
+
+  if (activeSceneId.value === "toolbox") {
+    dwellDurationMs.value = 2600;
+    dwellEpoch.value += 1;
+    stepTimer = setTimeout(() => {
+      selectToolboxCase((toolboxIdx.value + 1) % TOOLBOX_CASES.length, false);
+      scheduleNextFrame();
+    }, 2600);
+    return;
+  }
+
   if (cycleIndex.value === 0 && !hintRevealed.value) {
-    dwellDurationMs.value = 850 + 1650;
+    dwellDurationMs.value = 2400;
     dwellEpoch.value += 1;
     stepTimer = setTimeout(() => {
       hintRevealed.value = true;
       stepTimer = setTimeout(() => {
-        const total = currentScene.value.variants.length;
+        const total = currentTabScene.value.variants.length;
         triggerTabTo(1 % total, 120, false);
         stepTimer = setTimeout(() => {
           scheduleNextFrame();
         }, 160);
-      }, 1650);
+      }, 1550);
     }, 850);
     return;
   }
 
-  const total = currentScene.value.variants.length;
-  const comment = activeVariant.value.diffComment ?? "";
-  let dwellMs = 2250;
-  if (cycleIndex.value === 0) {
-    dwellMs = 1650;
-  } else if (cycleIndex.value === 1) {
-    dwellMs = 2500;
-  } else if (comment.includes(",")) {
-    dwellMs = 2400;
-  }
-
+  const total = currentTabScene.value.variants.length;
+  const dwellMs = cycleIndex.value === 0 ? 1650 : 2250;
   dwellDurationMs.value = dwellMs;
   dwellEpoch.value += 1;
 
   stepTimer = setTimeout(() => {
     const next = (cycleIndex.value + 1) % total;
-    const willWrap = next === 0;
-    triggerTabTo(next, 120, willWrap);
+    triggerTabTo(next, 120, next === 0);
     stepTimer = setTimeout(() => {
       scheduleNextFrame();
     }, 160);
   }, dwellMs);
 }
 
-function selectScene(id: string) {
+function selectScene(id: SceneId) {
   clearTimers();
   activeSceneId.value = id;
   cycleIndex.value = 0;
@@ -414,6 +678,7 @@ function selectScene(id: string) {
   tabPressed.value = false;
   rimActive.value = false;
   hintRevealed.value = !isPlaying.value;
+  transitionEpoch.value += 1;
   if (isPlaying.value) {
     scheduleNextFrame();
   }
@@ -425,9 +690,8 @@ function handleManualTab() {
     clearTimeout(stepTimer);
     stepTimer = null;
   }
-  const total = currentScene.value.variants.length;
-  const next = (cycleIndex.value + 1) % total;
-  triggerTabTo(next, 0, false);
+  const total = currentTabScene.value.variants.length;
+  triggerTabTo((cycleIndex.value + 1) % total, 0, false);
 }
 
 function jumpToVariant(index: number) {
@@ -448,9 +712,7 @@ function togglePlayback() {
     clearTimers();
     tabPressed.value = false;
     rimActive.value = false;
-    if (cycleIndex.value === 0) {
-      hintRevealed.value = true;
-    }
+    if (cycleIndex.value === 0) hintRevealed.value = true;
   }
 }
 
@@ -482,18 +744,18 @@ onBeforeUnmount(() => {
 <template>
   <div class="ime-demo">
     <div class="ime-demo-bar">
-      <div class="ime-scene-tabs" role="tablist" aria-label="Tab 整句轮换实测场景">
+      <div class="ime-scene-tabs" role="tablist" aria-label="Otoha V2 核心能力演示场景">
         <button
-          v-for="scene in scenes"
-          :key="scene.id"
+          v-for="tab in SCENE_TABS"
+          :key="tab.id"
           type="button"
           role="tab"
-          :aria-selected="activeSceneId === scene.id"
+          :aria-selected="activeSceneId === tab.id"
           class="ime-scene-tab"
-          :class="{ 'is-active': activeSceneId === scene.id }"
-          @click="selectScene(scene.id)"
+          :class="{ 'is-active': activeSceneId === tab.id }"
+          @click="selectScene(tab.id)"
         >
-          {{ scene.label }}
+          {{ tab.label }}
         </button>
       </div>
 
@@ -501,8 +763,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="ime-tool-btn"
-          :title="isPlaying ? '暂停自动轮换' : '播放自动轮换'"
-          :aria-label="isPlaying ? '暂停自动轮换' : '播放自动轮换'"
+          :title="isPlaying ? '暂停自动演示' : '播放自动演示'"
+          :aria-label="isPlaying ? '暂停自动演示' : '播放自动演示'"
           @click="togglePlayback"
         >
           <Pause v-if="isPlaying" :size="13" :stroke-width="2" />
@@ -523,13 +785,64 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="ime-editor-canvas">
-      <!-- 现行输入法默认 inline_preedit=false：编辑器光标稳定，编码固定在悬浮候选窗内 -->
+      <!-- 场景 1 专属交互条：可点击切换前文语境与最小对 -->
+      <div v-if="activeSceneId === 'context'" class="ime-ctx-controls">
+        <div class="ime-ctx-pair-row">
+          <span class="ime-ctx-label">点击切换前文语境</span>
+          <div class="ime-ctx-groups">
+            <button
+              v-for="(grp, gi) in CONTEXT_GROUPS"
+              :key="grp.id"
+              type="button"
+              class="ime-mini-pill"
+              :class="{ 'is-active': ctxGroupIdx === gi }"
+              @click="selectContextGroup(gi, true)"
+            >
+              {{ grp.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="ime-ctx-options" role="radiogroup" aria-label="选择不同前文">
+          <button
+            v-for="(opt, oi) in currentCtxGroup.options"
+            :key="opt.id"
+            type="button"
+            role="radio"
+            :aria-checked="ctxOptIdx === oi"
+            class="ime-ctx-opt-btn"
+            :class="{ 'is-active': ctxOptIdx === oi }"
+            @click="selectContextOption(oi as 0 | 1, true)"
+          >
+            <span class="ime-ctx-opt-tag">{{ opt.tag }}</span>
+            <span class="ime-ctx-opt-text">{{ opt.contextText }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 场景 2 专属交互条：离线工具箱快捷触发词 -->
+      <div v-else-if="activeSceneId === 'toolbox'" class="ime-toolbox-pills" role="tablist" aria-label="离线工具箱示例">
+        <button
+          v-for="(tc, ti) in TOOLBOX_CASES"
+          :key="tc.id"
+          type="button"
+          role="tab"
+          :aria-selected="toolboxIdx === ti"
+          class="ime-mini-pill otoha-num"
+          :class="{ 'is-active': toolboxIdx === ti }"
+          @click="selectToolboxCase(ti, true)"
+        >
+          {{ tc.label }}
+        </button>
+      </div>
+
+      <!-- 宿主编辑器输入行 -->
       <div class="ime-editor-line">
-        <span class="ime-committed">{{ currentScene.promptBefore }}</span>
+        <span class="ime-committed">{{ displayPrompt }}</span>
         <span class="ime-caret" aria-hidden="true"></span>
       </div>
 
-      <!-- 1:1 复刻 Fcitx5 otoha-dark / otoha-light 与 Windows Weasel 固定悬浮候选窗（每页 7 候选） -->
+      <!-- 1:1 极光悬浮候选窗 -->
       <div
         class="ime-floating-popup"
         :class="candidateTheme === 'dark' ? 'is-popup-dark' : 'is-popup-light'"
@@ -544,15 +857,11 @@ onBeforeUnmount(() => {
         </div>
 
         <ol class="ime-candidate-row">
-          <!-- 第 1 候选独占稳定首行：避免轮换注释变长时导致第 2–7 候选来回跳行 -->
           <li class="ime-cand-primary-row">
-            <div
-              class="ime-cand-primary"
-              :class="{ 'is-rim-active': rimActive }"
-            >
+            <div class="ime-cand-primary" :class="{ 'is-rim-active': rimActive }">
               <span class="ime-cand-index is-primary-idx otoha-num">1</span>
               <span class="ime-cand-primary-body">
-                <span class="ime-cand-text is-neural-ul">
+                <span class="ime-cand-text" :class="{ 'is-neural-ul': activeSceneId !== 'toolbox' }">
                   <template
                     v-for="(seg, si) in sentenceSegments"
                     :key="`${transitionEpoch}-s-${si}`"
@@ -561,21 +870,20 @@ onBeforeUnmount(() => {
                   </template>
                 </span>
                 <span
-                  v-if="primaryComment"
-                  :key="`${transitionEpoch}-c-${primaryComment}`"
+                  v-if="displayPrimaryComment"
+                  :key="`${transitionEpoch}-c-${displayPrimaryComment}`"
                   class="ime-cand-comment"
-                  :class="primaryComment === '⇥' ? 'is-hint-glyph' : 'is-diff-badge'"
+                  :class="displayPrimaryComment === '⇥' ? 'is-hint-glyph' : 'is-diff-badge'"
                 >
-                  {{ primaryComment }}
+                  {{ displayPrimaryComment }}
                 </span>
               </span>
             </div>
           </li>
 
-          <!-- 第 2–7 候选：稳居下方同行，对齐默认 candidate_page_size=7 -->
           <li
-            v-for="(item, idx) in currentScene.prefixCandidates"
-            :key="item.text"
+            v-for="(item, idx) in displayPrefixCandidates"
+            :key="`${activeSceneId}-${idx}-${item.text}`"
             class="ime-cand-normal"
           >
             <span class="ime-cand-index otoha-num">{{ idx + 2 }}</span>
@@ -585,12 +893,16 @@ onBeforeUnmount(() => {
             >
               {{ item.text }}
             </span>
+            <span v-if="item.comment" class="ime-cand-subcomment">{{ item.comment }}</span>
           </li>
         </ol>
       </div>
 
-      <!-- 实体 Tab 键帽交互条 + 带平滑节拍指示的完整 5–6 路进度点 -->
-      <div class="ime-key-footer">
+      <!-- 底部实体 Tab 键帽（仅 Tab 轮换场景显示） -->
+      <div
+        v-if="activeSceneId === 'homophone' || activeSceneId === 'segmentation' || activeSceneId === 'flypy'"
+        class="ime-key-footer"
+      >
         <button
           type="button"
           class="ime-tab-keycap"
@@ -606,11 +918,11 @@ onBeforeUnmount(() => {
 
         <div class="ime-step-cluster">
           <span class="ime-step-counter otoha-num">
-            {{ cycleIndex + 1 }} / {{ currentScene.variants.length }}
+            {{ cycleIndex + 1 }} / {{ currentTabScene.variants.length }}
           </span>
           <div class="ime-step-dots" role="group" aria-label="切换整句候选位置">
             <button
-              v-for="(_, i) in currentScene.variants"
+              v-for="(_, i) in currentTabScene.variants"
               :key="i"
               type="button"
               class="ime-step-dot"
@@ -630,17 +942,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="ime-demo-note">{{ currentScene.caption }}</p>
+      <p class="ime-demo-note">{{ displayCaption }}</p>
     </div>
   </div>
 </template>
 
 <style scoped>
 .ime-demo {
-  border: 1px solid var(--otoha-border-strong);
+  border: 1px solid var(--otoha-border);
   border-radius: 10px;
   background-color: var(--otoha-surface);
-  box-shadow: var(--otoha-shadow-panel);
   overflow: hidden;
 }
 
@@ -649,7 +960,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--otoha-border);
   background-color: var(--otoha-surface-subtle);
   flex-wrap: wrap;
@@ -658,23 +969,23 @@ onBeforeUnmount(() => {
 .ime-scene-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-wrap: wrap;
 }
 
 .ime-scene-tab {
-  padding: 5px 10px;
+  padding: 4px 9px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--vp-c-text-2);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color 180ms var(--otoha-ease),
-    color 180ms var(--otoha-ease),
-    border-color 180ms var(--otoha-ease);
+    background-color 160ms var(--otoha-ease),
+    color 160ms var(--otoha-ease),
+    border-color 160ms var(--otoha-ease);
 }
 
 .ime-scene-tab:hover {
@@ -684,7 +995,7 @@ onBeforeUnmount(() => {
 .ime-scene-tab.is-active {
   color: var(--otoha-accent);
   background-color: var(--otoha-accent-soft);
-  border-color: var(--otoha-border-strong);
+  border-color: var(--otoha-accent-border);
   font-weight: 600;
 }
 
@@ -706,8 +1017,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
   cursor: pointer;
   transition:
-    border-color 180ms var(--otoha-ease),
-    color 180ms var(--otoha-ease);
+    border-color 160ms var(--otoha-ease),
+    color 160ms var(--otoha-ease);
 }
 
 .ime-tool-btn:hover {
@@ -716,18 +1027,128 @@ onBeforeUnmount(() => {
 }
 
 .ime-editor-canvas {
-  padding: 18px 18px 16px;
+  padding: 16px 18px 15px;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 12px;
+}
+
+/* 上下文消歧前文选择区 */
+.ime-ctx-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ime-ctx-pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ime-ctx-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vp-c-text-3);
+}
+
+.ime-ctx-groups,
+.ime-toolbox-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ime-mini-pill {
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--otoha-border);
+  background-color: var(--otoha-surface-subtle);
+  color: var(--vp-c-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--otoha-ease),
+    background-color 150ms var(--otoha-ease),
+    color 150ms var(--otoha-ease);
+}
+
+.ime-mini-pill:hover {
+  border-color: var(--otoha-accent);
+  color: var(--vp-c-text-1);
+}
+
+.ime-mini-pill.is-active {
+  border-color: var(--otoha-accent-border);
+  background-color: var(--otoha-accent-soft);
+  color: var(--otoha-accent);
+  font-weight: 650;
+}
+
+.ime-ctx-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .ime-ctx-options {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ime-ctx-opt-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--otoha-border);
+  background-color: var(--otoha-surface-subtle);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--otoha-ease),
+    background-color 150ms var(--otoha-ease);
+}
+
+.ime-ctx-opt-btn:hover {
+  border-color: var(--otoha-border-strong);
+}
+
+.ime-ctx-opt-btn.is-active {
+  border-color: var(--otoha-accent);
+  background-color: var(--otoha-accent-soft);
+}
+
+.ime-ctx-opt-tag {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--vp-c-text-3);
+}
+
+.ime-ctx-opt-btn.is-active .ime-ctx-opt-tag {
+  color: var(--otoha-accent);
+}
+
+.ime-ctx-opt-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--vp-c-text-1);
 }
 
 .ime-editor-line {
-  font-size: 16px;
+  font-size: 15.5px;
   line-height: 1.5;
   color: var(--vp-c-text-1);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .ime-committed {
@@ -754,7 +1175,6 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 1:1 极光悬浮候选窗：严格对齐 Fcitx5 theme.conf / panel.svg / highlight.svg 与 Windows weasel.yaml */
 .ime-floating-popup {
   border-radius: 9px;
   padding: 12px 14px;
@@ -813,7 +1233,6 @@ onBeforeUnmount(() => {
   gap: 9px 14px;
 }
 
-/* 首句整句占满一行容器（内部胶囊按内容自适应），保证 #2–#7 切换时纹丝不动 */
 .ime-cand-primary-row {
   flex: 1 0 100%;
   min-width: 0;
@@ -830,9 +1249,9 @@ onBeforeUnmount(() => {
   font-size: 14.5px;
   line-height: 1.45;
   transition:
-    border-color 380ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 380ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-color 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ime-cand-primary-body {
@@ -852,7 +1271,6 @@ onBeforeUnmount(() => {
   color: #0d9488;
 }
 
-/* 切句瞬间胶囊边框柔和点亮，无上下抖动 */
 .is-popup-dark .ime-cand-primary.is-rim-active {
   border-color: #2dd4bf;
   box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.14);
@@ -867,9 +1285,15 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.35;
   white-space: nowrap;
+}
+
+.ime-cand-subcomment {
+  font-size: 11px;
+  opacity: 0.65;
+  margin-left: 2px;
 }
 
 .ime-cand-index {
@@ -897,7 +1321,6 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-/* 对齐 Fcitx5 candidate_underline=true 神经预测底线下划线 */
 .ime-cand-text.is-neural-ul {
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
@@ -926,11 +1349,10 @@ onBeforeUnmount(() => {
   text-decoration-color: rgba(31, 41, 55, 0.32);
 }
 
-/* 仅对发生变化的那几个字施加柔顺的极光高亮扫过，随后淡回原生高亮文字，长句里一眼可见变化处 */
 .ime-diff-flash {
   border-radius: 3px;
   padding: 0 1px;
-  animation: otoha-diff-sweep-dark 1150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: otoha-diff-sweep-dark 1100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .is-popup-light .ime-diff-flash {
@@ -970,7 +1392,7 @@ onBeforeUnmount(() => {
 .ime-diff-flash-preedit {
   border-radius: 3px;
   padding: 0 2px;
-  animation: otoha-preedit-sweep-dark 1100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: otoha-preedit-sweep-dark 1000ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .is-popup-light .ime-diff-flash-preedit {
@@ -999,10 +1421,9 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 对应 Fcitx5 HighlightCandidateCommentColor（80% 字号），切句同帧顺滑入场 */
 .ime-cand-comment {
   display: inline-block;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   margin-left: 7px;
   white-space: nowrap;
@@ -1016,13 +1437,9 @@ onBeforeUnmount(() => {
   color: #5e9e98;
 }
 
-.ime-cand-comment.is-hint-glyph {
-  font-size: 12.5px;
-  animation: otoha-comment-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
+.ime-cand-comment.is-hint-glyph,
 .ime-cand-comment.is-diff-badge {
-  animation: otoha-comment-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: otoha-comment-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes otoha-comment-in {
@@ -1036,7 +1453,6 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 实体 Tab 键帽交互条 + 带平滑节拍指示的完整 5–6 路进度点 */
 .ime-key-footer {
   display: flex;
   align-items: center;
@@ -1071,11 +1487,11 @@ onBeforeUnmount(() => {
   box-shadow: 0 2.5px 0 var(--otoha-border-strong);
   transform: translateY(0);
   transition:
-    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 180ms ease,
-    background-color 180ms ease,
-    color 180ms ease;
+    transform 180ms var(--otoha-ease),
+    box-shadow 180ms var(--otoha-ease),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
 }
 
 .ime-tab-keycap:hover .ime-keycap-face {
@@ -1088,16 +1504,10 @@ onBeforeUnmount(() => {
   transform: translateY(2.5px);
   box-shadow:
     0 0 0 var(--otoha-border-strong),
-    0 0 0 3.5px var(--otoha-accent-soft);
+    0 0 0 3px var(--otoha-accent-soft);
   border-color: var(--otoha-accent);
   background-color: var(--otoha-accent-soft);
   color: var(--otoha-accent);
-  transition:
-    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 120ms ease,
-    background-color 120ms ease,
-    color 120ms ease;
 }
 
 .ime-keycap-glyph {
@@ -1144,10 +1554,6 @@ onBeforeUnmount(() => {
   transition:
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 220ms ease;
-}
-
-.ime-step-dot:hover {
-  background-color: var(--vp-c-text-3);
 }
 
 .ime-step-dot.is-active {

@@ -7,11 +7,15 @@ import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import DefaultTheme from "vitepress/theme";
 import type { Theme } from "vitepress";
+import ArchitectureDiagram from "./components/ArchitectureDiagram.vue";
 import BenchmarkComparison from "./components/BenchmarkComparison.vue";
 import DownloadMatrix from "./components/DownloadMatrix.vue";
 import HomeLanding from "./components/HomeLanding.vue";
 import ImeDemoWidget from "./components/ImeDemoWidget.vue";
 import ModelCatalogCards from "./components/ModelCatalogCards.vue";
+import ParetoChart from "./components/ParetoChart.vue";
+import PlatformSupportGrid from "./components/PlatformSupportGrid.vue";
+import StudioShowcase from "./components/StudioShowcase.vue";
 import "./style.css";
 
 const theme: Theme = {
@@ -22,6 +26,10 @@ const theme: Theme = {
     app.component("DownloadMatrix", DownloadMatrix);
     app.component("ModelCatalogCards", ModelCatalogCards);
     app.component("BenchmarkComparison", BenchmarkComparison);
+    app.component("PlatformSupportGrid", PlatformSupportGrid);
+    app.component("ParetoChart", ParetoChart);
+    app.component("ArchitectureDiagram", ArchitectureDiagram);
+    app.component("StudioShowcase", StudioShowcase);
   },
 };
 

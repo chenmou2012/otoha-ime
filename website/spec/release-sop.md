@@ -1,11 +1,11 @@
 ---
 title: 发版标准流程（Release SOP）
-description: Otoha 音羽输入法跨平台发版完整操作手册：版本号同步、前置门禁、jj 硬件签名推 Tag、Windows 云构建、多发行版 Linux 软件源、Cloudflare R2、GitHub Release 与签名目录发布。
+description: Otoha 音羽输入法跨平台发版完整操作手册：版本号同步、前置自检、jj 硬件签名推 Tag、Windows 云构建、多发行版 Linux 产物、Cloudflare R2、GitHub Release 与签名目录发布。
 ---
 
 # 发版标准流程（Release SOP）
 
-本手册记录 Otoha 音羽输入法（[`otoha-ime`](https://github.com/sakura-madoromi/otoha-ime)）每次正式发版的标准操作流程，涵盖代码升版、本地门禁、签名打标、Windows 与多发行版 Linux 产物构建、Cloudflare R2 分发、GitHub Release 发布以及签名更新目录（`/v1/catalog`）同步。
+本手册记录 Otoha 音羽输入法（[`otoha-ime`](https://github.com/sakura-madoromi/otoha-ime)）每次正式发版的标准操作流程，涵盖代码升版、本地自检、签名打标、Windows 与多发行版 Linux 产物构建、Cloudflare R2 分发、GitHub Release 发布以及签名更新目录（`/v1/catalog`）同步。
 
 > 若仅发布新的 `.omp` 神经网络模型包或紧急切换远程特性开关 / 公告，无需重发程序本体，直接跳至 [第 6 节：签发并推送更新目录](#_6-第四步-签发并推送签名更新目录-v1-catalog)。
 
@@ -33,7 +33,7 @@ description: Otoha 音羽输入法跨平台发版完整操作手册：版本号�
 - **Cloudflare 凭证**：`services/update-server` 已完成 `wrangler login`（具备 Worker 部署与 R2 存储桶 `otoha-updates` 写入权限），并持有线上更新目录发布的管理员令牌 `OTOHA_ADMIN_TOKEN`。
 - **本地构建工具**：Rust stable + `clippy` + `x86_64-pc-windows-gnu` 目标 + `mingw-w64-gcc` 交叉链接器（Windows 目标校验必需）、Node.js 22+、pnpm 12+、CMake / Ninja / Fcitx5 开发包，以及运行中的 Docker 守护进程。
 
-## 3. 第一步：统一升级版本号与本地全量门禁
+## 3. 第一步：统一升级版本号与本地全量检查
 
 ### 3.1 版本号对齐范围
 

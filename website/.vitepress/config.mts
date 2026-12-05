@@ -11,7 +11,7 @@ const GITHUB_URL = "https://github.com/sakura-madoromi/otoha-ime";
 export default defineConfig({
   title: "Otoha 音羽输入法",
   description:
-    "运行在本地单核 CPU 上的中文神经整句拼音输入法：推理进程不联网、OMP v1.0 单文件模型包，支持 Linux Fcitx5 与 Windows 10/11。",
+    "为 Linux（Tier 1）打造的本地上下文感知中文神经整句输入法：纯 Rust Native SIMD 推理、物理断网零明文、OMP v2 + OLP + ORP 模块化生态，并开放招募 Windows / macOS 维护者。",
   lang: "zh-CN",
   cleanUrls: true,
   lastUpdated: true,
@@ -27,13 +27,13 @@ export default defineConfig({
     ["meta", { name: "theme-color", content: "#080E13", media: "(prefers-color-scheme: dark)" }],
     ["meta", { property: "og:type", content: "website" }],
     ["meta", { property: "og:site_name", content: "Otoha 音羽输入法" }],
-    ["meta", { property: "og:title", content: "Otoha 音羽输入法 · 本地中文神经整句输入法" }],
+    ["meta", { property: "og:title", content: "Otoha 音羽输入法 · 本地上下文神经整句输入法" }],
     [
       "meta",
       {
         property: "og:description",
         content:
-          "在本地单核 CPU 上运行中文拼音整句模型，推理进程不联网，程序代码 GPL-3.0 与神经权重 Apache-2.0 分开开源。",
+          "Linux Tier 1 主力 · 纯 Rust 原生 SIMD 本地上下文整句模型，推理进程物理断网，代码 GPL-3.0 与神经权重 Apache-2.0 分层开源。",
       },
     ],
     ["meta", { property: "og:url", content: SITE_URL }],
@@ -62,13 +62,18 @@ export default defineConfig({
     siteTitle: "Otoha 音羽",
 
     nav: [
-      { text: "指南", link: "/guide/getting-started", activeMatch: "^/guide/" },
+      { text: "指南", link: "/guide/getting-started", activeMatch: "^/guide/(?!platform-support)" },
+      { text: "平台与共建", link: "/guide/platform-support", activeMatch: "^/guide/platform-support" },
       { text: "下载", link: "/download", activeMatch: "^/download" },
-      { text: "模型与评测", link: "/models/catalog", activeMatch: "^/models/" },
-      { text: "开发者", link: "/spec/omp-v1", activeMatch: "^/(spec|security)/" },
+      { text: "模型与评测", link: "/models/benchmarks", activeMatch: "^/models/" },
+      { text: "开发者", link: "/spec/architecture", activeMatch: "^/(spec|security)/" },
       {
         text: "v0.4.2-rc.1",
         items: [
+          {
+            text: "更新日志（Changelog）",
+            link: "/changelog",
+          },
           {
             text: "GitHub Release v0.4.2-rc.1",
             link: `${GITHUB_URL}/releases/tag/v0.4.2-rc.1`,
@@ -88,44 +93,63 @@ export default defineConfig({
     sidebar: {
       "/guide/": [
         {
-          text: "使用指南",
+          text: "入门教程",
           items: [
             { text: "快速上手", link: "/guide/getting-started" },
-            { text: "Windows 安装与卸载", link: "/guide/install-windows" },
-            { text: "Linux（Fcitx5）安装", link: "/guide/install-linux" },
-            { text: "Studio 与输入体验", link: "/guide/studio-and-models" },
+            { text: "Linux（Fcitx5 · Tier 1）安装", link: "/guide/install-linux" },
+            { text: "Windows（Tier 2）安装与卸载", link: "/guide/install-windows" },
+          ],
+        },
+        {
+          text: "操作指南",
+          items: [
+            { text: "Studio 与日常输入体验", link: "/guide/studio-and-models" },
             { text: "更新、公告与匿名统计", link: "/guide/updates-and-announcements" },
             { text: "常见问题与排障", link: "/guide/faq" },
           ],
         },
         {
-          text: "隐私与核验",
+          text: "概念与说明",
           items: [
-            { text: "物理断网与零明文架构", link: "/security/privacy-architecture" },
-            { text: "核验 SHA-256 与 GPG 签名", link: "/security/verification" },
+            { text: "核心概念与工作原理", link: "/guide/how-it-works" },
+            { text: "平台支持分级与维护者招募", link: "/guide/platform-support" },
+            { text: "物理断网、隐私模式与诊断采集", link: "/security/privacy-architecture" },
+            { text: "独立核验 SHA-256 与 GPG 签名", link: "/security/verification" },
           ],
         },
       ],
       "/models/": [
         {
-          text: "模型与评测",
+          text: "模型、评测与许可",
           items: [
-            { text: "官方 .omp 模型卡", link: "/models/catalog" },
-            { text: "单核实测与四基准评测", link: "/models/benchmarks" },
+            { text: "OtohaBench v1.5.1 实测评测", link: "/models/benchmarks" },
+            { text: "模型选型与官方 .omp 卡", link: "/models/catalog" },
             { text: "分层开源许可证指南", link: "/models/licensing" },
+            { text: "核心概念与工作原理", link: "/guide/how-it-works" },
           ],
         },
       ],
       "/spec/": [
         {
-          text: "技术规范与开发",
+          text: "技术参考（Reference）",
           items: [
-            { text: "OMP v1.0 模型包规范", link: "/spec/omp-v1" },
+            { text: "系统架构与跨平台共享核心", link: "/spec/architecture" },
+            { text: "otohactl 命令行参考", link: "/spec/cli-reference" },
+            { text: "OMP v2.0 原生模型包规范", link: "/spec/omp-v2" },
+            { text: "OLP v1.0 独立词库包规范", link: "/spec/olp-v1" },
+            { text: "ORP v1.0 可编程规则包规范", link: "/spec/orp-v1" },
+            { text: "OMP v1.0 经典模型包规范", link: "/spec/omp-v1" },
             { text: "更新、双签名与遥测协议", link: "/spec/update-protocol" },
-            { text: "自托管更新与统计服务", link: "/spec/self-hosting-update-server" },
+          ],
+        },
+        {
+          text: "构建、运维与贡献（How-to）",
+          items: [
             { text: "从源码构建与测试", link: "/spec/building-from-source" },
+            { text: "自托管更新与统计服务", link: "/spec/self-hosting-update-server" },
             { text: "发版标准流程（Release SOP）", link: "/spec/release-sop" },
             { text: "参与贡献与工程约定", link: "/spec/contributing" },
+            { text: "更新日志（Changelog）", link: "/changelog" },
           ],
         },
       ],
@@ -133,7 +157,7 @@ export default defineConfig({
         {
           text: "安全与隐私",
           items: [
-            { text: "物理断网与零明文架构", link: "/security/privacy-architecture" },
+            { text: "物理断网、隐私模式与诊断采集", link: "/security/privacy-architecture" },
             { text: "独立核验 SHA-256 与 GPG 签名", link: "/security/verification" },
             { text: "安全策略与漏洞披露", link: "/security/policy" },
           ],
@@ -224,7 +248,7 @@ export default defineConfig({
 
     footer: {
       message:
-        "代码遵循 GPL-3.0-or-later，神经网络模型权重遵循 Apache-2.0 · 核心推理进程 100% 本地运行",
+        "代码遵循 GPL-3.0-or-later，神经网络模型权重遵循 Apache-2.0 · Linux Tier 1 主力维护 · 推理进程 100% 本地物理断网",
       copyright: "Otoha 音羽输入法开源项目",
     },
   },

@@ -1,49 +1,83 @@
 ---
 title: 快速上手
-description: 了解 Otoha 音羽输入法的组件构成、系统要求与安装启用步骤。
+description: 几分钟内完成 Otoha 音羽输入法的安装、启用与基础模型检查，并了解组件分工与平台支持等级。
 ---
 
 # 快速上手
 
-Otoha（音羽）是一款在本地 CPU 上运行整句神经模型的中文拼音输入法，支持 Linux（Fcitx5）与 Windows 10/11。
+Otoha（音羽）是一款本地运行的上下文感知中文神经整句输入法，由纯 Rust SIMD 推理引擎驱动，不需要独立显卡、ONNX Runtime 或云端联想。
 
-## 四个组件的分工
+**平台支持状态**：Linux（Fcitx5）是 **Tier 1 主力维护平台**，Windows 10/11 是 **Tier 2 次级支持**，macOS 是 **Tier 3 实验占位**（Windows 与 macOS 正在招募维护者，详见 [平台支持分级与维护者招募](/guide/platform-support)）。
 
-| 组件 | 职责 | 网络访问 |
-| :--- | :--- | :---: |
-| 输入法前端（Linux `fcitx5-otoha` / Windows 独立版 Rime + Weasel） | 接收按键、绘制悬浮候选框与上屏文本 | 不联网 |
-| 推理守护进程（`otoha-runtime`） | 运行 ONNX 神经网络、OLEX v1 经典词库、拼音切分、用户词与主配置（`config.json`） | 不联网 |
-| 统一控制面（`otohactl` / `otoha-ctl`） | 守护进程冷启拉起、系统定时器托管、模型导入下载、离线签名校验与诊断 | 默认离线，经同意后按需联网 |
-| 图形控制面板（`otoha-studio`） | 按需启动的图形设置界面与可选托盘入口，所有控制操作均委托本机 `otohactl` | 不直接联网 |
+## 1. 确认系统要求
 
-::: tip 关闭控制面板释放内存且不影响打字
-输入法前端通过本机 Unix Socket（Linux）或 Windows Named Pipe 直连 `otoha-runtime`。Otoha Studio 默认按需启动、关闭窗口即退出释放内存（如习惯托盘常驻，可在「手感与隐私」中按需开启）；后台定时更新由系统原生定时器调用 `otohactl update tick` 独立驱动，守护进程意外退出时前端也会经 `otohactl service ensure` 自动拉起。
+- **Linux（Tier 1）**：任意 64 位 `x86_64` 发行版，已安装 Fcitx5 5.1+（Wayland 与 X11 均支持）。便携脚本覆盖 Ubuntu 24.04+、Debian 13+、Fedora 40+、Arch Linux / Manjaro、openSUSE，并支持不可变系统（Silverblue / Bazzite / SteamOS / NixOS）的无 root 安装。
+- **Windows（Tier 2）**：Windows 10 / 11（64 位 `x86_64`），使用独立 COM 标识与注册表路径，可与官方小狼毫同时安装。
+- **硬件**：任意 64 位桌面 CPU，无需独显。端侧 W4 模型包约 30 MiB，常驻内存约 64–71 MiB。
+
+## 2. 安装并启用输入法
+
+::: code-group
+
+```bash [Linux (Tier 1 · 标准)]
+curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
+```
+
+```bash [Linux (不可变系统 / 无 root)]
+curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --no-sudo
+```
+
+```bash [Linux (纯离线安装)]
+curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --offline
+```
+
 :::
 
-## 系统要求
+Windows 用户请前往 [下载中心](/download#windows) 获取最新 64 位安装包，完整步骤与卸载说明见 [Windows（Tier 2）安装与卸载](/guide/install-windows)。
 
-- Windows：Windows 10 / 11（64 位 x86_64）。日常打字不需要管理员权限，仅安装、覆盖升级和卸载需要 UAC 确认。
-- Linux：提供官方 OpenPGP 签名软件源，直接支持 **Arch Linux**、**Ubuntu 24.04 / 26.04**、**Debian 13** 与 **Fedora 43 / 44 / 45**（Fcitx5 5.1+，Wayland 与 X11 均支持）。其他发行版可 [从源码构建](/spec/building-from-source)。
-- 硬件：任意 64 位 x86_64 处理器，无独立显卡要求。内存占用约 190–250 MiB，使用 30 MiB 轻量模型时更低。
+安装完成后按两步启用：
 
-## 安装与启用流程
+1. **在系统输入法列表里添加 Otoha**：
+   - Linux：打开 `fcitx5-configtool`，搜索并添加 **Otoha（音羽）**。如未立即出现，X11 下执行 `fcitx5 -r -d`，KDE Wayland 下在系统设置「虚拟键盘」重新选中 Fcitx5 或注销重登。详细步骤见 [Linux（Fcitx5 · Tier 1）安装](/guide/install-linux)。
+   - Windows：安装完成后按 `Win + Space` 切换到 **Otoha 音羽输入法**。
+2. **用终端确认运行状态（可选）**：
 
-1. 安装主程序：
-   - Windows 用户在 [下载中心](/download) 获取 `Otoha-Setup-0.4.1-x64.exe`，详细步骤见 [Windows 安装与卸载](/guide/install-windows)。
-   - Linux 用户通过官方签名软件源（`pacman` / `apt` / `dnf`）安装 `otoha`，详细步骤见 [Linux（Fcitx5）安装](/guide/install-linux)。
-2. 加载第一个 `.omp` 模型：
-   - 刚装完还没有模型时，`otoha-runtime` 会停留在无模型待机状态。
-   - 打开 **Otoha Studio -> 模型管理**，在「官方模型库」里下载并启用推荐的 `otoha-20261202y`（或展开底部的「手动导入本地 .omp 模型文件」离线导入）。校验解包完成后立即生效，不需要重启输入法。
+```bash
+otohactl status
+otohactl doctor
+```
+
+两项命令正常返回即说明 `otoha-runtime` 守护进程、活跃 `.omp` 模型与系统服务均已就绪。
+
+## 3. 打开 Studio 调整手感与模型
+
+在应用菜单或终端运行 `otoha-studio` 打开控制面板，可以随时：
+
+- 切换全拼、7 套内置双拼（含小鹤、自然码、微软等）或自定义双拼键位；
+- 在线下载或离线导入 `.omp` 模型包、`.olp` 扩展词库与 `.orp` 规则包，校验后即时热切换；
+- 调整候选数、横竖排、标点顶屏、`Tab` 整句轮换与无痕隐私模式（ZDR）。
 
 <figure class="otoha-doc-figure">
   <img src="/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理界面：官方模型库与已安装模型列表" />
-  <figcaption>Otoha Studio「模型管理」页：直接在线下载或手动导入单个 .omp 模型包并热切换</figcaption>
+  <figcaption>Otoha Studio「模型管理」页：支持在线拉取或离线导入 .omp 模型并热切换</figcaption>
 </figure>
 
-3. 切换输入法并按习惯微调：
-   - 切换到 Otoha 后即可直接输入整句。需要切换双拼、配置模糊音或修改候选页大小与 `Tab` 轮换键时，打开 **输入方案** 或 **手感与隐私**，详见 [Studio 与输入体验](/guide/studio-and-models)。
+::: tip 关闭 Studio 窗口不影响打字
+输入法前端通过本机 Unix Socket（Linux）或命名管道（Windows）直接连接后台的 `otoha-runtime`。Otoha Studio 默认关闭窗口即退出以释放 WebView 内存；如果守护进程意外退出，前端会经 `otohactl service ensure` 自动拉起。
+:::
 
-<figure class="otoha-doc-figure">
-  <img src="/assets/screenshots/fcitx5-typing-light.png" alt="Linux Fcitx5 下使用 Otoha 输入整句的实际候选框截图" />
-  <figcaption>Linux Fcitx5（otoha-light 主题）实际打字效果：顶部展开全拼音节，第 1 候选末尾在低分差停手后显示 ⇥</figcaption>
-</figure>
+## 4. 组件分工一览
+
+| 组件 | 职责 | 联网行为 |
+| :--- | :--- | :---: |
+| 原生前端（`fcitx5-otoha` / Weasel TSF） | 接收按键、读取光标左侧前文、绘制候选窗与上屏 | 不联网 |
+| 共享会话库（`otoha-session`） | 纯 `std` 会话状态机、双源前文仲裁与过期清零 | 不联网 |
+| 推理守护进程（`otoha-runtime`） | 纯 Rust SIMD 运行 `.omp` / `.olp` / `.orp` 与私有习惯库 | 不联网 |
+| 统一控制面（`otohactl`） | 服务托管、包管理、签名目录校验与可选更新 | 默认离线，经授权后按需联网 |
+| 图形面板（`Otoha Studio`） | 本地可视化配置与统计，全部操作委托本机 `otohactl` | 不直接联网 |
+
+## 下一步
+
+- 了解 `Tab` 整句轮换、离线工具箱与方案配置：[Studio 与日常输入体验](/guide/studio-and-models)
+- 理解引擎如何离线完成上下文消歧：[核心概念与工作原理](/guide/how-it-works)
+- 排查安装与使用中的常见问题：[常见问题与排障](/guide/faq)

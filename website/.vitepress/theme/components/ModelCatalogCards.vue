@@ -1,31 +1,18 @@
 <script setup lang="ts">
 /**
- * 官方 .omp 模型卡组件：首屏以「旗舰首选 vs 轻量低内存」二选一直觉推荐，
- * 历史对照模型、完整四基准指标、SHA-256 与 CLI 导入命令折叠收纳。
+ * 官方模型选型与归档卡片组件：
+ * - 上半区呈现 Otoha V2 Flash（轻快主力）vs V2 Pro（旗舰精度）两档定位与核心规格；
+ * - 补充 OMP v2 + OLP v1 + ORP v1 三包模块化组合说明；
+ * - 下半区折叠收纳当前线上签名目录中全部可下载 .omp 归档、SHA-256 与 CLI 导入命令。
  * 许可证：GPL-3.0-or-later
  */
 
-import { Check, ChevronRight, Copy, Download, Terminal } from "lucide-vue-next";
-import { computed, ref } from "vue";
+import { ArrowRight, Check, ChevronRight, Copy, Download, Terminal } from "lucide-vue-next";
+import { ref } from "vue";
+import { benchmarks } from "../../../data/benchmarks";
 import { formatMiB, releases, type ModelRelease } from "../../../data/releases";
 
 const copiedId = ref<string>("");
-
-const featuredModels = computed<ModelRelease[]>(() => {
-  const flagship = releases.models.find((m) => m.preferred);
-  const lite = releases.models.find((m) => m.track === "lite");
-  return [flagship, lite].filter((m): m is ModelRelease => Boolean(m));
-});
-
-function plainDesc(m: ModelRelease): string {
-  if (m.preferred) {
-    return "绝大多数桌面与笔记本电脑的默认首选，长句与同音难句准确率最高。";
-  }
-  if (m.track === "lite") {
-    return "体积减半、内存占用更低，适合轻薄本或配置偏老的设备。";
-  }
-  return m.summary;
-}
 
 async function copyValue(key: string, text: string) {
   try {
@@ -46,53 +33,70 @@ function importCmd(m: ModelRelease): string {
 
 <template>
   <div class="mc-root">
-    <!-- 首屏二选一推荐卡片 -->
+    <!-- V2 双档位选型对照（Flash vs Pro） -->
     <div class="mc-duo-grid">
       <article
-        v-for="model in featuredModels"
-        :key="model.model_id"
+        v-for="tier in benchmarks.v2_tiers"
+        :key="tier.id"
         class="mc-card"
-        :class="{ 'is-preferred': model.preferred }"
+        :class="{ 'is-preferred': tier.recommended }"
       >
         <div class="mc-card-top">
-          <span class="mc-pill" :class="model.preferred ? 'is-signal' : 'is-neutral'">
-            {{ model.preferred ? "默认首选 · 旗舰版" : "低内存推荐 · 轻量版" }}
+          <span class="mc-pill" :class="tier.recommended ? 'is-signal' : 'is-neutral'">
+            {{ tier.badge }}
           </span>
-          <span class="mc-size otoha-num">{{ formatMiB(model.size_bytes) }}</span>
+          <span class="mc-size otoha-num">{{ tier.params }}</span>
         </div>
 
-        <h3 class="mc-card-title">{{ model.display_name }}</h3>
-        <p class="mc-card-desc">{{ plainDesc(model) }}</p>
+        <h3 class="mc-card-title">{{ tier.name }}</h3>
+        <p class="mc-card-sub otoha-num">{{ tier.quant_note }}</p>
+        <p class="mc-card-desc">{{ tier.summary }}</p>
 
         <div class="mc-key-stats">
           <div>
-            <span class="mc-stat-label">高难同音句 P@1</span>
-            <strong class="mc-stat-val otoha-num">{{ model.metrics.ob_challenge_p1.toFixed(1) }}%</strong>
+            <span class="mc-stat-label">v1.5.1 综合 P@1</span>
+            <strong class="mc-stat-val otoha-num">{{ tier.accuracy_display }}</strong>
           </div>
           <div>
-            <span class="mc-stat-label">单核响应 P50</span>
-            <strong class="mc-stat-val otoha-num">{{ model.metrics.p50_ms.toFixed(2) }} ms</strong>
+            <span class="mc-stat-label">尾键 P50 延迟</span>
+            <strong class="mc-stat-val otoha-num">{{ tier.latency_display }}</strong>
+          </div>
+          <div>
+            <span class="mc-stat-label">常驻内存</span>
+            <strong class="mc-stat-val otoha-num">{{ tier.memory_display }}</strong>
           </div>
         </div>
 
-        <a
-          v-if="model.mirrors[0]"
-          :href="model.mirrors[0].url"
-          class="mc-btn"
-          :class="model.preferred ? 'is-primary' : 'is-secondary'"
-          rel="noopener noreferrer"
-        >
-          <Download :size="15" :stroke-width="2" />
-          <span>下载 {{ model.filename }}</span>
-        </a>
+        <ul class="mc-points">
+          <li v-for="pt in tier.highlights" :key="pt">{{ pt }}</li>
+        </ul>
       </article>
     </div>
 
-    <!-- 渐进披露：全部版本（含退火对照版）、完整四基准、SHA-256 与 CLI 导入命令 -->
-    <details class="mc-details">
+    <!-- 模块化三包生态条 -->
+    <div class="mc-eco-bar">
+      <div class="mc-eco-item">
+        <strong class="otoha-num">OMP v2</strong>
+        <span>纯 Rust SIMD 神经模型包</span>
+        <a href="/spec/omp-v2" class="mc-eco-link">规范 <ArrowRight :size="12" /></a>
+      </div>
+      <div class="mc-eco-item">
+        <strong class="otoha-num">OLP v1</strong>
+        <span>按需挂载的独立领域词库包</span>
+        <a href="/spec/olp-v1" class="mc-eco-link">规范 <ArrowRight :size="12" /></a>
+      </div>
+      <div class="mc-eco-item">
+        <strong class="otoha-num">ORP v1</strong>
+        <span>零网络离线规则与工具箱</span>
+        <a href="/spec/orp-v1" class="mc-eco-link">规范 <ArrowRight :size="12" /></a>
+      </div>
+    </div>
+
+    <!-- 渐进披露：当前签名更新目录中的全部可离线下载 .omp 包 -->
+    <details class="mc-details" open>
       <summary class="mc-details-summary">
         <ChevronRight :size="16" class="mc-chevron" />
-        <span>查看全部 {{ releases.models.length }} 个版本、完整指标与 SHA-256 校验信息</span>
+        <span>当前线上目录可离线下载的 {{ releases.models.length }} 个 .omp 模型包与 SHA-256 校验</span>
       </summary>
 
       <div class="mc-details-body">
@@ -113,7 +117,8 @@ function importCmd(m: ModelRelease): string {
                 class="mc-mini-link"
                 rel="noopener noreferrer"
               >
-                下载 .omp
+                <Download :size="13" :stroke-width="2" />
+                <span>下载 .omp</span>
               </a>
               <button
                 type="button"
@@ -142,7 +147,7 @@ function importCmd(m: ModelRelease): string {
             <span>PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
             <span>TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
             <span>P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
-            <span>运行时 >= {{ model.min_runtime_version }}</span>
+            <span>运行时 &gt;= {{ model.min_runtime_version }}</span>
           </div>
 
           <div class="mc-detail-sha otoha-num">
@@ -168,24 +173,24 @@ function importCmd(m: ModelRelease): string {
   gap: 16px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .mc-duo-grid {
     grid-template-columns: 1fr;
   }
 }
 
 .mc-card {
-  border: 1px solid var(--otoha-border);
+  border: 1px solid var(--otoha-border-strong);
   border-radius: 10px;
   background-color: var(--otoha-surface);
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .mc-card.is-preferred {
-  border-color: var(--otoha-accent);
+  border-color: var(--otoha-accent-border);
 }
 
 .mc-card-top {
@@ -193,103 +198,135 @@ function importCmd(m: ModelRelease): string {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .mc-pill {
-  padding: 3px 9px;
+  padding: 2px 9px;
   border-radius: 5px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .mc-pill.is-signal {
-  color: var(--otoha-signal);
-  background-color: var(--otoha-signal-soft);
+  color: var(--otoha-on-accent);
+  background-color: var(--otoha-accent);
 }
 
 .mc-pill.is-neutral {
   color: var(--vp-c-text-2);
   background-color: var(--otoha-surface-subtle);
-  border: 1px solid var(--otoha-border);
+  border: 1px solid var(--otoha-border-strong);
 }
 
 .mc-size {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--vp-c-text-2);
+  color: var(--vp-c-text-3);
 }
 
 .mc-card-title {
   margin: 0 !important;
-  font-size: 17px !important;
-  font-weight: 650;
+  font-size: 18px !important;
+  font-weight: 700;
   color: var(--vp-c-text-1);
+}
+
+.mc-card-sub {
+  margin: -6px 0 0 !important;
+  font-size: 12px;
+  color: var(--vp-c-text-3);
 }
 
 .mc-card-desc {
   margin: 0 !important;
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.65;
   color: var(--vp-c-text-2);
-  flex: 1;
+  max-width: none !important;
 }
 
 .mc-key-stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
   padding: 10px 12px;
   border-radius: 8px;
   background-color: var(--otoha-surface-subtle);
   border: 1px solid var(--otoha-border);
 }
 
+@media (max-width: 520px) {
+  .mc-key-stats {
+    grid-template-columns: 1fr;
+  }
+}
+
 .mc-stat-label {
   display: block;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--vp-c-text-3);
 }
 
 .mc-stat-val {
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--vp-c-text-1);
 }
 
-.mc-btn {
+.mc-points {
+  margin: 0 !important;
+  padding-left: 1.15rem !important;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--vp-c-text-2);
+}
+
+.mc-points li {
+  margin: 0 !important;
+  max-width: none !important;
+}
+
+.mc-eco-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .mc-eco-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mc-eco-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--otoha-border);
+  background-color: var(--otoha-surface-subtle);
+  font-size: 12.5px;
+  color: var(--vp-c-text-2);
+  flex-wrap: wrap;
+}
+
+.mc-eco-item strong {
+  color: var(--otoha-accent);
+  font-size: 13px;
+}
+
+.mc-eco-link {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 9px 14px;
-  border-radius: 7px;
-  font-size: 13.5px;
+  gap: 3px;
   font-weight: 600;
-  text-decoration: none !important;
-  border: 1px solid transparent;
-  transition:
-    background-color 180ms var(--otoha-ease),
-    border-color 180ms var(--otoha-ease);
-}
-
-.mc-btn.is-primary {
-  background-color: var(--otoha-accent);
-  color: var(--otoha-on-accent) !important;
-}
-
-.mc-btn.is-primary:hover {
-  background-color: var(--otoha-accent-hover);
-}
-
-.mc-btn.is-secondary {
-  background-color: var(--otoha-surface-subtle);
-  border-color: var(--otoha-border-strong);
-  color: var(--vp-c-text-1) !important;
-}
-
-.mc-btn.is-secondary:hover {
-  border-color: var(--otoha-accent);
-  color: var(--otoha-accent) !important;
+  color: var(--otoha-accent);
+  text-decoration: none;
 }
 
 .mc-details {
@@ -336,6 +373,7 @@ function importCmd(m: ModelRelease): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  background-color: var(--otoha-surface);
 }
 
 .mc-detail-row:last-child {
@@ -364,6 +402,9 @@ function importCmd(m: ModelRelease): string {
 }
 
 .mc-mini-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--otoha-accent);
@@ -376,7 +417,7 @@ function importCmd(m: ModelRelease): string {
   padding: 4px 9px;
   border-radius: 5px;
   border: 1px solid var(--otoha-border-strong);
-  background-color: var(--otoha-surface);
+  background-color: var(--otoha-surface-subtle);
   color: var(--vp-c-text-2);
   font-size: 12px;
   cursor: pointer;

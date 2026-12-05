@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * 构建前单源同步脚本：
- * 1. 将仓库 docs/assets/ 中的矢量图标与评测图表同步至 website/public/assets/；
- * 2. 将仓库权威规范（MODEL_STANDARD.md、UPDATE_PROTOCOL.md、SECURITY.md）同步生成对应文档页，
- *    并将指向仓库其他目录的相对链接转换为 GitHub 规范外链，确保静态站零死链。
+ * 1. 将仓库 docs/assets/ 中的矢量图标与截图同步至 website/public/assets/；
+ * 2. 将仓库权威规范（ARCHITECTURE、MODEL_STANDARD_V2、MODEL_STANDARD、LEXICON_STANDARD_V1、
+ *    RULE_STANDARD_V1、UPDATE_PROTOCOL、SECURITY）单源同步至 website/，
+ *    并将指向仓库内其他文件的相对链接转换为站内路由或 GitHub 规范外链，确保静态站零死链。
  *
  * 许可证：GPL-3.0-or-later
  */
@@ -71,7 +72,7 @@ function syncAssets() {
   }
 }
 
-/** 将仓库内相对路径链接转换为 GitHub 主分支外链 */
+/** 将仓库内相对路径链接转换为站内规范路由或 GitHub 主分支外链 */
 function rewriteRepoLinks(markdown) {
   return markdown
     .replaceAll(
@@ -87,17 +88,79 @@ function rewriteRepoLinks(markdown) {
       `(${GITHUB_REPO}/blob/main/schema/otoha-model-manifest.schema.json)`,
     )
     .replaceAll(
-      "(LICENSE)",
-      `(${GITHUB_REPO}/blob/main/LICENSE)`,
+      "(../schema/otoha-model-manifest-v2.schema.json)",
+      `(${GITHUB_REPO}/blob/main/schema/otoha-model-manifest-v2.schema.json)`,
     )
     .replaceAll(
-      "(NOTICE)",
-      `(${GITHUB_REPO}/blob/main/NOTICE)`,
-    );
+      "(../schema/otoha-lexicon-manifest-v1.schema.json)",
+      `(${GITHUB_REPO}/blob/main/schema/otoha-lexicon-manifest-v1.schema.json)`,
+    )
+    .replaceAll(
+      "(../schema/otoha-rule-manifest-v1.schema.json)",
+      `(${GITHUB_REPO}/blob/main/schema/otoha-rule-manifest-v1.schema.json)`,
+    )
+    .replaceAll("(./MODEL_STANDARD.md)", "(/spec/omp-v1)")
+    .replaceAll("(./MODEL_STANDARD_V2.md)", "(/spec/omp-v2)")
+    .replaceAll("(./LEXICON_STANDARD_V1.md)", "(/spec/olp-v1)")
+    .replaceAll("(./RULE_STANDARD_V1.md)", "(/spec/orp-v1)")
+    .replaceAll(
+      "(./FRONTEND_SESSION_FSM.md)",
+      `(${GITHUB_REPO}/blob/main/docs/FRONTEND_SESSION_FSM.md)`,
+    )
+    .replaceAll("(LICENSE)", `(${GITHUB_REPO}/blob/main/LICENSE)`)
+    .replaceAll("(NOTICE)", `(${GITHUB_REPO}/blob/main/NOTICE)`);
 }
 
 /** 同步权威规范 Markdown，保留头部 Frontmatter 与单源说明提示 */
 const SYNCED_DOCS = [
+  {
+    src: path.join(repoRoot, "docs", "ARCHITECTURE.md"),
+    dst: path.join(websiteRoot, "spec", "architecture.md"),
+    frontmatter: {
+      title: "系统架构与跨平台共享核心",
+      description:
+        "Otoha V2 的零网络物理隔离边界、跨平台 otoha-session C99 ABI 状态机、纯 Rust SIMD 运行时与 OMP/OLP/ORP 模块化资产体系。",
+    },
+    sourceLabel: "docs/ARCHITECTURE.md",
+    extraIntro:
+      `> 本文与仓库 [\`docs/ARCHITECTURE.md\`](${GITHUB_REPO}/blob/main/docs/ARCHITECTURE.md) 单源同步。`,
+  },
+  {
+    src: path.join(repoRoot, "docs", "MODEL_STANDARD_V2.md"),
+    dst: path.join(websiteRoot, "spec", "omp-v2.md"),
+    frontmatter: {
+      title: "OMP v2.0 原生模型包规范",
+      description:
+        "Otoha 模型包标准 v2.0（OMP v2.0）：面向纯 Rust Native SIMD 推理引擎的 W4/W8 量化权重布局、上下文编码器与归档契约。",
+    },
+    sourceLabel: "docs/MODEL_STANDARD_V2.md",
+    extraIntro:
+      `> 本文与仓库 [\`docs/MODEL_STANDARD_V2.md\`](${GITHUB_REPO}/blob/main/docs/MODEL_STANDARD_V2.md) 单源同步。配套 JSON Schema 见 [\`schema/otoha-model-manifest-v2.schema.json\`](${GITHUB_REPO}/blob/main/schema/otoha-model-manifest-v2.schema.json)。`,
+  },
+  {
+    src: path.join(repoRoot, "docs", "LEXICON_STANDARD_V1.md"),
+    dst: path.join(websiteRoot, "spec", "olp-v1.md"),
+    frontmatter: {
+      title: "OLP v1.0 独立词库包规范",
+      description:
+        "Otoha 独立词库包规范（OLP v1.0）：领域专词、方言与专业词表的分层挂载、校验与热更新格式。",
+    },
+    sourceLabel: "docs/LEXICON_STANDARD_V1.md",
+    extraIntro:
+      `> 本文与仓库 [\`docs/LEXICON_STANDARD_V1.md\`](${GITHUB_REPO}/blob/main/docs/LEXICON_STANDARD_V1.md) 单源同步。配套 JSON Schema 见 [\`schema/otoha-lexicon-manifest-v1.schema.json\`](${GITHUB_REPO}/blob/main/schema/otoha-lexicon-manifest-v1.schema.json)。`,
+  },
+  {
+    src: path.join(repoRoot, "docs", "RULE_STANDARD_V1.md"),
+    dst: path.join(websiteRoot, "spec", "orp-v1.md"),
+    frontmatter: {
+      title: "ORP v1.0 可编程规则包规范",
+      description:
+        "Otoha 规则包规范（ORP v1.0）：零副作用离线实用工具箱、日期货币换算、自定义符号与候选增强规则标准。",
+    },
+    sourceLabel: "docs/RULE_STANDARD_V1.md",
+    extraIntro:
+      `> 本文与仓库 [\`docs/RULE_STANDARD_V1.md\`](${GITHUB_REPO}/blob/main/docs/RULE_STANDARD_V1.md) 单源同步。配套 JSON Schema 见 [\`schema/otoha-rule-manifest-v1.schema.json\`](${GITHUB_REPO}/blob/main/schema/otoha-rule-manifest-v1.schema.json)。`,
+  },
   {
     src: path.join(repoRoot, "docs", "MODEL_STANDARD.md"),
     dst: path.join(websiteRoot, "spec", "omp-v1.md"),

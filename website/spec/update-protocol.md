@@ -40,12 +40,13 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 2. 执行离线密码学验签（`ed25519-dalek` 或纯 Rust `pgp` / rPGP；OpenPGP 模式同时校核主指纹与签名子密钥绑定关系，不依赖系统安装 `gpg` 命令）。
 3. 解析 `payload` 为 `CatalogPayload`，核验 `schema_version == 1`。
 4. 防回放降级检查：若 `catalog_seq < last_verified_seq` 则拒绝接受。
-5. 多版本、首选记录与可选特性开关校验：
+5. 多版本、首选记录、官方扩展包与可选特性开关校验：
    - `apps.releases` 中恰好存在一条 `version == apps.preferred_version && preferred == true && !yanked` 的首选记录；
    - `models.releases` 中恰好存在一条 `model_id == models.preferred_model_id && preferred == true && !deprecated` 的首选记录；
+   - 若携带可选 `lexicons.releases`（`.olp`）或 `rules.releases`（`.orp`），按 `lexicon_id` / `rule_id` 唯一校验安全标识（`^[a-z0-9][a-z0-9._-]{1,63}$`）、合法 SemVer 版本、文件后缀（`.olp` / `.orp`）、体积上限（OLP `<= 2560 MiB`，ORP `<= 16 MiB`）、64 位小写 SHA-256 及 ORP 权限枚举白名单（`read_app_context`、`read_surrounding_text`、`read_clock`、`rewrite_commit`）；
    - 所有镜像 URL 和公告外链均必须为 `https://`；
    - 若携带可选 `feature_flags`，仅接受已声明的开关字段并校验合法范围（如 `short_lexicon_only.max_chars` 必须为 `1..=4` 整数，缺省为 `2`）。
-6. 下载资产二次校验：下载 `.omp` 或 Windows `.exe` 时只允许使用已验签目录中的镜像，边下载边计算 SHA-256 并比对精确 `size_bytes`；主镜像失败时按 `priority` 升序自动回退。
+6. 下载资产二次校验：下载 `.omp`、`.olp`、`.orp` 或 Windows `.exe` 时只允许使用已验签目录中的镜像，边下载边计算 SHA-256 并比对精确 `size_bytes`；主镜像失败时按 `priority` 升序自动回退。
 
 ## 3. HTTP 接口定义
 
@@ -68,6 +69,13 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 ```
 
 - `short_lexicon_only`（已退役，仅保留兼容）：早期模型世代用于临时绕过短词神经预测的降级开关。自 `otoha-20261205h` 修复短字词预测起，服务端发布目录统一置为 `false`（让尚未升级的老客户端在下次检查更新时自动关闭短词绕过），新版本客户端已彻底移除该绕过路径与界面，2 字及以上全面走神经网络预测（1 字单音节固定按词库字频排序，不可配置）。
+
+### 3.1.2 官方扩展词库（`lexicons`）与官方规则包（`rules`）
+
+`CatalogPayload` 在保持 `schema_version = 1` 不变的前提下，支持两个可选顶层节 `lexicons`（OLP v1.0，`.olp`）与 `rules`（ORP v1.0，`.orp`），随目录原文一并受离线 Ed25519 / OpenPGP 签名保护；旧版客户端自动忽略这两个字段。
+
+- **按逻辑 ID 唯一**：`lexicons.releases` 按 `lexicon_id` 唯一，`rules.releases` 按 `rule_id` 唯一，每个条目指向该逻辑包的当前官方发布版（带 SemVer `version`）。
+- **安装与自动更新策略**：用户主动安装官方 `.olp` / `.orp` 后自动启用并热挂载到 `otoha-runtime`；在用户开启 `auto_update_packs`（默认 `true`）且已同意检查更新时，后台 `otohactl update tick` 仅对**本地已安装**且兼容、未 `deprecated` 的官方 OLP / ORP 在发现更高 `version` 时自动下载校验并原子覆盖升级（保留原有启用状态与 ORP 参数覆盖）。
 
 ### 3.2 `POST /v1/telemetry/heartbeat`（仅 Opt-in 用户每日至多 1 次）
 

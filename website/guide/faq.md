@@ -1,43 +1,61 @@
 ---
 title: 常见问题与排障
-description: 安装后无模型待机、与小狼毫共存、SmartScreen 提示、Fcitx5 插件检测与模型回滚等常见问题解答。
+description: 解答安装后启用、Fcitx5 插件检测、Electron/QQ 前文边界、与小狼毫共存、SmartScreen 提示及模型回滚等常见问题。
 ---
 
 # 常见问题与排障
 
-## 安装完成后打字没有中文候选
+## Linux 装完后在 Fcitx5 里找不到「Otoha（音羽）」
 
-从 `0.4.0` 开始，Windows 安装包不再内置 60 MiB 模型文件，避免每次程序小更新都要重复下载大体积权重。安装完成后，打开 **Otoha Studio -> 模型管理**：
+按顺序排查四项：
 
-- 在「官方模型库」里下载并启用推荐的 `otoha-20261202y`；
-- 或先从 [官方模型卡](/models/catalog) 下载 `.omp` 文件，再展开「手动导入本地 .omp 模型文件」离线导入。
+1. 确认系统已安装 Fcitx5 `5.1` 及以上版本（`fcitx5 --version`）。
+2. 重载输入法框架让其扫描新插件：X11 下执行 `fcitx5 -r -d`；KDE Wayland 下在系统设置「虚拟键盘」重新选中 Fcitx5 或注销重登。
+3. 若安装时使用了 `--no-sudo`，需要注销并重新登录一次桌面会话，让 `~/.config/environment.d/60-otoha-fcitx5.conf` 生效。
+4. 运行一站式体检确认守护进程与服务状态：
 
-导入激活后立即生效，不需要重启应用或输入法。
+```bash
+otohactl status
+otohactl doctor
+```
+
+## 打字时没有中文候选，或提示未加载模型
+
+当前官方安装包与 Linux 一键脚本均默认预装基础 `.omp` 模型。如果你使用的是精简/纯离线环境或手动清空过模型目录，只需通过以下任一入口重新激活模型，无需重启输入法：
+
+- 在 **Otoha Studio → 模型管理** 点击「下载并启用」推荐模型，或展开「手动导入本地 .omp 模型文件」；
+- 在终端运行：
+
+```bash
+otohactl model import path/to/model.omp --switch
+```
+
+## 为什么在某些聊天软件（如 QQ / Electron 应用）里上下文消歧偶尔不准
+
+部分客户端（尤其是部分 Electron / 自定义输入框）不向输入法框架暴露光标左侧的 `SurroundingText`。在这些应用里，Otoha 只能依赖本地会话环形缓冲（`otoha-session`）维护你刚刚打过的历史句。
+
+如果你在两个不同话题的聊天窗口之间快速切换，或者用鼠标点选修改了中间旧文字，本地缓冲可能残留上一句的旧语境。遇到明显偏题时：
+
+- 按 `Esc` 取消当前预编辑或停顿后继续输入，状态机在连续两次未采纳首选后会自动触发安全阀回落到零上下文；
+- 对不希望保留任何前文或习惯的窗口，可临时执行 `otohactl privacy on` 开启严格隐私模式（ZDR）。
+
+## 如何回滚到旧模型，或防止自动更新覆盖掉自己选的轻量模型
+
+- **回滚**：如果刚发生过模型自动更新，在 **Otoha Studio → 模型管理** 顶部点击「回滚至上一模型」，或在终端运行 `otohactl model rollback`。
+- **防覆盖钉选**：当你手动切换到任意非官方默认模型（例如从高精度版切到 30 MiB 极速 W4 档）时，系统会自动标记为手动钉选，后台检测不会再覆盖你的选择；想重新跟随官方首选时取消钉选或执行 `otohactl model unpin`。
+
+## 低内存设备或笔记本省电场景选哪个模型
+
+优先选择 **V2 Flash `W4All+I4Eng`**（约 `30 MiB` 磁盘体积、单核峰值内存约 `64 MiB`、4 核尾键延迟 `1.07 ms`，综合精度仅比 `W8` 档低 `0.33 pp`）。如果你使用当前发版轨道 `0.4.2-rc.1`，也可在 [官方模型卡](/models/catalog) 对比全部现役包体与延迟参数。
+
+## 关闭 Otoha Studio 窗口后还能正常打字和自动更新吗
+
+可以。输入法前端直接连接后台守护进程 `otoha-runtime`，定时更新由操作系统原生定时器（Linux `otoha-update.timer` / Windows `\OtohaUpdater`）调用 `otohactl update tick` 独立托管。关闭 Studio 窗口默认直接退出进程释放 WebView 内存，不影响打字也不影响定时检测；需要常驻托盘时可在「手感与隐私」中开启。
 
 ## Windows 安装 Otoha 会影响已有的官方小狼毫吗
 
-不会。Windows 版 Otoha 使用 5 组独立的 TSF COM GUID、独立服务 `OtohaWeaselServer.exe`、独立命名管道、独立注册表根键 `Software\Otoha\Weasel` 和独立用户目录 `%APPDATA%\OtohaRime`。安装、升级或卸载都不会触碰官方小狼毫的文件和配置。
+不会。Windows 版 Otoha 使用 5 组独立 TSF COM GUID、独立服务 `OtohaWeaselServer.exe`、独立命名管道、独立注册表根键 `Software\Otoha\Weasel` 和独立目录 `%APPDATA%\OtohaRime`。安装、升级或卸载均不触碰官方小狼毫。
 
 ## Windows 下载安装包时出现 SmartScreen 拦截
 
-目前个人开源项目没有购置商业 EV 代码签名证书，Windows Defender SmartScreen 对新发布的 `.exe` 通常会弹出未知发布者警告。建议先按 [独立核验 SHA-256 与 GPG 签名](/security/verification) 核对文件哈希与 [下载中心](/download) 公布值一致，确认无误后再点「更多信息 -> 仍要运行」。
-
-## Linux 装完 `otoha` 后在 Fcitx5 里找不到「Otoha（音羽）」
-
-按顺序排查三项：
-
-1. 确认已安装 `fcitx5-otoha`，且系统中的 Fcitx5 版本 >= `5.1`；
-2. 重启一次 Fcitx5（例如执行 `fcitx5 -r -d`）让它重新扫描刚安装的插件；
-3. 检查后台守护进程与托管服务是否在运行：`otohactl status` 和 `otohactl doctor`（或 `systemctl --user status otoha-worker.service`）。
-
-## 如何回滚到旧模型，或避免自动升级把轻量模型覆盖掉
-
-在 **Otoha Studio -> 模型管理** 中，如果刚发生过自动模型更新，顶部会显示「回滚至上一模型」按钮。只要你手动切换到任意非默认首选模型（比如从旗舰版切到 30 MiB 轻量版），Studio 就会把它标记为手动钉选，后续后台检测不会再自动切回旗舰版；想恢复自动跟随官方首选时取消钉选即可。
-
-## 关闭 Otoha Studio 窗口后还能打字吗
-
-可以。输入法前端直接和后台的 `otoha-runtime` 守护进程通信，后台定时更新也已由操作系统定时器调用 `otohactl update tick` 独立接管。Otoha Studio 默认在关闭窗口时直接退出以释放 WebView 内存，既不会中断打字也不会中断定时更新检测；如习惯常驻托盘，可在「手感与隐私」中按需开启托盘驻留。
-
-## 老旧电脑或低内存设备选哪个模型
-
-建议选轻量版 `otoha-20261129a-pro.omp`（约 `30.18 MiB`）。体积只有旗舰版的一半左右，内存占用更小，单核延迟 `5.30 ms`，第三方 PD 整句准确率 `81.25%`。对比参数见 [官方 `.omp` 模型卡](/models/catalog)。
+开源项目目前未购置商业 EV 代码签名证书，Windows Defender SmartScreen 对新发布的 `.exe` 通常会弹出未知发布者提示。先按 [独立核验 SHA-256 与 GPG 签名](/security/verification) 核对文件哈希与 [下载中心](/download) 一致，确认无误后再点「更多信息 → 仍要运行」。

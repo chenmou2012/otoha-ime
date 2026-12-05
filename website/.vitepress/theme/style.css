@@ -35,10 +35,11 @@
   --vp-c-brand-3: #115e59;
   --vp-c-brand-soft: #ecfaf8;
 
-  /* 扩展语义 Token（供自定义组件复用） */
+  /* 扩展语义 Token（供自定义组件与图表复用） */
   --otoha-surface: #ffffff;
   --otoha-surface-subtle: #f2f7f7;
   --otoha-surface-strong: #ecfaf8;
+  --otoha-band: #edf3f4;
   --otoha-border: #dce2e6;
   --otoha-border-strong: #c5d1d6;
   --otoha-accent: #0f766e;
@@ -50,7 +51,10 @@
   --otoha-signal: #0f766e;
   --otoha-signal-soft: #ecfaf8;
   --otoha-warning: #b45309;
-  --otoha-warning-soft: rgba(180, 83, 9, 0.1);
+  --otoha-warning-soft: rgba(180, 83, 9, 0.09);
+  --otoha-warning-border: rgba(180, 83, 9, 0.34);
+  --otoha-coral: #c2410c;
+  --otoha-coral-soft: rgba(194, 65, 12, 0.1);
   --otoha-on-accent: #ffffff;
   --otoha-shadow-panel: 0 10px 28px -12px rgba(15, 23, 42, 0.11);
   --otoha-ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -90,18 +94,22 @@
   --otoha-surface: #0e161d;
   --otoha-surface-subtle: #0b1218;
   --otoha-surface-strong: #11303b;
+  --otoha-band: #0b131a;
   --otoha-border: #1e2d38;
-  --otoha-border-strong: #213340;
+  --otoha-border-strong: #253948;
   --otoha-accent: #2dd4bf;
   --otoha-accent-hover: #5eead4;
   --otoha-accent-text: #2dd4bf;
   --otoha-accent-teal: #67b8b0;
   --otoha-accent-soft: #11303b;
-  --otoha-accent-border: #1a4e5a;
+  --otoha-accent-border: #1d5563;
   --otoha-signal: #2dd4bf;
   --otoha-signal-soft: #11303b;
   --otoha-warning: #fbbf24;
   --otoha-warning-soft: rgba(251, 191, 36, 0.12);
+  --otoha-warning-border: rgba(251, 191, 36, 0.36);
+  --otoha-coral: #fb923c;
+  --otoha-coral-soft: rgba(251, 146, 60, 0.13);
   --otoha-on-accent: #05161a;
   --otoha-shadow-panel: 0 18px 40px -16px rgba(0, 0, 0, 0.56);
 
@@ -126,11 +134,13 @@
 html {
   scroll-behavior: smooth;
   scrollbar-gutter: stable;
+  overflow-x: clip;
 }
 
 body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   text-rendering: optimizeLegibility;
+  overflow-x: clip;
 }
 
 a:focus-visible,
@@ -163,8 +173,8 @@ summary:focus-visible {
   letter-spacing: -0.015em;
 }
 
-/* 平板临界宽度（768px–1024px）压缩顶栏间距，防止桌面横排导航横向溢出 */
-@media (min-width: 768px) and (max-width: 1024px) {
+/* 平板临界宽度（768px–1080px）压缩顶栏间距，防止桌面横排导航横向溢出 */
+@media (min-width: 768px) and (max-width: 1080px) {
   .VPNavBar .VPNavBarMenuLink,
   .VPNavBar .VPNavBarMenuGroup .button {
     padding: 0 7px !important;
@@ -172,7 +182,7 @@ summary:focus-visible {
   }
 
   .VPNavBar .VPNavBarSearch {
-    padding-left: 12px !important;
+    padding-left: 10px !important;
   }
 
   .VPNavBar .DocSearch-Button {
@@ -278,7 +288,7 @@ summary:focus-visible {
   height: auto;
   border-radius: 9px;
   border: 1px solid var(--otoha-border-strong);
-  background-color: #ffffff;
+  background-color: var(--otoha-surface);
   box-shadow: var(--otoha-shadow-panel);
 }
 
