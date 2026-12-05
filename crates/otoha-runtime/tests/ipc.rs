@@ -314,3 +314,156 @@ fn real_worker_latest_request_protocol_error_and_peer_permissions() {
     send(&mut stream, json!({"type":"status"}));
     assert_eq!(receive(&mut reader)["model_ready"], true);
 }
+
+#[test]
+fn real_context_v2_t2s_warmup_toggle_and_hysteresis() {
+    let Ok(model) = std::env::var("OTOHA_TEST_MODEL") else {
+        return;
+    };
+    let manifest_text = fs::read_to_string(std::path::Path::new(&model).join("manifest.json"))
+        .unwrap_or_default();
+    if !manifest_text.contains("\"context_v2\"") {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("otoha-ctx-v2-test-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = root.join("worker.sock");
+    let config_path = root.join("config.json");
+    let stats_path = root.join("stats.sqlite3");
+    let learning_path = root.join("user_learning.db");
+    let phrases_path = root.join("user_phrases.json");
+    let keymap_path = root.join("custom_double_pinyin.json");
+    let models_dir = std::path::Path::new(&model).parent().unwrap().to_path_buf();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_otoha-runtime"))
+        .env("OTOHA_CONFIG_PATH", &config_path)
+        .env("OTOHA_STATS_PATH", &stats_path)
+        .env("OTOHA_LEARNING_DB_PATH", &learning_path)
+        .env("OTOHA_USER_PHRASES_PATH", &phrases_path)
+        .env("OTOHA_CUSTOM_KEYMAP_PATH", &keymap_path)
+        .env("OTOHA_MODELS_DIR", &models_dir)
+        .args(["serve", &model, socket.to_str().unwrap()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = Worker(child, root.clone());
+    let begin = Instant::now();
+    while !socket.exists() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    // 1. ContextWarmup 低优先级预热后，简体前文与繁体前文（经 OLEX 单字繁转简）均能稳定消歧
+    send(
+        &mut stream,
+        json!({
+            "type": "context_warmup",
+            "session": 101,
+            "app": "org.kde.kate",
+            "context_before_cursor": "我们在化学实验室里做"
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    send(
+        &mut stream,
+        json!({
+            "type": "compose",
+            "version": 1,
+            "session": 101,
+            "request": 1,
+            "raw": "shiyan",
+            "seg_start": 0,
+            "context_before_cursor": "我们在化学实验室里做"
+        }),
+    );
+    let simp_res = receive(&mut reader);
+    assert!(simp_res["error"].is_null(), "simp compose err: {simp_res}");
+    assert_eq!(simp_res["candidates"][0]["text"], "实验");
+
+    // 繁体前文经 OLEX 单字繁转简后与简体前文得到一致消歧结果
+    send(
+        &mut stream,
+        json!({
+            "type": "compose",
+            "version": 1,
+            "session": 102,
+            "request": 2,
+            "raw": "shiyan",
+            "seg_start": 0,
+            "context_before_cursor": "我們在化學實驗室裡做"
+        }),
+    );
+    let trad_res = receive(&mut reader);
+    assert!(trad_res["error"].is_null(), "trad compose err: {trad_res}");
+    assert_eq!(trad_res["candidates"][0]["text"], "实验");
+
+    // 2. 用户总开关 context_disambiguation_enabled=false 立即回落 0-ctx 并刷新配置镜像
+    send(
+        &mut stream,
+        json!({"type": "update_config", "patch": {"context_disambiguation_enabled": false}}),
+    );
+    let cfg_off = receive(&mut reader);
+    assert_eq!(cfg_off["ok"], true);
+    assert_eq!(cfg_off["config"]["context_disambiguation_enabled"], false);
+
+    // 开关关闭时 context_warmup 静默忽略，compose 仍正常返回非空候选且不报错
+    send(
+        &mut stream,
+        json!({
+            "type": "context_warmup",
+            "session": 101,
+            "context_before_cursor": "请把这批货物的包装拆开检查"
+        }),
+    );
+    send(
+        &mut stream,
+        json!({
+            "type": "compose",
+            "version": 1,
+            "session": 101,
+            "request": 3,
+            "raw": "nihao",
+            "seg_start": 0,
+            "context_before_cursor": "请把这批货物的包装拆开检查"
+        }),
+    );
+    let off_res = receive(&mut reader);
+    assert!(off_res["error"].is_null());
+    assert_eq!(off_res["candidates"][0]["text"], "你好");
+
+    // 恢复开关并连续追加超过 64 字符长文，验证 [48, 64] 迟滞滑窗全流程无异常
+    send(
+        &mut stream,
+        json!({"type": "update_config", "patch": {"context_disambiguation_enabled": true}}),
+    );
+    assert_eq!(receive(&mut reader)["ok"], true);
+
+    let mut long_ctx = String::new();
+    for step in 0..20usize {
+        long_ctx.push_str("今天天气不错");
+        send(
+            &mut stream,
+            json!({
+                "type": "compose",
+                "version": 1,
+                "session": 101,
+                "request": 10 + step,
+                "raw": "shiyan",
+                "seg_start": 0,
+                "context_before_cursor": long_ctx
+            }),
+        );
+        let res = receive(&mut reader);
+        assert!(res["error"].is_null(), "long ctx step {step} err: {res}");
+        assert!(!res["candidates"].as_array().unwrap().is_empty());
+    }
+}

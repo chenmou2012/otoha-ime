@@ -3,17 +3,26 @@
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
+    config::normalize_inference_backend,
     daemon::{
         diagnostics::build_diagnostics,
         state::{ActiveModelMeta, RuntimeState, reply_writer},
     },
-    inference::{LoadedPack, list_models_multi},
+    inference::{LoadedPack, list_models_multi, resolve_backend_mode},
     model_spec::RUNTIME_VERSION,
-    package::store::{find_model_dir_by_id, install_omp_into},
+    package::{
+        pack_store::{
+            install_olp_into, install_orp_into, list_installed_lexicon_packs,
+            list_installed_rule_packs, remove_lexicon_pack, remove_rule_pack,
+        },
+        store::{find_model_dir_by_id, install_omp_into_with_backend},
+    },
     pinyin::{list_builtin_scheme_metas, load_custom_double_pinyin, save_custom_double_pinyin},
     protocol::Message,
+    trace::validate_recipient_public_key,
     user_dict::UserPhraseStore,
 };
+use otoha_protocol::types::TRACE_CONSENT_MANIFEST_VERSION;
 use anyhow::{Result, ensure};
 use serde_json::json;
 use std::{
@@ -34,6 +43,20 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
         Message::ListModels => handle_list_models(shared, writer),
         Message::SwitchModel { model_id } => handle_switch_model(model_id, shared, writer),
         Message::ImportModel { source_path } => handle_import_model(source_path, shared, writer),
+        Message::ListLexiconPacks => handle_list_lexicon_packs(shared, writer),
+        Message::ImportLexiconPack {
+            source_path,
+            auto_enable,
+        } => handle_import_lexicon_pack(source_path, auto_enable, shared, writer),
+        Message::RemoveLexiconPack { lexicon_id } => {
+            handle_remove_lexicon_pack(lexicon_id, shared, writer)
+        }
+        Message::ListRulePacks => handle_list_rule_packs(shared, writer),
+        Message::ImportRulePack {
+            source_path,
+            auto_enable,
+        } => handle_import_rule_pack(source_path, auto_enable, shared, writer),
+        Message::RemoveRulePack { rule_id } => handle_remove_rule_pack(rule_id, shared, writer),
         Message::ListSchemes => handle_list_schemes(shared, writer),
         Message::GetCustomKeymap => handle_get_custom_keymap(shared, writer),
         Message::SaveCustomKeymap { keymap } => handle_save_custom_keymap(keymap, shared, writer),
@@ -45,10 +68,13 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
             );
         }
         Message::SaveUserPhrases { phrases } => match shared.user_phrases.replace_all(phrases) {
-            Ok(saved) => reply_writer(
-                writer,
-                &json!({ "type": "user_phrases", "ok": true, "phrases": saved }),
-            ),
+            Ok(saved) => {
+                shared.clear_all_caches();
+                reply_writer(
+                    writer,
+                    &json!({ "type": "user_phrases", "ok": true, "phrases": saved }),
+                );
+            }
             Err(e) => reply_writer(
                 writer,
                 &json!({ "type": "user_phrases", "ok": false, "error": e.to_string() }),
@@ -232,6 +258,62 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
                 ),
             }
         }
+        Message::GetTraceStatus => {
+            let (_, cfg) = shared.config_store.snapshot();
+            let status = shared.trace_recorder.status(&cfg);
+            reply_writer(
+                writer,
+                &json!({ "type": "trace_status", "ok": true, "status": status }),
+            );
+        }
+        Message::ValidateTracePublicKey { armored_key } => {
+            match validate_recipient_public_key(armored_key.as_bytes()) {
+                Ok(validated) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "validate_trace_public_key",
+                        "ok": true,
+                        "key_info": validated.info,
+                    }),
+                ),
+                Err(e) => reply_writer(
+                    writer,
+                    &json!({
+                        "type": "validate_trace_public_key",
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                ),
+            }
+        }
+        Message::FlushTraceNow => match shared.trace_recorder.flush_blocking() {
+            Ok(()) => {
+                let (_, cfg) = shared.config_store.snapshot();
+                let status = shared.trace_recorder.status(&cfg);
+                reply_writer(
+                    writer,
+                    &json!({ "type": "flush_trace_now", "ok": true, "status": status }),
+                );
+            }
+            Err(e) => reply_writer(
+                writer,
+                &json!({ "type": "flush_trace_now", "ok": false, "error": e.to_string() }),
+            ),
+        },
+        Message::ClearTraceData => match shared.trace_recorder.clear_all_blocking() {
+            Ok(()) => {
+                let (_, cfg) = shared.config_store.snapshot();
+                let status = shared.trace_recorder.status(&cfg);
+                reply_writer(
+                    writer,
+                    &json!({ "type": "clear_trace_data", "ok": true, "status": status }),
+                );
+            }
+            Err(e) => reply_writer(
+                writer,
+                &json!({ "type": "clear_trace_data", "ok": false, "error": e.to_string() }),
+            ),
+        },
         Message::Diagnostics => {
             reply_writer(writer, &build_diagnostics(shared));
         }
@@ -242,8 +324,11 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
         | Message::CommitStats { .. }
         | Message::CommitLearn { .. }
         | Message::KeyTelemetry { .. }
+        | Message::TraceCommit { .. }
         | Message::AppModeEvent { .. }
+        | Message::AppModeManual { .. }
         | Message::Privacy { .. }
+        | Message::ContextWarmup { .. }
         | Message::Shutdown => {}
     }
 }
@@ -271,6 +356,7 @@ fn handle_status<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<
             "vocabulary_version": meta.vocabulary_version,
             "format_version": meta.format_version,
             "step": meta.step,
+            "inference_backend": meta.inference_backend,
             "enabled": cfg.enabled,
             "input_scheme": cfg.input_scheme,
             "scheme_uses_semicolon": cfg.scheme_uses_semicolon,
@@ -279,6 +365,7 @@ fn handle_status<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<
             "stats_enabled": cfg.stats_enabled,
             "learning_enabled": cfg.learning_enabled,
             "privacy_mode": cfg.privacy_mode,
+            "trace_capture_active": cfg.trace_capture_active(),
             "auto_app_mode_enabled": cfg.auto_app_mode_enabled,
             "learning": learning_status,
             "partial_completion_enabled": cfg.partial_completion_enabled,
@@ -307,13 +394,107 @@ fn handle_get_config<W: Write + Send + 'static>(shared: &RuntimeState, writer: &
     );
 }
 
+fn validate_and_enrich_config_patch(
+    next: &mut crate::config::RuntimeConfig,
+    trace_pubkey_updated: bool,
+) -> Result<()> {
+    if trace_pubkey_updated || next.trace_capture.enabled {
+        if next.trace_capture.recipient_public_key.trim().is_empty() {
+            if next.trace_capture.enabled {
+                anyhow::bail!("启用加密输入诊断语料采集前，必须导入合法的 OpenPGP 公钥");
+            }
+            next.trace_capture.recipient_fingerprint.clear();
+            next.trace_capture.recipient_uid.clear();
+            next.trace_capture.recipient_key_alg.clear();
+        } else {
+            let validated =
+                validate_recipient_public_key(next.trace_capture.recipient_public_key.as_bytes())?;
+            next.trace_capture.recipient_public_key = validated.info.armored_public_key;
+            next.trace_capture.recipient_fingerprint = validated.info.fingerprint;
+            next.trace_capture.recipient_uid = validated.info.primary_uid;
+            next.trace_capture.recipient_key_alg = validated.info.encryption_subkey_alg;
+        }
+    }
+    if next.trace_capture.enabled {
+        ensure!(
+            next.trace_capture.consent_manifest_version == TRACE_CONSENT_MANIFEST_VERSION
+                && next.trace_capture.consented_at.is_some(),
+            "启用加密输入诊断语料采集前，必须阅读完整采集清单并完成 10 秒知情确认"
+        );
+    }
+    Ok(())
+}
+
 fn handle_update_config<W: Write + Send + 'static>(
     patch: crate::config::ConfigPatch,
     shared: &RuntimeState,
     writer: &Arc<Mutex<W>>,
 ) {
     let prev = shared.config_store.snapshot().1;
-    match shared.config_store.apply_patch(patch) {
+    let discard_trace_buffer = patch
+        .trace_capture
+        .as_ref()
+        .and_then(|p| p.discard_buffer)
+        .unwrap_or(false);
+    let trace_pubkey_updated = patch
+        .trace_capture
+        .as_ref()
+        .and_then(|p| p.recipient_public_key.as_ref())
+        .is_some();
+
+    // 在触发昂贵的模型推理后端重载与热切换之前，先对配置补丁做预校验，
+    // 防止补丁校验失败时已切换的运行中后端与配置脱节。
+    {
+        let mut preview = prev.clone();
+        preview.apply_patch(patch.clone());
+        if let Err(e) = validate_and_enrich_config_patch(&mut preview, trace_pubkey_updated) {
+            reply_writer(
+                writer,
+                &json!({ "type": "config", "ok": false, "error": e.to_string() }),
+            );
+            return;
+        }
+    }
+
+    let requested_backend = patch
+        .inference_backend
+        .as_deref()
+        .map(normalize_inference_backend);
+    let mut swapped_backend = false;
+    if let Some(ref target_backend) = requested_backend {
+        let meta = shared.snapshot_meta();
+        let needs_reload = meta.ready
+            && !meta.model_id.is_empty()
+            && (target_backend != &prev.inference_backend
+                || target_backend != &meta.inference_backend);
+        if needs_reload {
+            let mode = resolve_backend_mode(Some(target_backend.as_str()));
+            let reload_res = (|| -> Result<ActiveModelMeta> {
+                let target_dir = find_model_dir_by_id(&shared.model_search_dirs, &meta.model_id)
+                    .ok_or_else(|| anyhow::anyhow!("未找到当前模型目录：{}", meta.model_id))?;
+                let pack = LoadedPack::load_with_backend(&target_dir, mode)?;
+                shared.apply_swap_blocking(pack, meta.model_id.clone(), &target_dir)
+            })();
+            match reload_res {
+                Ok(_) => swapped_backend = true,
+                Err(e) => {
+                    reply_writer(
+                        writer,
+                        &json!({
+                            "type": "config",
+                            "ok": false,
+                            "error": format!("切换推理后端失败：{e:#}")
+                        }),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+    match shared
+        .config_store
+        .apply_patch_with(patch, |next| validate_and_enrich_config_patch(next, trace_pubkey_updated))
+    {
         Ok((_ver, _cfg)) => {
             shared.sync_scheme_semicolon_flag();
             shared.sync_decoding_derived_flags();
@@ -321,10 +502,37 @@ fn handle_update_config<W: Write + Send + 'static>(
             if cfg.privacy_mode != prev.privacy_mode {
                 if cfg.privacy_mode {
                     shared.stats_store.flush_pending();
+                    shared.trace_recorder.on_privacy_pause();
                 }
                 shared.learning_store.set_privacy_mode(cfg.privacy_mode);
             }
-            if cfg.enabled != prev.enabled
+            shared
+                .trace_recorder
+                .reconfigure(&cfg, discard_trace_buffer);
+            if cfg.privacy_mode {
+                shared.learning_store.clear_manual_app_modes();
+            } else if cfg.app_mode_overrides != prev.app_mode_overrides {
+                // 面板或 CLI 修改应用固定偏好后，立即清理对应应用的 10 分钟临时留存使其马上生效。
+                for (app, mode) in &cfg.app_mode_overrides {
+                    if prev.app_mode_overrides.get(app) != Some(mode) {
+                        shared.learning_store.evict_manual_app_modes_matching(app);
+                    }
+                }
+                for app in prev.app_mode_overrides.keys() {
+                    if !cfg.app_mode_overrides.contains_key(app) {
+                        shared.learning_store.evict_manual_app_modes_matching(app);
+                    }
+                }
+            }
+            if cfg.enabled_lexicon_packs != prev.enabled_lexicon_packs
+                || cfg.enabled_rule_packs != prev.enabled_rule_packs
+                || cfg.rule_pack_settings != prev.rule_pack_settings
+            {
+                shared.reload_extension_stacks();
+            }
+            if swapped_backend
+                || cfg.inference_backend != prev.inference_backend
+                || cfg.enabled != prev.enabled
                 || cfg.beam_width != prev.beam_width
                 || cfg.effective_beam_width != prev.effective_beam_width
                 || cfg.beam_prune_gap_auto != prev.beam_prune_gap_auto
@@ -335,6 +543,8 @@ fn handle_update_config<W: Write + Send + 'static>(
                 || cfg.fuzzy_pinyin != prev.fuzzy_pinyin
                 || cfg.input_scheme != prev.input_scheme
                 || cfg.learning_enabled != prev.learning_enabled
+                || cfg.context_disambiguation_enabled != prev.context_disambiguation_enabled
+                || cfg.traditional_chinese != prev.traditional_chinese
                 || cfg.privacy_mode != prev.privacy_mode
             {
                 shared.clear_all_caches();
@@ -364,26 +574,265 @@ fn handle_list_models<W: Write + Send + 'static>(shared: &RuntimeState, writer: 
     );
 }
 
+fn handle_list_lexicon_packs<W: Write + Send + 'static>(
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let (_, cfg) = shared.config_store.snapshot();
+    let packs = list_installed_lexicon_packs(&shared.user_lexicons_dir, &cfg.enabled_lexicon_packs);
+    reply_writer(
+        writer,
+        &json!({ "type": "lexicon_packs", "ok": true, "packs": packs }),
+    );
+}
+
+fn handle_import_lexicon_pack<W: Write + Send + 'static>(
+    source_path: String,
+    auto_enable: bool,
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let src = PathBuf::from(&source_path);
+    match install_olp_into(&src, &shared.user_lexicons_dir) {
+        Ok((manifest, dst)) => {
+            let mut enabled_now = false;
+            let (_, cur_cfg) = shared.config_store.snapshot();
+            let already_enabled = cur_cfg
+                .enabled_lexicon_packs
+                .iter()
+                .any(|id| id == &manifest.lexicon_id);
+            if auto_enable && !already_enabled {
+                let mut next_ids = cur_cfg.enabled_lexicon_packs.clone();
+                next_ids.push(manifest.lexicon_id.clone());
+                let patch = crate::config::ConfigPatch {
+                    enabled_lexicon_packs: Some(next_ids),
+                    ..Default::default()
+                };
+                if shared.config_store.apply_patch(patch).is_ok() {
+                    enabled_now = true;
+                }
+            } else {
+                enabled_now = already_enabled;
+            }
+            shared.reload_extension_stacks();
+            let (_, updated_cfg) = shared.config_store.snapshot();
+            let packs = list_installed_lexicon_packs(
+                &shared.user_lexicons_dir,
+                &updated_cfg.enabled_lexicon_packs,
+            );
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "import_lexicon_pack",
+                    "ok": true,
+                    "lexicon_id": manifest.lexicon_id,
+                    "version": manifest.version,
+                    "enabled": enabled_now,
+                    "path": dst.to_string_lossy(),
+                    "packs": packs,
+                }),
+            );
+        }
+        Err(e) => reply_writer(
+            writer,
+            &json!({ "type": "import_lexicon_pack", "ok": false, "error": e.to_string() }),
+        ),
+    }
+}
+
+fn handle_remove_lexicon_pack<W: Write + Send + 'static>(
+    lexicon_id: String,
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let (_, cur_cfg) = shared.config_store.snapshot();
+    if cur_cfg
+        .enabled_lexicon_packs
+        .iter()
+        .any(|id| id == &lexicon_id)
+    {
+        let next_ids: Vec<String> = cur_cfg
+            .enabled_lexicon_packs
+            .into_iter()
+            .filter(|id| id != &lexicon_id)
+            .collect();
+        let _ = shared.config_store.apply_patch(crate::config::ConfigPatch {
+            enabled_lexicon_packs: Some(next_ids),
+            ..Default::default()
+        });
+        shared.reload_extension_stacks();
+    }
+    match remove_lexicon_pack(&shared.user_lexicons_dir, &lexicon_id) {
+        Ok(removed) => {
+            let (_, updated_cfg) = shared.config_store.snapshot();
+            let packs = list_installed_lexicon_packs(
+                &shared.user_lexicons_dir,
+                &updated_cfg.enabled_lexicon_packs,
+            );
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "remove_lexicon_pack",
+                    "ok": true,
+                    "lexicon_id": lexicon_id,
+                    "removed": removed,
+                    "packs": packs,
+                }),
+            );
+        }
+        Err(e) => reply_writer(
+            writer,
+            &json!({ "type": "remove_lexicon_pack", "ok": false, "error": e.to_string() }),
+        ),
+    }
+}
+
+fn handle_list_rule_packs<W: Write + Send + 'static>(
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let (_, cfg) = shared.config_store.snapshot();
+    let health = shared.snapshot_rule_health();
+    let packs = list_installed_rule_packs(
+        &shared.user_rules_dir,
+        &cfg.enabled_rule_packs,
+        &cfg.rule_pack_settings,
+        &health,
+    );
+    reply_writer(
+        writer,
+        &json!({ "type": "rule_packs", "ok": true, "packs": packs }),
+    );
+}
+
+fn handle_import_rule_pack<W: Write + Send + 'static>(
+    source_path: String,
+    auto_enable: bool,
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let src = PathBuf::from(&source_path);
+    match install_orp_into(&src, &shared.user_rules_dir) {
+        Ok((manifest, dst)) => {
+            let mut enabled_now = false;
+            let (_, cur_cfg) = shared.config_store.snapshot();
+            let already_enabled = cur_cfg
+                .enabled_rule_packs
+                .iter()
+                .any(|id| id == &manifest.rule_id);
+            if auto_enable && !already_enabled {
+                let mut next_ids = cur_cfg.enabled_rule_packs.clone();
+                next_ids.push(manifest.rule_id.clone());
+                let patch = crate::config::ConfigPatch {
+                    enabled_rule_packs: Some(next_ids),
+                    ..Default::default()
+                };
+                if shared.config_store.apply_patch(patch).is_ok() {
+                    enabled_now = true;
+                }
+            } else {
+                enabled_now = already_enabled;
+            }
+            shared.reload_extension_stacks();
+            let (_, updated_cfg) = shared.config_store.snapshot();
+            let health = shared.snapshot_rule_health();
+            let packs = list_installed_rule_packs(
+                &shared.user_rules_dir,
+                &updated_cfg.enabled_rule_packs,
+                &updated_cfg.rule_pack_settings,
+                &health,
+            );
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "import_rule_pack",
+                    "ok": true,
+                    "rule_id": manifest.rule_id,
+                    "version": manifest.version,
+                    "enabled": enabled_now,
+                    "path": dst.to_string_lossy(),
+                    "packs": packs,
+                }),
+            );
+        }
+        Err(e) => reply_writer(
+            writer,
+            &json!({ "type": "import_rule_pack", "ok": false, "error": e.to_string() }),
+        ),
+    }
+}
+
+fn handle_remove_rule_pack<W: Write + Send + 'static>(
+    rule_id: String,
+    shared: &RuntimeState,
+    writer: &Arc<Mutex<W>>,
+) {
+    let (_, cur_cfg) = shared.config_store.snapshot();
+    let had_enabled = cur_cfg.enabled_rule_packs.iter().any(|id| id == &rule_id);
+    let had_settings = cur_cfg.rule_pack_settings.contains_key(&rule_id);
+    if had_enabled || had_settings {
+        let mut settings_patch = std::collections::BTreeMap::new();
+        if had_settings {
+            settings_patch.insert(rule_id.clone(), std::collections::BTreeMap::new());
+        }
+        let next_ids: Vec<String> = cur_cfg
+            .enabled_rule_packs
+            .into_iter()
+            .filter(|id| id != &rule_id)
+            .collect();
+        let _ = shared.config_store.apply_patch(crate::config::ConfigPatch {
+            enabled_rule_packs: had_enabled.then_some(next_ids),
+            rule_pack_settings: had_settings.then_some(settings_patch),
+            ..Default::default()
+        });
+        shared.reload_extension_stacks();
+    }
+    match remove_rule_pack(&shared.user_rules_dir, &rule_id) {
+        Ok(removed) => {
+            let (_, updated_cfg) = shared.config_store.snapshot();
+            let health = shared.snapshot_rule_health();
+            let packs = list_installed_rule_packs(
+                &shared.user_rules_dir,
+                &updated_cfg.enabled_rule_packs,
+                &updated_cfg.rule_pack_settings,
+                &health,
+            );
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "remove_rule_pack",
+                    "ok": true,
+                    "rule_id": rule_id,
+                    "removed": removed,
+                    "packs": packs,
+                }),
+            );
+        }
+        Err(e) => reply_writer(
+            writer,
+            &json!({ "type": "remove_rule_pack", "ok": false, "error": e.to_string() }),
+        ),
+    }
+}
+
 fn handle_switch_model<W: Write + Send + 'static>(
     model_id: String,
     shared: &RuntimeState,
     writer: &Arc<Mutex<W>>,
 ) {
-    let safe = !model_id.is_empty()
-        && !model_id.contains('/')
-        && !model_id.contains('\\')
-        && !model_id.contains("..");
-    if !safe {
+    if !crate::package::manifest::is_valid_model_id(&model_id) {
         reply_writer(
             writer,
             &json!({ "type": "switch_model", "ok": false, "error": "非法模型标识" }),
         );
         return;
     }
+    let (_, cfg) = shared.config_store.snapshot();
+    let backend_mode = resolve_backend_mode(Some(cfg.inference_backend.as_str()));
     let result = (|| -> Result<ActiveModelMeta> {
         let target_dir = find_model_dir_by_id(&shared.model_search_dirs, &model_id)
             .ok_or_else(|| anyhow::anyhow!("未找到指定模型目录：{model_id}"))?;
-        let pack = LoadedPack::load(&target_dir)?;
+        let pack = LoadedPack::load_with_backend(&target_dir, backend_mode)?;
         shared.apply_swap_blocking(pack, model_id.clone(), &target_dir)
     })();
     match result {
@@ -400,6 +849,7 @@ fn handle_switch_model<W: Write + Send + 'static>(
                 "vocabulary_version": meta.vocabulary_version,
                 "format_version": meta.format_version,
                 "step": meta.step,
+                "inference_backend": meta.inference_backend,
             }),
         ),
         Err(e) => reply_writer(
@@ -420,7 +870,13 @@ fn handle_import_model<W: Write + Send + 'static>(
             src.exists(),
             "所选路径不存在，请提供有效的 .omp 模型包文件或解压后的 OMP 模型目录"
         );
-        let (pack, model_id, dst) = install_omp_into(&src, &shared.user_models_dir)?;
+        let (_, cfg) = shared.config_store.snapshot();
+        let backend_mode = resolve_backend_mode(Some(cfg.inference_backend.as_str()));
+        let (pack, model_id, dst) = install_omp_into_with_backend(
+            &src,
+            &shared.user_models_dir,
+            backend_mode,
+        )?;
         let was_standby = !shared.is_model_ready();
         if was_standby {
             shared.apply_swap_blocking(pack, model_id.clone(), &dst)?;
@@ -521,18 +977,39 @@ fn handle_import_user_phrases<W: Write + Send + 'static>(
     };
     next.extend(imported);
     match shared.user_phrases.replace_all(next) {
-        Ok(saved) => reply_writer(
-            writer,
-            &json!({
-                "type": "user_phrases",
-                "ok": true,
-                "imported_count": imported_count,
-                "phrases": saved,
-            }),
-        ),
+        Ok(saved) => {
+            shared.clear_all_caches();
+            reply_writer(
+                writer,
+                &json!({
+                    "type": "user_phrases",
+                    "ok": true,
+                    "imported_count": imported_count,
+                    "phrases": saved,
+                }),
+            );
+        }
         Err(e) => reply_writer(
             writer,
             &json!({ "type": "user_phrases", "ok": false, "error": e.to_string() }),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_and_enrich_config_patch_rejects_missing_key_or_consent() {
+        let mut cfg = crate::config::RuntimeConfig::default();
+        cfg.trace_capture.enabled = true;
+        // 缺少公钥时必须在预校验阶段直接拒绝
+        assert!(validate_and_enrich_config_patch(&mut cfg, false).is_err());
+
+        // 传入非法公钥文本时同样应在预校验阶段拒绝
+        cfg.trace_capture.enabled = false;
+        cfg.trace_capture.recipient_public_key = "not-a-valid-pgp-key".into();
+        assert!(validate_and_enrich_config_patch(&mut cfg, true).is_err());
     }
 }

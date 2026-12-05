@@ -14,10 +14,38 @@ use tar::{Archive, EntryType};
 
 /// Zstandard 标准帧魔数（小端 0xFD2FB528）。
 pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-/// 归档安全门禁：最大条目数、单文件上限与总未压缩字节上限。
+/// 通用 `tar + zstd` 归档安全上限参数（支持 OMP v2.0 / OLP v1.0 / ORP v1.0 分级限额）。
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveLimits {
+    pub max_entries: usize,
+    pub max_single_file_bytes: u64,
+    pub max_total_bytes: u64,
+}
+
+/// OMP v2.0 归档安全上限（兼容 OMP v1.0，支持 100M+ 与科研 FP32 对照包）。
 pub const MAX_ARCHIVE_ENTRIES: usize = 64;
-pub const MAX_SINGLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
-pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_SINGLE_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 1536 * 1024 * 1024;
+
+pub const OMP_ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_entries: MAX_ARCHIVE_ENTRIES,
+    max_single_file_bytes: MAX_SINGLE_FILE_BYTES,
+    max_total_bytes: MAX_TOTAL_UNCOMPRESSED_BYTES,
+};
+
+/// OLP v1.0 词库包安全上限（单文件 <= 2048 MiB，总计 <= 2560 MiB）。
+pub const OLP_ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_entries: 64,
+    max_single_file_bytes: 2048 * 1024 * 1024,
+    max_total_bytes: 2560 * 1024 * 1024,
+};
+
+/// ORP v1.0 规则包安全上限（单文件 <= 4 MiB，总计 <= 16 MiB，最多 128 条目含目录）。
+pub const ORP_ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_entries: 128,
+    max_single_file_bytes: 4 * 1024 * 1024,
+    max_total_bytes: 16 * 1024 * 1024,
+};
 
 /// 判断路径是否为 `.omp`（`tar + zstd`）模型归档文件。
 pub fn is_omp_archive(path: &Path) -> bool {
@@ -60,15 +88,22 @@ fn sanitize_archive_rel_path(path: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
-/// 将 `.omp`（`tar + zstd`）归档流式安全解压到全新空目录 `dest_dir`。
-///
-/// 若归档外包了唯一顶层目录（内含 `manifest.json` 与 `COMPLETE`），将自动剥离该顶层目录。
-pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
-    ensure!(omp_path.is_file(), "归档文件不存在：{}", omp_path.display());
+/// 通用 `tar + zstd` 流式安全解包器（支持 OMP / OLP / ORP 各自限额与防重名覆盖校验）。
+pub fn extract_zstd_tar_to_dir(
+    archive_path: &Path,
+    dest_dir: &Path,
+    limits: ArchiveLimits,
+    label: &str,
+) -> Result<()> {
+    ensure!(
+        archive_path.is_file(),
+        "归档文件不存在：{}",
+        archive_path.display()
+    );
     fs::create_dir_all(dest_dir)?;
 
-    let file = File::open(omp_path)
-        .with_context(|| format!("无法打开 OMP 模型归档：{}", omp_path.display()))?;
+    let file = File::open(archive_path)
+        .with_context(|| format!("无法打开 {label} 归档：{}", archive_path.display()))?;
     let mut reader = BufReader::new(file);
     let decoder = StreamingDecoder::new(&mut reader)
         .map_err(|e| anyhow::anyhow!("无法初始化 Zstandard 解码器：{e}"))?;
@@ -76,19 +111,25 @@ pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
 
     let mut entry_count: usize = 0;
     let mut total_bytes: u64 = 0;
+    // 按小写路径查重，避免在 Windows/macOS 大小写不敏感文件系统上发生重名覆盖
+    let mut seen_files = std::collections::HashSet::<String>::new();
 
-    for entry_res in archive.entries().context("读取 OMP 归档 tar 条目失败")? {
-        let entry = entry_res.context("解析 OMP 归档条目失败")?;
+    for entry_res in archive
+        .entries()
+        .with_context(|| format!("读取 {label} 归档 tar 条目失败"))?
+    {
+        let entry = entry_res.with_context(|| format!("解析 {label} 归档条目失败"))?;
         entry_count += 1;
         ensure!(
-            entry_count <= MAX_ARCHIVE_ENTRIES,
-            "OMP 归档条目数量超过安全上限（最多 {MAX_ARCHIVE_ENTRIES} 项）"
+            entry_count <= limits.max_entries,
+            "{label} 归档条目数量超过安全上限（最多 {} 项）",
+            limits.max_entries
         );
 
         let etype = entry.header().entry_type();
         ensure!(
             matches!(etype, EntryType::Regular | EntryType::Directory),
-            "OMP 归档仅允许普通文件与目录，拒绝条目类型：{:?}",
+            "{label} 归档仅允许普通文件与目录，拒绝条目类型：{:?}",
             etype
         );
 
@@ -104,10 +145,17 @@ pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
             continue;
         }
 
+        let dedup_key = rel.to_string_lossy().to_ascii_lowercase();
+        ensure!(
+            seen_files.insert(dedup_key),
+            "{label} 归档内出现重复文件路径（含大小写冲突）：{}",
+            rel.display()
+        );
+
         let declared_size = entry.size();
         ensure!(
-            declared_size <= MAX_SINGLE_FILE_BYTES,
-            "OMP 归档单文件体积超限：{} ({declared_size} 字节)",
+            declared_size <= limits.max_single_file_bytes,
+            "{label} 归档单文件体积超限：{} ({declared_size} 字节)",
             rel.display()
         );
 
@@ -116,15 +164,15 @@ pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
         }
         let mut out_file = File::create(&target)
             .with_context(|| format!("创建解压目标文件失败：{}", target.display()))?;
-        let remaining_budget = MAX_TOTAL_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
-        let entry_cap = remaining_budget.min(MAX_SINGLE_FILE_BYTES);
+        let remaining_budget = limits.max_total_bytes.saturating_sub(total_bytes);
+        let entry_cap = remaining_budget.min(limits.max_single_file_bytes);
         // 多读 1 字节作为超限哨兵，防止声明长度造假的解压炸弹绕过上限。
         let mut limited = entry.take(entry_cap.saturating_add(1));
         let written = io::copy(&mut limited, &mut out_file)?;
         ensure!(
             written <= entry_cap,
-            "OMP 归档解压总体积超过安全上限（最多 {} MiB）",
-            MAX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024)
+            "{label} 归档解压总体积超过安全上限（最多 {} MiB）",
+            limits.max_total_bytes / (1024 * 1024)
         );
         total_bytes = total_bytes.saturating_add(written);
     }
@@ -140,7 +188,7 @@ pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
             && top_entries[0].join("manifest.json").is_file()
         {
             let inner = top_entries.pop().unwrap();
-            let tmp_inner = dest_dir.join(".omp_unwrap_stage");
+            let tmp_inner = dest_dir.join(format!(".otoha_unwrap_stage-{}", uuid::Uuid::new_v4()));
             fs::rename(&inner, &tmp_inner)?;
             for item in fs::read_dir(&tmp_inner)? {
                 let src = item?.path();
@@ -152,6 +200,13 @@ pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// 将 `.omp`（`tar + zstd`）归档流式安全解压到全新空目录 `dest_dir`。
+///
+/// 若归档外包了唯一顶层目录（内含 `manifest.json` 与 `COMPLETE`），将自动剥离该顶层目录。
+pub fn extract_omp_to_dir(omp_path: &Path, dest_dir: &Path) -> Result<()> {
+    extract_zstd_tar_to_dir(omp_path, dest_dir, OMP_ARCHIVE_LIMITS, "OMP")
 }
 
 /// 临时解包或暂存目录 RAII 守卫：未调用 `persist_to` 时自动清理临时目录。
@@ -262,8 +317,19 @@ impl Drop for StagedModelDir {
 }
 
 fn copy_dir_flat_safe(src: &Path, dst: &Path) -> Result<()> {
+    let mut total_count = 0usize;
+    copy_dir_flat_safe_inner(src, dst, &mut total_count, 0)
+}
+
+fn copy_dir_flat_safe_inner(
+    src: &Path,
+    dst: &Path,
+    total_count: &mut usize,
+    depth: usize,
+) -> Result<()> {
+    const MAX_COPY_DEPTH: usize = 16;
+    ensure!(depth <= MAX_COPY_DEPTH, "模型目录嵌套层级超过安全上限");
     fs::create_dir_all(dst)?;
-    let mut count = 0usize;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let fname = entry.file_name();
@@ -276,12 +342,12 @@ fn copy_dir_flat_safe(src: &Path, dst: &Path) -> Result<()> {
         if ftype.is_symlink() {
             continue;
         }
-        count += 1;
-        ensure!(count <= MAX_ARCHIVE_ENTRIES, "模型目录文件数量超限");
+        *total_count += 1;
+        ensure!(*total_count <= MAX_ARCHIVE_ENTRIES, "模型目录文件数量超限");
         let from = entry.path();
         let to = dst.join(fname);
         if ftype.is_dir() {
-            copy_dir_flat_safe(&from, &to)?;
+            copy_dir_flat_safe_inner(&from, &to, total_count, depth + 1)?;
         } else if ftype.is_file() {
             fs::copy(&from, &to)?;
         }
@@ -423,6 +489,121 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty(), "不应残留临时目录: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_unwrap_stage_name_collision_and_corrupt_archives_safe() {
+        let root = std::env::temp_dir().join(format!("otoha-omp-col-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        // 单顶层外壳目录恰好命名为 `.otoha_unwrap_stage` 时不得自冲突删毁文件
+        let tar_bytes = build_tar(&[
+            (".otoha_unwrap_stage/manifest.json", br#"{"ok":3}"#),
+            (".otoha_unwrap_stage/COMPLETE", b"spec=omp/1.0\n"),
+        ]);
+        let omp_path = root.join("collision.omp");
+        fs::write(&omp_path, wrap_zstd_raw_frame(&tar_bytes)).unwrap();
+        let dst = root.join("out_col");
+        extract_omp_to_dir(&omp_path, &dst).unwrap();
+        assert_eq!(fs::read_to_string(dst.join("manifest.json")).unwrap(), r#"{"ok":3}"#);
+        assert_eq!(fs::read_to_string(dst.join("COMPLETE")).unwrap(), "spec=omp/1.0\n");
+
+        // 畸形与截断归档流模糊测试：须返回 Err 且不 panic
+        let valid_zst = wrap_zstd_raw_frame(&tar_bytes);
+        for cut in [0usize, 2, 4, 8, valid_zst.len() / 2, valid_zst.len() - 1] {
+            let bad = root.join(format!("bad_{cut}.omp"));
+            fs::write(&bad, &valid_zst[..cut]).unwrap();
+            assert!(extract_omp_to_dir(&bad, &root.join(format!("out_bad_{cut}"))).is_err());
+        }
+        let garbage = root.join("garbage.omp");
+        fs::write(&garbage, b"\x28\xB5\x2F\xFD\xFF\xFF\x00\x11\x22\x33").unwrap();
+        assert!(extract_omp_to_dir(&garbage, &root.join("out_garbage")).is_err());
+
+        // 大小写冲突的重复文件路径必须被拦截，防止 Windows/macOS 静默覆盖
+        let ci_dup_tar = build_tar(&[
+            ("manifest.json", br#"{"ok":1}"#),
+            ("Manifest.json", br#"{"ok":2}"#),
+        ]);
+        let ci_omp = root.join("ci_dup.omp");
+        fs::write(&ci_omp, wrap_zstd_raw_frame(&ci_dup_tar)).unwrap();
+        let ci_err = extract_omp_to_dir(&ci_omp, &root.join("out_ci_dup")).unwrap_err();
+        assert!(ci_err.to_string().contains("重复文件路径"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staged_model_dir_lifecycle_is_omp_archive_and_limits_boundaries() {
+        let root = std::env::temp_dir().join(format!("otoha-omp-life-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. is_omp_archive 精确区分 .omp / .tar.zst / 魔数文件 / 普通文本与目录
+        let plain = root.join("readme.txt");
+        fs::write(&plain, b"plain text").unwrap();
+        assert!(!is_omp_archive(&plain));
+        assert!(!is_omp_archive(&root));
+
+        let tar_bytes = build_tar(&[("manifest.json", br#"{"ok":1}"#)]);
+        let zst_bytes = wrap_zstd_raw_frame(&tar_bytes);
+        let tar_zst = root.join("model.tar.zst");
+        fs::write(&tar_zst, b"not-zstd-but-ext").unwrap();
+        assert!(is_omp_archive(&tar_zst));
+        let magic_only = root.join("blob.bin");
+        fs::write(&magic_only, &zst_bytes).unwrap();
+        assert!(is_omp_archive(&magic_only));
+
+        // 2. open_for_check 打开已有目录时 Drop 绝不得删除原目录，且拒绝 persist_to；打开 .omp 时 Drop 必须清理临时目录
+        let existing = root.join("existing-model");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(existing.join("COMPLETE"), "spec=omp/1.0\n").unwrap();
+        {
+            let checked = StagedModelDir::open_for_check(&existing).unwrap();
+            assert_eq!(checked.path(), existing.as_path());
+            assert!(checked.persist_to(&root.join("should-fail")).is_err());
+        }
+        assert!(existing.join("COMPLETE").is_file(), "open_for_check 不得删除用户已有目录");
+
+        let omp_file = root.join("pack.omp");
+        fs::write(&omp_file, &zst_bytes).unwrap();
+        let tmp_check_path = {
+            let checked = StagedModelDir::open_for_check(&omp_file).unwrap();
+            assert!(checked.path().join("manifest.json").is_file());
+            checked.path().to_path_buf()
+        };
+        assert!(!tmp_check_path.exists(), "临时解包目录 Drop 后必须自动清理");
+
+        // 3. 路径内含 ':' 或 '\\' 必须拒绝；单文件体积与条目数精确边界（== 允许，+1 拒绝）
+        assert!(sanitize_archive_rel_path(Path::new("a:b")).is_err());
+        assert!(sanitize_archive_rel_path(Path::new("a\\b")).is_err());
+
+        let exact_tar = build_tar(&[("a.bin", b"1234"), ("b.bin", b"5678")]);
+        let exact_omp = root.join("exact.omp");
+        fs::write(&exact_omp, wrap_zstd_raw_frame(&exact_tar)).unwrap();
+        let exact_limits = ArchiveLimits {
+            max_entries: 2,
+            max_single_file_bytes: 4,
+            max_total_bytes: 8,
+        };
+        assert!(extract_zstd_tar_to_dir(&exact_omp, &root.join("exact_ok"), exact_limits, "TEST").is_ok());
+        let too_few_entries = ArchiveLimits { max_entries: 1, ..exact_limits };
+        assert!(extract_zstd_tar_to_dir(&exact_omp, &root.join("exact_e1"), too_few_entries, "TEST").is_err());
+        let too_small_single = ArchiveLimits { max_single_file_bytes: 3, ..exact_limits };
+        assert!(extract_zstd_tar_to_dir(&exact_omp, &root.join("exact_e2"), too_small_single, "TEST").is_err());
+        let too_small_total = ArchiveLimits { max_total_bytes: 7, ..exact_limits };
+        assert!(extract_zstd_tar_to_dir(&exact_omp, &root.join("exact_e3"), too_small_total, "TEST").is_err());
+
+        // 4. copy_dir_flat_safe 忽略残留 .omp-importing-* / .omp-backup-* 临时目录
+        let src_with_tmp = root.join("src-clean");
+        fs::create_dir_all(src_with_tmp.join(".omp-importing-stale")).unwrap();
+        fs::create_dir_all(src_with_tmp.join(".omp-backup-stale")).unwrap();
+        fs::write(src_with_tmp.join("COMPLETE"), "spec=omp/1.0\n").unwrap();
+        let dst_clean = root.join("dst-clean");
+        copy_dir_flat_safe(&src_with_tmp, &dst_clean).unwrap();
+        assert!(dst_clean.join("COMPLETE").is_file());
+        assert!(!dst_clean.join(".omp-importing-stale").exists());
+        assert!(!dst_clean.join(".omp-backup-stale").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -3,10 +3,10 @@
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
-    engine::neural::LoadedPack,
+    engine::neural::{BackendMode, LoadedPack, configured_backend_mode},
     package::{
         archive::{StagedModelDir, is_omp_archive},
-        manifest::read_and_verify_manifest,
+        manifest::{is_valid_model_id, read_and_verify_manifest},
     },
     storage::{default_data_dir, system_models_dirs},
 };
@@ -14,7 +14,6 @@ use anyhow::{Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 pub use crate::storage::update_model_symlink;
@@ -51,6 +50,9 @@ pub fn build_model_search_dirs(user_dir: &Path, extra_dir: Option<&Path>) -> Vec
 
 /// 在多目录模型列表中按优先级定位指定模型包目录。
 pub fn find_model_dir_by_id(search_dirs: &[PathBuf], model_id: &str) -> Option<PathBuf> {
+    if !is_valid_model_id(model_id) {
+        return None;
+    }
     for dir in search_dirs {
         let cand = dir.join(model_id);
         if cand.join("COMPLETE").is_file() && cand.join("manifest.json").is_file() {
@@ -88,8 +90,19 @@ pub fn resolve_model_id_and_dir(model_arg: &Path) -> (String, PathBuf, Option<Pa
     (model_id, extra_dir, symlink_path)
 }
 
-/// 将 `.omp` 归档或本地 OMP 模型目录校验后原子安装到用户受管模型仓库。
+/// 将 `.omp` 归档或本地 OMP 模型目录校验后原子安装到用户受管模型仓库（使用环境默认推理后端）。
 pub fn install_omp_into(src: &Path, user_models_dir: &Path) -> Result<(LoadedPack, String, PathBuf)> {
+    install_omp_into_with_backend(src, user_models_dir, configured_backend_mode())
+}
+
+/// 将 `.omp` 归档或本地 OMP 模型目录按指定推理后端校验并原子安装到用户受管模型仓库。
+///
+/// 在 Windows 上必须先释放暂存目录内已打开的推理句柄，再执行目录重命名，随后从最终目录加载返回。
+pub fn install_omp_into_with_backend(
+    src: &Path,
+    user_models_dir: &Path,
+    backend_mode: BackendMode,
+) -> Result<(LoadedPack, String, PathBuf)> {
     fs::create_dir_all(user_models_dir)?;
     if src.is_dir()
         && src.join("COMPLETE").is_file()
@@ -100,22 +113,19 @@ pub fn install_omp_into(src: &Path, user_models_dir: &Path) -> Result<(LoadedPac
         if let (Ok(src_canon), Ok(dst_canon)) = (fs::canonicalize(src), fs::canonicalize(&dst))
             && src_canon == dst_canon
         {
-            let pack = LoadedPack::load(&dst)?;
+            let pack = LoadedPack::load_with_backend(&dst, backend_mode)?;
             return Ok((pack, m.metadata.model_id, dst));
         }
     }
     let staged = StagedModelDir::stage_for_import(src, user_models_dir)?;
-    let mut pack = LoadedPack::load(staged.path())?;
-    let model_id = pack.model.manifest.metadata.model_id.clone();
-    ensure!(
-        !model_id.is_empty() && !model_id.starts_with('.'),
-        "模型标识不合法：{model_id}"
-    );
+    let model_id = {
+        let verified_pack = LoadedPack::load_with_backend(staged.path(), backend_mode)?;
+        verified_pack.model.manifest.metadata.model_id.clone()
+    };
+    ensure!(is_valid_model_id(&model_id), "模型标识不合法：{model_id}");
     let dst = user_models_dir.join(&model_id);
     staged.persist_to(&dst)?;
-    if let Some(lex_mut) = Arc::get_mut(&mut pack.lexicon) {
-        lex_mut.set_path(dst.join(&pack.model.manifest.lexicon.path));
-    }
+    let pack = LoadedPack::load_with_backend(&dst, backend_mode)?;
     Ok((pack, model_id, dst))
 }
 
@@ -134,7 +144,7 @@ pub fn unpack_pending_omp_in_dir(user_models_dir: &Path) {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .trim_end_matches(".tar");
-        if !stem.is_empty() && user_models_dir.join(stem).join("COMPLETE").is_file() {
+        if is_valid_model_id(stem) && user_models_dir.join(stem).join("COMPLETE").is_file() {
             continue;
         }
         match install_omp_into(&path, user_models_dir) {

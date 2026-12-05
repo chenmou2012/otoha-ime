@@ -4,5 +4,8 @@
 
 pub mod archive;
 pub mod manifest;
+pub mod olp;
+pub mod orp;
+pub mod pack_store;
 pub mod rules;
 pub mod store;

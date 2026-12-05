@@ -1,4 +1,4 @@
-//! `otoha-runtime infer`：标准输入/输出 JSONL 离线推理模式（供批量评测与回归脚本调用）。
+//! `otoha-runtime infer`：标准输入/输出 JSONL 离线推理模式（供批量评测与回归脚本调用，支持可选上下文）。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -20,21 +20,53 @@ pub(super) fn run(model_arg: &Path) -> Result<()> {
             .get("prefix")
             .and_then(|p| p.as_str())
             .map(ToOwned::to_owned);
+        let context: Option<String> = v
+            .get("context")
+            .and_then(|c| c.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let session_id: u64 = v.get("session").and_then(|s| s.as_u64()).unwrap_or(0);
+        let reset_ctx: bool = v
+            .get("reset_context")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        if reset_ctx {
+            model.clear_context_session(session_id);
+        }
         let alternatives: Vec<Vec<String>> = v
             .get("alternatives")
             .and_then(|a| serde_json::from_value(a.clone()).ok())
             .unwrap_or_default();
         let start = Instant::now();
         let output = if alternatives.is_empty() {
-            match model.predict_with_prefix(&py, prefix.as_deref(), || false) {
-                Ok(h) => {
-                    json!({"hypotheses":h,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
+            match model.predict_with_context(
+                session_id,
+                context.as_deref(),
+                &py,
+                None,
+                None,
+                prefix.as_deref(),
+                None,
+                || false,
+            ) {
+                Ok(out) => {
+                    json!({"hypotheses":out.hypotheses,"elapsed_ms":start.elapsed().as_secs_f64()*1000.})
                 }
                 Err(e) => json!({"error":e.to_string()}),
             }
         } else {
-            match model.predict_with_prefix(&py, prefix.as_deref(), || false) {
-                Ok(primary) => {
+            match model.predict_with_context(
+                session_id,
+                context.as_deref(),
+                &py,
+                None,
+                None,
+                prefix.as_deref(),
+                None,
+                || false,
+            ) {
+                Ok(primary_out) => {
+                    let primary = primary_out.hypotheses;
                     let primary_len = py.len();
                     let primary_score = primary.first().map(|h| h.score).unwrap_or(-100.0);
                     let mp_threshold = model.recommended_multipath_threshold();
@@ -44,9 +76,17 @@ pub(super) fn run(model_arg: &Path) -> Result<()> {
                         if alt.len() > primary_len && primary_score >= mp_threshold {
                             continue;
                         }
-                        if let Ok(ah) = model.predict_with_prefix(alt, prefix.as_deref(), || false)
-                        {
-                            paths.push((i + 1, alt.len(), ah));
+                        if let Ok(ah) = model.predict_with_context(
+                            session_id,
+                            context.as_deref(),
+                            alt,
+                            None,
+                            None,
+                            prefix.as_deref(),
+                            None,
+                            || false,
+                        ) {
+                            paths.push((i + 1, alt.len(), ah.hypotheses));
                         }
                     }
                     let merged = if paths.len() == 1 {

@@ -6,4 +6,5 @@ pub mod compose;
 pub mod lexicon;
 pub mod neural;
 pub mod pinyin;
+pub mod rules;
 pub mod tools;

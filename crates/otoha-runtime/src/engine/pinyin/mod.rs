@@ -446,7 +446,7 @@ impl PinyinEngine {
     ) -> Vec<Vec<ParsedSyllable>> {
         let bytes = raw.as_bytes();
         let n = bytes.len();
-        if n == 0 || !bytes.iter().all(|&b| b.is_ascii_lowercase() || b == b'\'') {
+        if n == 0 || n > 256 || !bytes.iter().all(|&b| b.is_ascii_lowercase() || b == b'\'') {
             return Vec::new();
         }
         let mut dp: Vec<Vec<Vec<ParsedSyllable>>> = vec![Vec::new(); n + 1];

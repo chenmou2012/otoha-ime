@@ -4,28 +4,26 @@
 
 use super::{
     LoadedPack, Manifest, PredictOutput,
+    backend::{BackendMode, Seq2SeqBackend},
+    context::ContextRuntime,
     engram::{
-        add_slices_into, dual_modal_hashes_into, encoder_hashes_into, gather_rows, hashes_into,
+        add_slices_into, dual_modal_hashes_into, encoder_hashes_into, hashes_into,
         project_lm_head_multi_beam,
     },
+    profile::{self, ProfileBucket},
     scratch::{LmHead, Scratch},
 };
 use crate::{
+    engine::rules::OrpDecodeBiasPlan,
     protocol::Hypothesis,
-    storage::learning::{BeamBiasPlan, LearningIndex},
+    storage::{
+        learning::{BeamBiasPlan, LearningIndex},
+        trace::ContextEncoderTrace,
+    },
 };
 use anyhow::{Context, Result, ensure};
-use ort::{
-    session::{Session, SessionInputValue},
-    value::{DynValue, Tensor, TensorRef},
-};
 use pulp::Arch;
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    path::Path,
-    time::Instant,
-};
+use std::{collections::HashMap, path::Path, time::Instant};
 
 const DEFAULT_BEAM_WIDTH: usize = 5;
 
@@ -46,28 +44,29 @@ pub(super) fn configured_beam_width() -> usize {
 
 
 pub struct Model {
-    pub(super) encoder: Session,
-    pub(super) decoder: Session,
+    pub(super) backend: Box<dyn Seq2SeqBackend>,
+    pub(super) context_runtime: Option<ContextRuntime>,
     pub manifest: Manifest,
     pub(super) beam_width: usize,
     pub(super) beam_prune_gap: f32,
+    pub(super) step0_fast_margin: f32,
     pub(super) syllables: HashMap<String, i64>,
     pub(super) token_ids: HashMap<String, usize>,
     pub(super) legal_by_id: Vec<Vec<usize>>,
-    pub(super) cross_names: Vec<String>,
-    pub(super) past_names: Vec<String>,
-    pub(super) present_names: Vec<String>,
-    /// 步 0 复用的空 KV 张量（形状 `[1, heads, 0, head_dim]`），消除每次推理重复分配。
-    pub(super) empty_kv: Tensor<f32>,
     pub(super) lm_head: LmHead,
     pub(super) simd_arch: Arch,
     pub(super) scratch: Scratch,
 }
 
 impl Model {
-    /// 加载 OMP v1.0 模型包并返回神经推理句柄（内部执行完整 OMP 与词库校验）。
+    /// 加载 OMP（v1.0 / v2.0）模型包并返回神经推理句柄（内部执行完整 OMP 与词库校验）。
     pub fn load(dir: &Path) -> Result<Self> {
         Ok(LoadedPack::load(dir)?.model)
+    }
+
+    /// 按显式后端策略加载 OMP（v1.0 / v2.0）模型包并返回神经推理句柄。
+    pub fn load_with_backend(dir: &Path, mode: BackendMode) -> Result<Self> {
+        Ok(LoadedPack::load_with_backend(dir, mode)?.model)
     }
 
     pub fn predict(
@@ -117,6 +116,47 @@ impl Model {
         self.predict_with_bias(py, fuzzy_alts, None, prefix, None, cancelled)
     }
 
+    /// 当前加载的模型包是否启用了 `context_v2` 上下文消歧能力。
+    pub fn supports_context(&self) -> bool {
+        self.context_runtime.is_some()
+    }
+
+    /// 计算给定前文文本对应的 64 位规范指纹（V1 模型或空前文恒返回 `0`）。
+    pub fn context_hash(&self, context_text: Option<&str>) -> u64 {
+        self.context_runtime
+            .as_ref()
+            .map(|rt| rt.context_hash(context_text))
+            .unwrap_or(0)
+    }
+
+    /// 清除并清零指定会话的前文增量 KV 缓存（失焦、提交重置或冷基准测试使用）。
+    pub fn clear_context_session(&mut self, session_id: u64) {
+        if let Some(rt) = self.context_runtime.as_mut() {
+            rt.clear_session(session_id);
+        }
+    }
+
+    /// 当前生效的神经推理后端名称（`"native"` 或 `"ort"`）。
+    pub fn backend_name(&self) -> &'static str {
+        self.backend.name()
+    }
+
+    /// 隐私模式激活或模型热切换时，立即擦除全部会话的前文缓存与后端内部解码缓存。
+    pub fn clear_all_context_caches(&mut self) {
+        if let Some(rt) = self.context_runtime.as_mut() {
+            rt.clear_all_zeroize();
+        }
+        self.backend.clear_caches_zeroize();
+    }
+
+    /// 焦点切入时的异步前文预热：提前将目标前文编入热 KV 槽，不影响非上下文模型。
+    pub fn warmup_context(&mut self, session_id: u64, context_text: &str) -> Result<()> {
+        if let Some(rt) = self.context_runtime.as_mut() {
+            rt.warmup_session_context(session_id, context_text, &self.lm_head)?;
+        }
+        Ok(())
+    }
+
     /// 完整推理入口（支持可选按位置模糊音软先验惩罚与用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
     pub fn predict_with_bias(
         &mut self,
@@ -125,6 +165,73 @@ impl Model {
         fuzzy_penalties: Option<&[f32]>,
         prefix: Option<&str>,
         bias: Option<&BeamBiasPlan>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<PredictOutput> {
+        self.predict_with_context(
+            0,
+            None,
+            py,
+            fuzzy_alts,
+            fuzzy_penalties,
+            prefix,
+            bias,
+            cancelled,
+        )
+    }
+
+    /// 合并外部 OLP v1.0 词库栈声明的 `SEC_EXTRA_LEGAL` 合法读音增补映射（按 `otoha_pinyin_v1` 字符串对齐）。
+    pub fn merge_extra_legal(&mut self, pairs: &[(String, String)]) {
+        for (syl, ch) in pairs {
+            if let Some(&sid) = self.syllables.get(syl)
+                && let Some(&tid) = self.token_ids.get(ch)
+                && tid >= 4
+            {
+                let slot = &mut self.legal_by_id[sid as usize];
+                if !slot.contains(&tid) {
+                    slot.push(tid);
+                }
+            }
+        }
+    }
+
+    /// 完整上下文推理入口：对 `context_v2` 模型自动复用会话级增量 LCP 前文 KV，对 V1 模型零额外开销。
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_with_context(
+        &mut self,
+        session_id: u64,
+        context_text: Option<&str>,
+        py: &[String],
+        fuzzy_alts: Option<&[Vec<String>]>,
+        fuzzy_penalties: Option<&[f32]>,
+        prefix: Option<&str>,
+        bias: Option<&BeamBiasPlan>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<PredictOutput> {
+        self.predict_with_context_and_orp(
+            session_id,
+            context_text,
+            py,
+            fuzzy_alts,
+            fuzzy_penalties,
+            prefix,
+            bias,
+            None,
+            cancelled,
+        )
+    }
+
+    /// 完整上下文推理入口（叠加一次性 ORP v1.0 `on_decode_bias` 偏置计划；`orp_bias` 为空时零开销）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_with_context_and_orp(
+        &mut self,
+        session_id: u64,
+        context_text: Option<&str>,
+        py: &[String],
+        fuzzy_alts: Option<&[Vec<String>]>,
+        fuzzy_penalties: Option<&[f32]>,
+        prefix: Option<&str>,
+        bias: Option<&BeamBiasPlan>,
+        orp_bias: Option<&OrpDecodeBiasPlan>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<PredictOutput> {
         let c = &self.manifest.config;
@@ -198,47 +305,104 @@ impl Model {
                 .collect()
         });
 
-        let kv_count = 2 * c.decoder_layers;
-        let head_dim = c.hidden / c.heads;
-        let hidden = c.hidden;
-        let engram_cols = self.manifest.engram.bucket_sizes.len();
-
-        // 编码器输出：直接移出 cross_k/v 的 ORT DynValue 零拷贝传递给解码器，仅拷贝 aligned_proj。
-        let cross_vals: Vec<DynValue> = {
-            let src_view = TensorRef::from_array_view(([1usize, seq_len], &self.scratch.ids[..]))?;
-            let mut result = if let Some(ee) = self.manifest.encoder_engram.as_ref() {
-                encoder_hashes_into(&self.scratch.ids, ee, &mut self.scratch.enc_hash_ids);
-                let enc_cols = ee.bucket_sizes.len();
-                let hash_view = TensorRef::from_array_view((
-                    [1usize, seq_len, enc_cols],
-                    &self.scratch.enc_hash_ids[..],
-                ))?;
-                self.encoder.run(ort::inputs![
-                    "source" => src_view,
-                    "encoder_hashes" => hash_view,
-                ])?
-            } else {
-                self.encoder.run(ort::inputs![src_view])?
-            };
-            let (_, aligned_data) = result["aligned_proj"].try_extract_tensor::<f32>()?;
-            self.scratch.aligned_b1.clear();
-            self.scratch.aligned_b1.extend_from_slice(aligned_data);
-            let mut vals = Vec::with_capacity(kv_count);
-            for cname in &self.cross_names {
-                vals.push(
-                    result
-                        .remove(cname.as_str())
-                        .with_context(|| format!("编码器缺少输出张量：{cname}"))?,
-                );
-            }
-            vals
-        };
-
-        for buf in &mut self.scratch.cache {
-            buf.clear();
+        // 若 ORP v1.0 规则层下发了非空偏置计划，在进入束搜索前一次性解析为按步表（绝不在内循环跑脚本）。
+        struct ResolvedOrpStep {
+            biases: Vec<(usize, f32)>,
+            extra_legal: Vec<usize>,
+            ban_tokens: Vec<usize>,
         }
+        let orp_steps: Option<Vec<ResolvedOrpStep>> = orp_bias.filter(|p| !p.is_empty()).map(|p| {
+            let mut steps: Vec<ResolvedOrpStep> = (0..seq_len)
+                .map(|_| ResolvedOrpStep {
+                    biases: Vec::new(),
+                    extra_legal: Vec::new(),
+                    ban_tokens: Vec::new(),
+                })
+                .collect();
+            for ((pos, ch), &delta) in &p.token_biases {
+                if *pos < seq_len
+                    && delta.is_finite()
+                    && let Some(&tid) = self.token_ids.get(ch)
+                    && tid >= 4
+                {
+                    steps[*pos].biases.push((tid, delta.clamp(-8.0, 8.0)));
+                }
+            }
+            for (pos, ch) in &p.extra_legal {
+                if *pos < seq_len
+                    && let Some(&tid) = self.token_ids.get(ch)
+                    && tid >= 4
+                    && !steps[*pos].extra_legal.contains(&tid)
+                {
+                    steps[*pos].extra_legal.push(tid);
+                }
+            }
+            for (pos_opt, ch) in &p.ban_chars {
+                if let Some(&tid) = self.token_ids.get(ch)
+                    && tid >= 4
+                {
+                    match *pos_opt {
+                        None => {
+                            for st in &mut steps {
+                                if !st.ban_tokens.contains(&tid) {
+                                    st.ban_tokens.push(tid);
+                                }
+                            }
+                        }
+                        Some(pos) if pos < seq_len && !steps[pos].ban_tokens.contains(&tid) => {
+                            steps[pos].ban_tokens.push(tid);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            steps
+        });
+
+        let hidden = c.hidden;
+
+        // 若当前为 context_v2 模型，按会话 LCP 状态机更新/复用前文 KV（0 号槽固化 Null-KV）
+        let t_ctx = profile::start_timer();
+        let prepared_ctx = if let Some(ref mut ctx_rt) = self.context_runtime {
+            Some(ctx_rt.prepare_session_context(session_id, context_text, &self.lm_head)?)
+        } else {
+            None
+        };
+        profile::record(ProfileBucket::ContextEnc, t_ctx);
+
+        if let Some(ee) = self.manifest.encoder_engram.as_ref() {
+            encoder_hashes_into(&self.scratch.ids, ee, &mut self.scratch.enc_hash_ids);
+        }
+
+        // RAII 突发窗守卫：确保无论正常完成、被新击键抢占还是报错退出，后端多核池都立即结束突发自旋。
+        struct BurstGuard<'a>(&'a mut dyn Seq2SeqBackend);
+        impl<'a> BurstGuard<'a> {
+            fn enter(b: &'a mut dyn Seq2SeqBackend) -> Self {
+                b.begin_inference_burst();
+                Self(b)
+            }
+        }
+        impl Drop for BurstGuard<'_> {
+            fn drop(&mut self) {
+                self.0.end_inference_burst();
+            }
+        }
+        let backend_guard = BurstGuard::enter(&mut *self.backend);
+
+        // 编码器前向：通过统一后端抽象执行，内部缓存对齐投影与编码端跨注意力 KV。
+        let t_enc = profile::start_timer();
+        let enc_ctx_arg = prepared_ctx.as_ref().map(|p| (p.enc_kvs, p.ctx_slots));
+        backend_guard.0.encode(
+            self.simd_arch,
+            &self.scratch.ids,
+            &self.scratch.enc_hash_ids,
+            enc_ctx_arg,
+        )?;
+        profile::record(ProfileBucket::EncTotal, t_enc);
+
         let beam_width = self.beam_width;
         let prune_gap = self.beam_prune_gap;
+        let step0_fast_margin = self.step0_fast_margin;
         let is_dual_modal =
             self.manifest.engram.mode == "dual_modal" || c.engram_mode == "dual_modal";
         let mut beam_steps_total = 0u64;
@@ -251,8 +415,7 @@ impl Model {
         let mut tokens = Vec::with_capacity(beam_width);
         tokens.push(1usize);
         let mut parents = Vec::with_capacity(beam_width);
-        // 恒等父索引快路径：若上步各束顺序未重排且束宽未变，直接把上步 present KV 零拷贝喂给下步。
-        let mut live_past_kv: Option<Vec<DynValue>> = None;
+        let mut shared_kv_len = 0usize;
 
         // 末尾 <eos> 步仅有一个合法目标，受限 log-softmax 恒为 0，可直接省略。
         for step in 0..seq_len {
@@ -261,96 +424,110 @@ impl Model {
 
             let curr_syl = self.scratch.ids[step];
             self.scratch.hash_ids.clear();
-            for (b, &t) in tokens.iter().enumerate() {
-                let h = &self.scratch.histories[b * seq_len..b * seq_len + step];
-                if is_dual_modal {
-                    dual_modal_hashes_into(
-                        h,
-                        step,
-                        t,
-                        curr_syl,
-                        &self.manifest.engram,
-                        c.engram_heads,
-                        &mut self.scratch.hash_ids,
-                    );
-                } else {
-                    hashes_into(
-                        h,
-                        step,
-                        t,
-                        &self.manifest.engram,
-                        c.engram_max_ngram,
-                        c.engram_heads,
-                        &mut self.scratch.hash_ids,
-                    );
+            if c.engram_layer >= 0 {
+                for (b, &t) in tokens.iter().enumerate() {
+                    let h = &self.scratch.histories[b * seq_len..b * seq_len + step];
+                    if is_dual_modal {
+                        dual_modal_hashes_into(
+                            h,
+                            step,
+                            t,
+                            curr_syl,
+                            &self.manifest.engram,
+                            c.engram_heads,
+                            &mut self.scratch.hash_ids,
+                        );
+                    } else {
+                        hashes_into(
+                            h,
+                            step,
+                            t,
+                            &self.manifest.engram,
+                            c.engram_max_ngram,
+                            c.engram_heads,
+                            &mut self.scratch.hash_ids,
+                        );
+                    }
                 }
             }
 
-            let pointer_scalar = [step as i64];
-            let mut inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> =
-                Vec::with_capacity(3 + 2 * kv_count);
-
-            let aligned_step = &self.scratch.aligned_b1[step * hidden..(step + 1) * hidden];
-            self.scratch.x_buf.resize(width * hidden, 0.0);
-            for (b, &t) in tokens.iter().enumerate() {
-                let tok_emb = &self.lm_head.weights[t * hidden..(t + 1) * hidden];
-                let dst = &mut self.scratch.x_buf[b * hidden..(b + 1) * hidden];
-                add_slices_into(self.simd_arch, tok_emb, aligned_step, dst);
-            }
-            inputs.push((
-                Cow::Borrowed("x"),
-                TensorRef::from_array_view(([width, 1, hidden], &self.scratch.x_buf[..]))?.into(),
-            ));
-            inputs.push((
-                Cow::Borrowed("pointer"),
-                TensorRef::from_array_view(([1usize, 1], &pointer_scalar[..]))?.into(),
-            ));
-            inputs.push((
-                Cow::Borrowed("hashes"),
-                TensorRef::from_array_view((
-                    [width, 1, engram_cols],
-                    &self.scratch.hash_ids[..],
-                ))?
-                .into(),
-            ));
-            for i in 0..kv_count {
-                inputs.push((
-                    Cow::Borrowed(self.cross_names[i].as_str()),
-                    SessionInputValue::from(&cross_vals[i]),
-                ));
-                let past_val: SessionInputValue<'_> = if step == 0 {
-                    SessionInputValue::from(&self.empty_kv)
-                } else if let Some(ref live) = live_past_kv {
-                    SessionInputValue::from(&live[i])
-                } else {
-                    TensorRef::from_array_view((
-                        [width, c.heads, step, head_dim],
-                        &self.scratch.cache[i][..],
-                    ))?
-                    .into()
-                };
-                inputs.push((Cow::Borrowed(self.past_names[i].as_str()), past_val));
+            {
+                let aligned_src = backend_guard.0.aligned_step(step, hidden);
+                self.scratch.x_buf.resize(width * hidden, 0.0);
+                for (b, &t) in tokens.iter().enumerate() {
+                    let tok_emb = &self.lm_head.weights[t * hidden..(t + 1) * hidden];
+                    let dst = &mut self.scratch.x_buf[b * hidden..(b + 1) * hidden];
+                    add_slices_into(self.simd_arch, tok_emb, aligned_src, dst);
+                }
             }
 
-            let mut result = self.decoder.run(inputs)?;
-            if step < prefix_tokens.len() {
-                let forced = prefix_tokens[step];
-                parents.clear();
-                parents.push(0);
-                scores.clear();
-                scores.push(0f32);
-                tokens.clear();
-                tokens.push(forced);
-                self.scratch.histories[step] = forced;
-            } else {
-                let fuzzy_step = fuzzy_unions
-                    .as_ref()
-                    .and_then(|u| u[step].as_deref());
+            // 解码单步执行：在单一 match 分支内完成张量输出投影与非末步 KV 重排，满足借用分离。
+            let mut run_beam_select = |hidden_out: &[f32]| -> Result<()> {
+                if step < prefix_tokens.len() {
+                    let forced = prefix_tokens[step];
+                    parents.clear();
+                    parents.push(0);
+                    scores.clear();
+                    scores.push(0f32);
+                    tokens.clear();
+                    tokens.push(forced);
+                    self.scratch.histories[step] = forced;
+                    return Ok(());
+                }
+                let fuzzy_step = fuzzy_unions.as_ref().and_then(|u| u[step].as_deref());
                 let exact_candidates = &self.legal_by_id[self.scratch.ids[step] as usize];
-                let cand_count = fuzzy_step.map_or(exact_candidates.len(), |f| f.len());
-                ensure!(cand_count > 0, "当前音节无合法汉字候选");
+                let orp_step = orp_steps.as_ref().map(|v| &v[step]);
+                let has_orp_mask = orp_step
+                    .is_some_and(|os| !os.extra_legal.is_empty() || !os.ban_tokens.is_empty());
 
-                let cands_slice: &[usize] = if let Some(fcands) = fuzzy_step {
+                let mut adjusted_fuzzy_flags: Vec<bool> = Vec::new();
+                let cands_slice: &[usize] = if has_orp_mask {
+                    let os = orp_step.unwrap();
+                    self.scratch.cand_tokens.clear();
+                    if let Some(fcands) = fuzzy_step {
+                        for &(t, is_fz) in fcands {
+                            self.scratch.cand_tokens.push(t);
+                            adjusted_fuzzy_flags.push(is_fz);
+                        }
+                    } else {
+                        self.scratch.cand_tokens.extend_from_slice(exact_candidates);
+                    }
+                    for &tid in &os.extra_legal {
+                        if !self.scratch.cand_tokens.contains(&tid) {
+                            self.scratch.cand_tokens.push(tid);
+                            if fuzzy_step.is_some() {
+                                adjusted_fuzzy_flags.push(false);
+                            }
+                        }
+                    }
+                    // ban_chars 优先于 extra_legal；若屏蔽会导致合法集为空则忽略屏蔽以防无解
+                    if !os.ban_tokens.is_empty() {
+                        let kept_count = self
+                            .scratch
+                            .cand_tokens
+                            .iter()
+                            .filter(|t| !os.ban_tokens.contains(t))
+                            .count();
+                        if kept_count > 0 {
+                            let mut w_idx = 0usize;
+                            for r_idx in 0..self.scratch.cand_tokens.len() {
+                                let t = self.scratch.cand_tokens[r_idx];
+                                if !os.ban_tokens.contains(&t) {
+                                    self.scratch.cand_tokens[w_idx] = t;
+                                    if fuzzy_step.is_some() {
+                                        adjusted_fuzzy_flags[w_idx] = adjusted_fuzzy_flags[r_idx];
+                                    }
+                                    w_idx += 1;
+                                }
+                            }
+                            self.scratch.cand_tokens.truncate(w_idx);
+                            if fuzzy_step.is_some() {
+                                adjusted_fuzzy_flags.truncate(w_idx);
+                            }
+                        }
+                    }
+                    &self.scratch.cand_tokens[..]
+                } else if let Some(fcands) = fuzzy_step {
                     self.scratch.cand_tokens.clear();
                     self.scratch
                         .cand_tokens
@@ -359,10 +536,12 @@ impl Model {
                 } else {
                     exact_candidates
                 };
+                let cand_count = cands_slice.len();
+                ensure!(cand_count > 0, "当前音节无合法汉字候选");
 
                 self.scratch.next_cands.clear();
                 self.scratch.next_cands.reserve(width * cand_count);
-                let (_, hidden_out) = result["hidden"].try_extract_tensor::<f32>()?;
+                let t_lm = profile::start_timer();
                 project_lm_head_multi_beam(
                     self.simd_arch,
                     hidden_out,
@@ -374,6 +553,21 @@ impl Model {
                     &mut self.scratch.cand_logits,
                     &mut self.scratch.beam_max_logits,
                 );
+                profile::record(ProfileBucket::LmHead, t_lm);
+                let t_bs = profile::start_timer();
+
+                let orp_step_biases: &[(usize, f32)] =
+                    orp_step.map(|os| os.biases.as_slice()).unwrap_or(&[]);
+                let orp_delta_for = |tok: usize| -> f32 {
+                    if orp_step_biases.is_empty() {
+                        return 0.0;
+                    }
+                    orp_step_biases
+                        .iter()
+                        .find(|&&(bt, _)| bt == tok)
+                        .map(|&(_, d)| d)
+                        .unwrap_or(0.0)
+                };
 
                 let step_fuzzy_pen = fuzzy_penalties
                     .and_then(|p| p.get(step).copied())
@@ -381,41 +575,62 @@ impl Model {
                 for (parent, &parent_score) in scores.iter().enumerate() {
                     let row_logits =
                         &self.scratch.cand_logits[parent * cand_count..(parent + 1) * cand_count];
-                    let max_v = self.scratch.beam_max_logits[parent];
-                    let mut sum_exp = 0f32;
-                    for &v in row_logits {
-                        sum_exp += (v - max_v).exp();
-                    }
-                    let z = sum_exp.ln() + max_v;
+                    let z = self.scratch.beam_max_logits[parent];
                     let base = parent_score - z;
                     if let Some(fcands) = fuzzy_step {
                         if let Some(plan) = bias {
                             let parent_hist =
                                 &self.scratch.histories[parent * seq_len..parent * seq_len + step];
                             let parent_pot = plan.potential(parent_hist);
-                            for (&(t, is_fuzzy_subst), &v) in fcands.iter().zip(row_logits) {
+                            for (ci, (&t, &v)) in cands_slice.iter().zip(row_logits).enumerate() {
+                                let is_fuzzy_subst = if has_orp_mask {
+                                    adjusted_fuzzy_flags[ci]
+                                } else {
+                                    fcands[ci].1
+                                };
                                 let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
                                 let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
-                                self.scratch
-                                    .next_cands
-                                    .push((base + v + delta - pen, parent, t));
+                                self.scratch.next_cands.push((
+                                    base + v + delta + orp_delta_for(t) - pen,
+                                    parent,
+                                    t,
+                                ));
                             }
                         } else {
-                            for (&(t, is_fuzzy_subst), &v) in fcands.iter().zip(row_logits) {
+                            for (ci, (&t, &v)) in cands_slice.iter().zip(row_logits).enumerate() {
+                                let is_fuzzy_subst = if has_orp_mask {
+                                    adjusted_fuzzy_flags[ci]
+                                } else {
+                                    fcands[ci].1
+                                };
                                 let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
-                                self.scratch.next_cands.push((base + v - pen, parent, t));
+                                self.scratch.next_cands.push((
+                                    base + v + orp_delta_for(t) - pen,
+                                    parent,
+                                    t,
+                                ));
                             }
                         }
                     } else if let Some(plan) = bias {
                         let parent_hist =
                             &self.scratch.histories[parent * seq_len..parent * seq_len + step];
                         let parent_pot = plan.potential(parent_hist);
-                        for (&t, &v) in exact_candidates.iter().zip(row_logits) {
+                        for (&t, &v) in cands_slice.iter().zip(row_logits) {
                             let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
-                            self.scratch.next_cands.push((base + v + delta, parent, t));
+                            self.scratch.next_cands.push((
+                                base + v + delta + orp_delta_for(t),
+                                parent,
+                                t,
+                            ));
+                        }
+                    } else if !orp_step_biases.is_empty() {
+                        for (&t, &v) in cands_slice.iter().zip(row_logits) {
+                            self.scratch
+                                .next_cands
+                                .push((base + v + orp_delta_for(t), parent, t));
                         }
                     } else {
-                        for (&t, &v) in exact_candidates.iter().zip(row_logits) {
+                        for (&t, &v) in cands_slice.iter().zip(row_logits) {
                             self.scratch.next_cands.push((base + v, parent, t));
                         }
                     }
@@ -437,15 +652,25 @@ impl Model {
                 if step + 1 < seq_len {
                     let unpruned = self.scratch.next_cands.len();
                     beam_steps_total += unpruned as u64;
-                    if prune_gap > 0.0 && unpruned > 1 {
+                    if unpruned > 1 {
                         let best_score = self.scratch.next_cands[0].0;
-                        let floor = best_score - prune_gap;
-                        let mut kept_n = 1usize;
-                        while kept_n < unpruned && self.scratch.next_cands[kept_n].0 >= floor {
-                            kept_n += 1;
+                        let mut kept_n = unpruned;
+                        if step == 0
+                            && step0_fast_margin > 0.0
+                            && best_score - self.scratch.next_cands[1].0 >= step0_fast_margin
+                        {
+                            kept_n = 1;
+                        } else if prune_gap > 0.0 {
+                            let floor = best_score - prune_gap;
+                            kept_n = 1;
+                            while kept_n < unpruned && self.scratch.next_cands[kept_n].0 >= floor {
+                                kept_n += 1;
+                            }
                         }
-                        beam_steps_pruned += (unpruned - kept_n) as u64;
-                        self.scratch.next_cands.truncate(kept_n);
+                        if kept_n < unpruned {
+                            beam_steps_pruned += (unpruned - kept_n) as u64;
+                            self.scratch.next_cands.truncate(kept_n);
+                        }
                     }
                 }
 
@@ -465,31 +690,59 @@ impl Model {
                     self.scratch.next_histories[dst_off + step] = t;
                 }
                 std::mem::swap(&mut self.scratch.histories, &mut self.scratch.next_histories);
-            }
+                profile::record(ProfileBucket::BeamSelect, t_bs);
+                Ok(())
+            };
 
+            let dec_ctx_arg = prepared_ctx.as_ref().map(|p| (p.dec_kvs, p.ctx_slots));
+            let t_dec = profile::start_timer();
+            let hidden_out = backend_guard.0.decode_step(
+                self.simd_arch,
+                &self.scratch.x_buf,
+                width,
+                step,
+                shared_kv_len,
+                &self.scratch.hash_ids,
+                seq_len,
+                dec_ctx_arg,
+                step < prefix_tokens.len(),
+            )?;
+            profile::record(ProfileBucket::DecTotal, t_dec);
+            run_beam_select(hidden_out)?;
             if step + 1 < seq_len {
-                let is_identity = parents.len() == width
-                    && parents.iter().enumerate().all(|(idx, &p)| idx == p);
-                if is_identity {
-                    let mut next_live = Vec::with_capacity(kv_count);
-                    for pname in &self.present_names {
-                        next_live.push(
-                            result
-                                .remove(pname.as_str())
-                                .with_context(|| format!("解码器缺少输出张量：{pname}"))?,
-                        );
-                    }
-                    live_past_kv = Some(next_live);
+                // 计算下步全部存活束共享的权威 KV 前缀长度（第 0 步输入恒为 <bos>，加历史公共前缀 lcp_hist）。
+                let filled_len = step + 1;
+                let next_width = tokens.len();
+                let next_shared_kv_len = if next_width <= 1 {
+                    filled_len
                 } else {
-                    live_past_kv = None;
-                    let row_stride = c.heads * (step + 1) * head_dim;
-                    for (i, pname) in self.present_names.iter().enumerate() {
-                        let (_, pdata) = result[pname.as_str()].try_extract_tensor::<f32>()?;
-                        gather_rows(pdata, row_stride, &parents, &mut self.scratch.cache[i]);
+                    let mut lcp_hist = filled_len;
+                    let b0 = &self.scratch.histories[0..filled_len];
+                    for b in 1..next_width {
+                        let bh = &self.scratch.histories[b * seq_len..b * seq_len + filled_len];
+                        let mut k = 0usize;
+                        while k < lcp_hist && b0[k] == bh[k] {
+                            k += 1;
+                        }
+                        lcp_hist = k;
+                        if lcp_hist == 0 {
+                            break;
+                        }
                     }
-                }
+                    (lcp_hist + 1).min(filled_len)
+                };
+                let t_re = profile::start_timer();
+                backend_guard.0.reorder_decode_cache(
+                    &parents,
+                    width,
+                    filled_len,
+                    next_shared_kv_len,
+                )?;
+                profile::record(ProfileBucket::DecReorder, t_re);
+                shared_kv_len = next_shared_kv_len;
             }
         }
+        drop(backend_guard);
 
         let hypotheses = (0..scores.len())
             .map(|b| {
@@ -515,6 +768,21 @@ impl Model {
 
     pub fn beam_width(&self) -> usize {
         self.beam_width
+    }
+
+    /// 供加密诊断语料采集导出最近一次因果上下文编码器的输入快照（非 `context_v2` 模型仅回传原文）。
+    pub fn snapshot_context_trace(
+        &self,
+        session_id: u64,
+        context_text: Option<&str>,
+    ) -> ContextEncoderTrace {
+        if let Some(ctx_rt) = &self.context_runtime {
+            ctx_rt.snapshot_trace(session_id, context_text, &self.manifest.tokens)
+        } else {
+            let mut tr = ContextEncoderTrace::default();
+            tr.context_before_cursor = context_text.unwrap_or("").to_owned();
+            tr
+        }
     }
 
     pub fn beam_prune_gap(&self) -> f32 {
@@ -631,9 +899,9 @@ impl Model {
             .as_ref()
             .map(|ee| ee.bucket_sizes.len())
             .unwrap_or(0);
+        self.backend.ensure_beam_capacity(clamped);
         self.scratch = Scratch::new(
             clamped,
-            c.decoder_layers,
             c.max_length,
             c.hidden,
             self.manifest.engram.bucket_sizes.len(),

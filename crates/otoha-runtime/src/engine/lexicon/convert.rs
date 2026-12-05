@@ -3,6 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{KV_REC_SIZE, Lexicon, SectionSlice, read_u16, read_u32};
+use std::collections::HashMap;
 
 impl Lexicon {
     /// 在排序的 KV 段（`S2T_MAP` / `EMOJI_MAP`）上二分查找 UTF-8 键。
@@ -31,6 +32,11 @@ impl Lexicon {
             }
         }
         None
+    }
+
+    /// 在内嵌 `S2T_MAP` 中执行精确键查询（供多层词库栈按最长匹配逐层仲裁，避免低优层局部命中越权截断）。
+    pub(crate) fn lookup_s2t_exact(&self, key: &str) -> Option<&str> {
+        self.kv_lookup(self.sec_s2t, key)
     }
 
     /// 使用内嵌 OpenCC `s2t` 映射表执行最长优先（最长 4 字）简体转繁体。
@@ -74,4 +80,58 @@ impl Lexicon {
         raw.split_whitespace().collect()
     }
 
+    /// 从内嵌 `S2T_MAP` 反向构建轻量单字繁转简表（优先单字项，缺失字再从等长多字项补齐）。
+    pub fn build_single_char_t2s_map(&self) -> HashMap<char, char> {
+        let sec = self.sec_s2t;
+        if sec.item_count == 0 {
+            return HashMap::new();
+        }
+        let bytes = &self.data[..];
+        let mut map = HashMap::with_capacity(sec.item_count / 2);
+        let mut multi_fallback: Vec<(char, char)> = Vec::new();
+        for idx in 0..sec.item_count {
+            let rec = sec.offset + idx * KV_REC_SIZE;
+            let ko = read_u32(bytes, rec) as usize;
+            let kl = read_u16(bytes, rec + 8) as usize;
+            let vo = read_u32(bytes, rec + 4) as usize;
+            let vl = read_u16(bytes, rec + 10) as usize;
+            let simp = self.pool_str(ko, kl);
+            let trad = self.pool_str(vo, vl);
+            let mut sc = simp.chars();
+            let mut tc = trad.chars();
+            match (sc.next(), sc.next(), tc.next(), tc.next()) {
+                (Some(s_ch), None, Some(t_ch), None) => {
+                    if s_ch != t_ch {
+                        map.entry(t_ch).or_insert(s_ch);
+                    }
+                }
+                _ if simp.chars().count() == trad.chars().count() => {
+                    for (s_ch, t_ch) in simp.chars().zip(trad.chars()) {
+                        if s_ch != t_ch {
+                            multi_fallback.push((t_ch, s_ch));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (t_ch, s_ch) in multi_fallback {
+            map.entry(t_ch).or_insert(s_ch);
+        }
+        map
+    }
+
+    /// 按内嵌 `S2T_MAP` 反向单字表将繁体前缀安全归一为简体（懒加载缓存，简体文本无开销）。
+    pub fn convert_t2s_chars(&self, input: &str) -> String {
+        if self.sec_s2t.item_count == 0 || input.is_empty() {
+            return input.to_owned();
+        }
+        let map = self
+            .t2s_cache
+            .get_or_init(|| self.build_single_char_t2s_map());
+        input
+            .chars()
+            .map(|ch| map.get(&ch).copied().unwrap_or(ch))
+            .collect()
+    }
 }

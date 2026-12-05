@@ -83,14 +83,23 @@ impl LexiconRulesOverlay {
             "lexicon.rules_sha256 格式非法"
         );
         let full = dir.join(safe_rel);
-        ensure!(full.is_file(), "缺少经典词库规则文件：{}", rel);
-        let md = fs::metadata(&full)?;
+        let md = fs::symlink_metadata(&full)
+            .with_context(|| format!("缺少经典词库规则文件：{rel}"))?;
         ensure!(
-            md.len() as usize <= MAX_RULES_BYTES,
+            md.file_type().is_file(),
+            "经典词库规则文件必须是普通文件（禁止符号链接或目录）：{rel}"
+        );
+        ensure!(
+            md.len() <= MAX_RULES_BYTES as u64,
             "lexicon_rules.json 超过大小上限（{} 字节）",
             MAX_RULES_BYTES
         );
         let bytes = fs::read(&full)?;
+        ensure!(
+            bytes.len() <= MAX_RULES_BYTES,
+            "lexicon_rules.json 超过大小上限（{} 字节）",
+            MAX_RULES_BYTES
+        );
         let actual_sha = format!("{:x}", Sha256::digest(&bytes));
         ensure!(actual_sha == expected_sha, "经典词库规则文件 SHA-256 校验失败");
 
@@ -144,7 +153,12 @@ impl LexiconRulesOverlay {
                 .filter(|c| c.chars().count() == 1)
                 .collect();
             if !clean.is_empty() {
-                overlay.extra_legal.insert(norm, clean);
+                let entry = overlay.extra_legal.entry(norm).or_default();
+                for ch in clean {
+                    if !entry.contains(&ch) {
+                        entry.push(ch);
+                    }
+                }
             }
         }
         Ok(overlay)
@@ -205,7 +219,9 @@ mod tests {
                 {"pinyin": "ce shi", "text": "局部屏蔽"}
             ],
             "extra_legal": {
-                "gei": ["给"]
+                "gei": ["给"],
+                "lue": ["略"],
+                "lve": ["掠", "略"]
             }
         });
         let raw = serde_json::to_vec_pretty(&rules_json).unwrap();
@@ -232,6 +248,9 @@ mod tests {
         assert!(ov.is_blocked(&["ce".to_owned(), "shi".to_owned()], "局部屏蔽"));
         assert!(!ov.is_blocked(&yinyu, "局部屏蔽"));
         assert_eq!(ov.extra_legal.get("gei").unwrap(), &vec!["给".to_owned()]);
+        let lve = ov.extra_legal.get("lve").unwrap();
+        assert_eq!(lve.len(), 2);
+        assert!(lve.contains(&"略".to_owned()) && lve.contains(&"掠".to_owned()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

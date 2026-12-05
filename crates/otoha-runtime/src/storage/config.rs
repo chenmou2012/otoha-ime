@@ -4,7 +4,8 @@
 
 pub use crate::storage::{default_config_path, default_data_dir};
 pub use otoha_protocol::types::{
-    ConfigPatch, FuzzyPinyinConfig, RuntimeConfig, ToolsConfig, normalize_input_scheme,
+    ConfigPatch, FuzzyPinyinConfig, RuntimeConfig, ToolsConfig, normalize_inference_backend,
+    normalize_input_scheme,
 };
 
 use anyhow::Result;
@@ -25,10 +26,25 @@ pub struct ConfigStore {
 impl ConfigStore {
     pub fn load(path: PathBuf, initial_model_id: String) -> Self {
         let _guard = lock_exclusive(&config_lock_path_for(&path)).ok();
-        let mut cfg = fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<RuntimeConfig>(&b).ok())
-            .unwrap_or_default();
+        let mut cfg = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<RuntimeConfig>(&bytes) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let backup = path.with_file_name(format!("config.json.corrupt.{ts}"));
+                    let _ = fs::rename(&path, &backup);
+                    eprintln!(
+                        "警告：配置文件解析失败（{err}），已备份损坏文件至 {} 并回退默认配置",
+                        backup.display()
+                    );
+                    RuntimeConfig::default()
+                }
+            },
+            Err(_) => RuntimeConfig::default(),
+        };
         cfg.migrate_legacy_decoding_defaults();
         if !initial_model_id.is_empty() {
             cfg.active_model_id = initial_model_id;
@@ -66,33 +82,47 @@ impl ConfigStore {
         }
     }
 
-    /// 刷新由当前活跃模型清单派生出的实际生效解码参数，供 Studio 与 `otohactl` 展示。
+    /// 刷新由当前活跃模型清单派生出的实际生效解码参数与运行中推理后端，供 Studio 与 `otohactl` 展示。
     pub fn sync_decoding_derived_fields(
         &self,
         effective_beam_width: usize,
         model_recommended_beam_width: usize,
         effective_beam_prune_gap: f32,
         effective_second_sentence_margin: f32,
+        effective_inference_backend: String,
     ) {
         let mut g = self.inner.lock().unwrap();
         let changed = g.config.effective_beam_width != effective_beam_width
             || g.config.model_recommended_beam_width != model_recommended_beam_width
             || (g.config.effective_beam_prune_gap - effective_beam_prune_gap).abs() > 1e-5
             || (g.config.effective_second_sentence_margin - effective_second_sentence_margin).abs()
-                > 1e-5;
+                > 1e-5
+            || g.config.effective_inference_backend != effective_inference_backend;
         if changed {
             g.config.effective_beam_width = effective_beam_width;
             g.config.model_recommended_beam_width = model_recommended_beam_width;
             g.config.effective_beam_prune_gap = effective_beam_prune_gap;
             g.config.effective_second_sentence_margin = effective_second_sentence_margin;
+            g.config.effective_inference_backend = effective_inference_backend;
             g.version += 1;
         }
     }
 
     pub fn apply_patch(&self, patch: ConfigPatch) -> Result<(u64, RuntimeConfig)> {
+        self.apply_patch_with(patch, |_| Ok(()))
+    }
+
+    /// 在持锁状态下应用配置补丁并执行业务校验（例如加密采集 OpenPGP 公钥校验与知情确认校验），校验失败则原子回滚不写盘。
+    pub fn apply_patch_with(
+        &self,
+        patch: ConfigPatch,
+        validate_and_enrich: impl FnOnce(&mut RuntimeConfig) -> Result<()>,
+    ) -> Result<(u64, RuntimeConfig)> {
         let mut g = self.inner.lock().unwrap();
         let mut next = g.config.clone();
         next.apply_patch(patch);
+        validate_and_enrich(&mut next)?;
+        next.sanitize();
         let _guard = lock_exclusive(&config_lock_path_for(&self.path))?;
         crate::storage::write_atomic_json_private(&self.path, &next)?;
         g.config = next.clone();

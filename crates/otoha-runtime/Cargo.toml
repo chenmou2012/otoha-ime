@@ -17,8 +17,15 @@ zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 pulp = { version = "0.22", features = ["x86-v4"] }
+rten-gemm = "0.28"
+rten-tensor = "0.28"
+rayon = "1"
 tar = { version = "0.4", default-features = false }
 ruzstd = "0.8"
+pgp = { version = "0.21", default-features = false }
+rand_core = { version = "0.6", features = ["getrandom"] }
+regex = "1"
+rhai = { version = "1", features = ["sync", "serde", "no_time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

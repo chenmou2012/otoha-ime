@@ -3,8 +3,10 @@
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
-    composer::run_compose,
-    daemon::state::{ActiveModelMeta, JobPayload, RuntimeState, reply_superseded, send_json},
+    composer::run_compose_with_extensions,
+    daemon::state::{
+        ActiveModelMeta, Job, JobPayload, RuntimeState, WarmupJob, reply_superseded, send_json,
+    },
     inference::{Model, merge_multi_path_hypotheses_with_penalty},
     protocol::{ComposeResult, ComposedCandidate, Hypothesis, PredictResult, VERSION, validate},
 };
@@ -27,7 +29,36 @@ fn apply_pending_swap(
         shared.clear_all_caches();
         shared.sync_scheme_semicolon_flag();
         shared.sync_decoding_derived_flags();
+        shared.reload_extension_stacks();
         let _ = swap.applied_tx.send(());
+    }
+}
+
+fn apply_pending_context_clears(
+    model: &mut Option<Model>,
+    last_epoch: &mut u64,
+    shared: &RuntimeState,
+) {
+    let cur_epoch = shared.ctx_clear_epoch.load(Ordering::Acquire);
+    if cur_epoch != *last_epoch {
+        *last_epoch = cur_epoch;
+        if let Some(m) = model.as_mut() {
+            m.clear_all_context_caches();
+        }
+        shared.ctx_clear_sessions.lock().unwrap().clear();
+        return;
+    }
+    let pending_sids: Vec<u64> = {
+        let mut q = shared.ctx_clear_sessions.lock().unwrap();
+        if q.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *q)
+    };
+    if let Some(m) = model.as_mut() {
+        for sid in pending_sids {
+            m.clear_context_session(sid);
+        }
     }
 }
 
@@ -37,17 +68,36 @@ pub fn spawn_inference_worker(
     shared: Arc<RuntimeState>,
 ) {
     thread::spawn(move || {
+        let mut last_ctx_clear_epoch = shared.ctx_clear_epoch.load(Ordering::Acquire);
+        enum WorkerTask {
+            Realtime(Box<Job>),
+            Warmup(WarmupJob),
+        }
         loop {
-            let job = {
+            let task = {
                 let (lock, wake) = &*shared.queue;
                 let mut pending = lock.lock().unwrap();
                 loop {
                     if shared.shutdown_flag.load(Ordering::SeqCst) {
                         return;
                     }
-                    apply_pending_swap(&mut model, &mut loaded_meta, &shared);
+                    // 避免在持有队列锁期间嵌套获取活跃包写锁与配置锁：先释放队列锁再执行热切换与前文清理。
+                    let has_swap = shared.pending_swap.lock().unwrap().is_some();
+                    let has_ctx_clear = shared.ctx_clear_epoch.load(Ordering::Acquire)
+                        != last_ctx_clear_epoch
+                        || !shared.ctx_clear_sessions.lock().unwrap().is_empty();
+                    if has_swap || has_ctx_clear {
+                        drop(pending);
+                        apply_pending_swap(&mut model, &mut loaded_meta, &shared);
+                        apply_pending_context_clears(&mut model, &mut last_ctx_clear_epoch, &shared);
+                        pending = lock.lock().unwrap();
+                        continue;
+                    }
                     if let Some(j) = pending.take() {
-                        break j;
+                        break WorkerTask::Realtime(Box::new(j));
+                    }
+                    if let Some(w) = shared.pending_warmup.lock().unwrap().take() {
+                        break WorkerTask::Warmup(w);
                     }
                     pending = wake.wait(pending).unwrap();
                 }
@@ -56,6 +106,23 @@ pub fn spawn_inference_worker(
                 return;
             }
             apply_pending_swap(&mut model, &mut loaded_meta, &shared);
+            apply_pending_context_clears(&mut model, &mut last_ctx_clear_epoch, &shared);
+
+            let job = match task {
+                WorkerTask::Warmup(warmup) => {
+                    let (_, cfg) = shared.config_store.snapshot();
+                    if cfg.enabled
+                        && cfg.context_disambiguation_active()
+                        && let Some(active_model) = model.as_mut()
+                    {
+                        let _ = active_model
+                            .warmup_context(warmup.session, &warmup.context_before_cursor);
+                    }
+                    drop(warmup);
+                    continue;
+                }
+                WorkerTask::Realtime(j) => *j,
+            };
             if job.is_cancelled() {
                 reply_superseded(&job, &shared);
                 continue;
@@ -97,7 +164,11 @@ pub fn spawn_inference_worker(
                                 elapsed_ms: job.received_at.elapsed().as_secs_f64() * 1000.0,
                                 error: Some("no_model".into()),
                                 config_version: Some(cfg_ver),
-                                config: if attach_cfg { Some(cfg) } else { None },
+                                config: if attach_cfg {
+                                    Some(cfg.redacted_for_frontend())
+                                } else {
+                                    None
+                                },
                                 model_version: Some(meta.model_version),
                                 vocabulary_version: Some(meta.vocabulary_version),
                             },
@@ -115,7 +186,11 @@ pub fn spawn_inference_worker(
                                 elapsed_ms: job.received_at.elapsed().as_secs_f64() * 1000.0,
                                 error: Some("no_model".into()),
                                 config_version: Some(cfg_ver),
-                                config: if attach_cfg { Some(cfg) } else { None },
+                                config: if attach_cfg {
+                                    Some(cfg.redacted_for_frontend())
+                                } else {
+                                    None
+                                },
                                 model_version: Some(meta.model_version),
                                 vocabulary_version: Some(meta.vocabulary_version),
                             },
@@ -150,7 +225,11 @@ pub fn spawn_inference_worker(
                                 elapsed_ms: job.received_at.elapsed().as_secs_f64() * 1000.0,
                                 error: Some("lexicon_unavailable".into()),
                                 config_version: Some(cfg_ver),
-                                config: if attach_cfg { Some(cfg) } else { None },
+                                config: if attach_cfg {
+                                    Some(cfg.redacted_for_frontend())
+                                } else {
+                                    None
+                                },
                                 model_version: Some(meta.model_version),
                                 vocabulary_version: Some(meta.vocabulary_version),
                             },
@@ -163,9 +242,11 @@ pub fn spawn_inference_worker(
                     } else {
                         None
                     };
+                    let lex_stack_opt = shared.active_lexicon_stack.read().unwrap().clone();
+                    let rule_stack = shared.active_rule_stack.read().unwrap().clone();
                     let mut lru = shared.cache.lock().unwrap();
                     let mut sess_map = shared.compose_sessions.lock().unwrap();
-                    let outcome = run_compose(
+                    let outcome = run_compose_with_extensions(
                         req,
                         &cfg,
                         job.private,
@@ -176,6 +257,8 @@ pub fn spawn_inference_worker(
                         &active_pack.policy,
                         &shared.user_phrases,
                         learning_guard.as_deref(),
+                        lex_stack_opt.as_ref(),
+                        Some(rule_stack.as_ref()),
                         &mut lru,
                         &mut sess_map,
                         job.received_at,
@@ -223,6 +306,16 @@ pub fn spawn_inference_worker(
                                 .record_shown_top1(req.session, syls, txt.to_owned());
                         }
                     }
+                    if cfg.trace_capture_active() && !job.private {
+                        shared.trace_recorder.on_compose(
+                            req,
+                            &outcome,
+                            &meta,
+                            &cfg,
+                            elapsed_ms,
+                            job.private,
+                        );
+                    }
                     // 优先向客户端回包，再记录零明文聚合遥测数据。
                     send_json(
                         &job.sink,
@@ -241,7 +334,11 @@ pub fn spawn_inference_worker(
                             elapsed_ms,
                             error: None,
                             config_version: Some(cfg_ver),
-                            config: if attach_cfg { Some(cfg) } else { None },
+                            config: if attach_cfg {
+                                Some(cfg.redacted_for_frontend())
+                            } else {
+                                None
+                            },
                             model_version: Some(meta.model_version),
                             vocabulary_version: Some(meta.vocabulary_version),
                         },
@@ -267,6 +364,8 @@ pub fn spawn_inference_worker(
                     let mut steps_total = 0u64;
                     let mut steps_pruned = 0u64;
                     let predict_one = |model: &mut Model,
+                                       session_id: u64,
+                                       effective_ctx: Option<&str>,
                                        py: &[String],
                                        prefix: Option<&str>,
                                        private: bool,
@@ -277,21 +376,35 @@ pub fn spawn_inference_worker(
                                        sp: &mut u64|
                      -> Result<Vec<Hypothesis>> {
                         let no_cache = private || cfg.privacy_mode;
+                        let eff_ctx = if no_cache || !cfg.context_disambiguation_active() {
+                            None
+                        } else {
+                            effective_ctx
+                        };
+                        let ctx_hash = model.context_hash(eff_ctx);
                         if !no_cache
-                            && let Some(hit) = shared.cache.lock().unwrap().get(0, 0, py, prefix)
+                            && let Some(hit) =
+                                shared.cache.lock().unwrap().get(0, 0, ctx_hash, py, prefix)
                         {
                             *any_hit = true;
                             return Ok(hit);
                         }
                         *all_hit = false;
-                        let out = model.predict_with_options(py, None, prefix, || {
-                            job.is_cancelled() || job.received_at.elapsed() > budget
-                        })?;
+                        let out = model.predict_with_context(
+                            session_id,
+                            eff_ctx,
+                            py,
+                            None,
+                            None,
+                            prefix,
+                            None,
+                            || job.is_cancelled() || job.received_at.elapsed() > budget,
+                        )?;
                         *st += out.beam_steps_total;
                         *sp += out.beam_steps_pruned;
                         if !no_cache && !job.is_cancelled() {
                             shared.cache.lock().unwrap().insert(
-                                (0, 0, py.to_vec(), prefix.map(ToOwned::to_owned)),
+                                (0, 0, ctx_hash, py.to_vec(), prefix.map(ToOwned::to_owned)),
                                 out.hypotheses.clone(),
                             );
                         }
@@ -303,6 +416,8 @@ pub fn spawn_inference_worker(
                             let primary_t0 = Instant::now();
                             let primary = predict_one(
                                 active_model,
+                                req.session,
+                                req.context_before_cursor.as_deref(),
                                 &req.pinyin,
                                 req.prefix.as_deref(),
                                 job.private,
@@ -338,6 +453,8 @@ pub fn spawn_inference_worker(
                                 ran_multipath = true;
                                 if let Ok(ah) = predict_one(
                                     active_model,
+                                    req.session,
+                                    req.context_before_cursor.as_deref(),
                                     alt,
                                     req.prefix.as_deref(),
                                     job.private,
@@ -396,7 +513,11 @@ pub fn spawn_inference_worker(
                             elapsed_ms,
                             error,
                             config_version: Some(cfg_ver),
-                            config: if attach_cfg { Some(cfg) } else { None },
+                            config: if attach_cfg {
+                                Some(cfg.redacted_for_frontend())
+                            } else {
+                                None
+                            },
                             model_version: Some(meta.model_version),
                             vocabulary_version: Some(meta.vocabulary_version),
                         },

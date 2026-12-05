@@ -163,22 +163,23 @@ impl Lexicon {
         let mut best: Option<TailCharMatch> = None;
 
         // 4 字词前缀区间扫描：(p3, p2, p1, cand)
-        if n >= 3 {
+        if n >= 3
+            && let (Some(lo_key), Some(hi_key)) = (
+                pack_phrase_key(&[
+                    prev_syl_ids[n - 3],
+                    prev_syl_ids[n - 2],
+                    prev_syl_ids[n - 1],
+                    1,
+                ]),
+                pack_phrase_key(&[
+                    prev_syl_ids[n - 3],
+                    prev_syl_ids[n - 2],
+                    prev_syl_ids[n - 1],
+                    0x7FFF,
+                ]),
+            )
+        {
             let req: String = chars[n - 3..n].iter().collect();
-            let lo_key = pack_phrase_key(&[
-                prev_syl_ids[n - 3],
-                prev_syl_ids[n - 2],
-                prev_syl_ids[n - 1],
-                1,
-            ])
-            .unwrap();
-            let hi_key = pack_phrase_key(&[
-                prev_syl_ids[n - 3],
-                prev_syl_ids[n - 2],
-                prev_syl_ids[n - 1],
-                0x7FFF,
-            ])
-            .unwrap();
             let mut idx = self.phrase_lower_bound(lo_key);
             let mut scanned = 0usize;
             while idx < self.sec_phrases.item_count && scanned < 128 {
@@ -215,8 +216,9 @@ impl Lexicon {
         let req1: String = chars[n - 1..n].iter().collect();
 
         for &cid in tail_syl_ids {
-            if let Some(ref r2) = req2 {
-                let k3 = pack_phrase_key(&[prev_syl_ids[n - 2], prev_syl_ids[n - 1], cid]).unwrap();
+            if let Some(ref r2) = req2
+                && let Some(k3) = pack_phrase_key(&[prev_syl_ids[n - 2], prev_syl_ids[n - 1], cid])
+            {
                 let mut idx = self.phrase_lower_bound(k3);
                 let mut scanned = 0usize;
                 while idx < self.sec_phrases.item_count && scanned < 24 {
@@ -241,29 +243,30 @@ impl Lexicon {
                     scanned += 1;
                 }
             }
-            let k2 = pack_phrase_key(&[prev_syl_ids[n - 1], cid]).unwrap();
-            let mut idx = self.phrase_lower_bound(k2);
-            let mut scanned = 0usize;
-            while idx < self.sec_phrases.item_count && scanned < 24 {
-                let (k, entry) = self.phrase_entry_at(idx);
-                if k != k2 {
-                    break;
-                }
-                if let Some(tail_ch) = entry.text.strip_prefix(req1.as_str())
-                    && tail_ch.chars().count() == 1
-                {
-                    let sc = (entry.weight as f64).ln_1p() + 4.0;
-                    if best.as_ref().is_none_or(|b| sc > b.score) {
-                        best = Some(TailCharMatch {
-                            ch: tail_ch.to_owned(),
-                            syllable_id: cid,
-                            syllable: self.syllable_str(cid).to_owned(),
-                            score: sc,
-                        });
+            if let Some(k2) = pack_phrase_key(&[prev_syl_ids[n - 1], cid]) {
+                let mut idx = self.phrase_lower_bound(k2);
+                let mut scanned = 0usize;
+                while idx < self.sec_phrases.item_count && scanned < 24 {
+                    let (k, entry) = self.phrase_entry_at(idx);
+                    if k != k2 {
+                        break;
                     }
+                    if let Some(tail_ch) = entry.text.strip_prefix(req1.as_str())
+                        && tail_ch.chars().count() == 1
+                    {
+                        let sc = (entry.weight as f64).ln_1p() + 4.0;
+                        if best.as_ref().is_none_or(|b| sc > b.score) {
+                            best = Some(TailCharMatch {
+                                ch: tail_ch.to_owned(),
+                                syllable_id: cid,
+                                syllable: self.syllable_str(cid).to_owned(),
+                                score: sc,
+                            });
+                        }
+                    }
+                    idx += 1;
+                    scanned += 1;
                 }
-                idx += 1;
-                scanned += 1;
             }
         }
         best

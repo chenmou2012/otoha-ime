@@ -3,7 +3,8 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{
-    ComposeLruCache, ComposeOutcome, SessionComposeState, fuzzy_config_mask,
+    ComposeLruCache, ComposeOutcome, SessionComposeState, decode::predict_cached_path,
+    fuzzy_config_mask,
     ranker::{
         annotate_neural_learned_candidates, append_classic_candidates,
         append_rule_boost_candidates, apply_s2t_if_enabled, rank_neural_candidates,
@@ -26,7 +27,10 @@ use crate::{
         learning::{LearnedPhraseRecord, LearningIndex, types::unix_now_secs},
     },
 };
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 /// 按完整前缀音节与未完尾音节候选 ID 集合查询已毕业自学习词条（支持模糊音展开，按偏好分降序去重）。
 fn collect_double_pinyin_learned_tail(
@@ -215,18 +219,24 @@ pub(super) fn compose_empty_paths(
         out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
 }
 
-/// 单音节完整输入走常驻词库单字表 + 提权规则 + 短语/工具快路径。
+/// 单音节完整输入：无前文或 V1 模型走零推理常驻词库快路径；
+/// V2 上下文模型且存在有效前文时，先执行 1 音节上下文神经预测置顶 Top-K 单字，再由词库去重补齐其余同音字。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compose_single_syllable_classic(
     req: &ComposeRequest,
     cfg: &RuntimeConfig,
+    private: bool,
     parsed: &ParseResult,
     target_end: usize,
+    model: &mut Model,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
+    lru: &mut ComposeLruCache,
     user_head: Vec<ComposedCandidate>,
     mut tool_cands: Vec<ToolCandidate>,
+    received_at: Instant,
+    is_cancelled: &impl Fn() -> bool,
     start: Instant,
     out: &mut ComposeOutcome,
 ) {
@@ -244,6 +254,69 @@ pub(super) fn compose_single_syllable_classic(
             target_end,
             rules,
         );
+
+        let no_cache = private || cfg.privacy_mode;
+        let effective_ctx = if no_cache || !cfg.context_disambiguation_active() {
+            None
+        } else {
+            req.context_before_cursor.as_deref()
+        };
+        let ctx_hash = model.context_hash(effective_ctx);
+        if cfg.enabled
+            && !private
+            && !parsed.paths[0].is_empty()
+            && model.supports_context()
+            && ctx_hash != 0
+        {
+            let fuzzy_mask = fuzzy_config_mask(cfg);
+            let preedit = parsed.paths[0][0].pinyin.clone();
+            if let Ok(hyps) = predict_cached_path(
+                req.session,
+                effective_ctx,
+                ctx_hash,
+                &parsed.paths[0],
+                None,
+                Duration::from_millis(80),
+                cfg,
+                no_cache,
+                fuzzy_mask,
+                model,
+                lex,
+                None,
+                lru,
+                received_at,
+                is_cancelled,
+                out,
+            ) {
+                if hyps.len() >= 2 {
+                    out.top1_margin = Some((hyps[0].score - hyps[1].score).max(0.0));
+                }
+                for (idx, h) in hyps.iter().enumerate() {
+                    if h.text.is_empty() || !seen.insert(h.text.clone()) {
+                        continue;
+                    }
+                    out.candidates.push(ComposedCandidate {
+                        text: h.text.clone(),
+                        comment: String::new(),
+                        preedit: preedit.clone(),
+                        start: req.seg_start,
+                        end: target_end,
+                        source: if idx == 0 { "otoha" } else { "otoha_alt" }.into(),
+                        underline_bytes: h.text.len(),
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    });
+                }
+                if cfg.trace_capture_active() && !private {
+                    out.neural_hypotheses = Some(hyps);
+                }
+            }
+            if cfg.trace_capture_active() && !private {
+                out.context_trace = Some(model.snapshot_context_trace(req.session, effective_ctx));
+            }
+        }
+
         append_classic_candidates(
             &mut out.candidates,
             &mut seen,
@@ -461,7 +534,13 @@ pub(super) fn compose_partial_tail(
                 }
             }
         } else {
-            // 多音节 + 未完尾段：仅在启用神经引擎且非隐私上下文时复用神经缓存。
+            // 多音节 + 未完尾段：仅在启用神经引擎、非隐私上下文且开启上下文消歧时注入前文。
+            let effective_ctx = if no_cache || !cfg.context_disambiguation_active() {
+                None
+            } else {
+                req.context_before_cursor.as_deref()
+            };
+            let ctx_hash = model.context_hash(effective_ctx);
             type CachedNeuralSlice = (Vec<Hypothesis>, Vec<Vec<ParsedSyllable>>, usize, bool);
             let neural_cached: Option<CachedNeuralSlice> = if !private && cfg.enabled {
                     if let Some(cached) = session.find_complete_exact(
@@ -469,6 +548,7 @@ pub(super) fn compose_partial_tail(
                         seg_prefix_raw,
                         active_scheme,
                         &req.confirmed,
+                        ctx_hash,
                     ) {
                         Some((
                             cached.hypotheses.clone(),
@@ -503,12 +583,14 @@ pub(super) fn compose_partial_tail(
                             .map(|p| p.fingerprint)
                             .unwrap_or(0)
                             ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                        if let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, None) {
+                        if let Some(hit) = lru.get(fuzzy_mask, bias_fp, ctx_hash, &py_vec, None) {
                             Some((hit, parsed.paths.clone(), parsed.partial_end, true))
                         } else if let Some(fb) = session.find_complete_longest_prefix(
                             req.seg_start,
                             seg_prefix_raw,
                             active_scheme,
+                            &req.confirmed,
+                            ctx_hash,
                         ) {
                             let fb_end = req.seg_start + fb.seg_raw.len();
                             Some((fb.hypotheses.clone(), fb.paths.clone(), fb_end, false))
@@ -519,6 +601,8 @@ pub(super) fn compose_partial_tail(
                         req.seg_start,
                         seg_prefix_raw,
                         active_scheme,
+                        &req.confirmed,
+                        ctx_hash,
                     ) {
                         let fb_end = req.seg_start + fb.seg_raw.len();
                         Some((fb.hypotheses.clone(), fb.paths.clone(), fb_end, false))
@@ -668,17 +752,7 @@ pub(super) fn compose_partial_tail(
             }
         }
 
-        append_classic_candidates(
-            &mut out.candidates,
-            &mut seen,
-            &parsed.paths[0],
-            req.seg_start,
-            cfg,
-            lex,
-            rules,
-            policy,
-            learning,
-        );
+        // 裸关键词工具候选排在首屏缓存/缩写词之后、数十个单字兜底之前，避免双拼奇长英文词（如 lunar/timestamp/hex）被埋到后页
         for tc in tool_cands.drain(..) {
             if seen.insert(tc.text.clone()) {
                 out.candidates.push(ComposedCandidate {
@@ -695,6 +769,17 @@ pub(super) fn compose_partial_tail(
                 });
             }
         }
+        append_classic_candidates(
+            &mut out.candidates,
+            &mut seen,
+            &parsed.paths[0],
+            req.seg_start,
+            cfg,
+            lex,
+            rules,
+            policy,
+            learning,
+        );
         if out.candidates.is_empty() {
             out.candidates.push(ComposedCandidate {
                 text: req.raw.clone(),

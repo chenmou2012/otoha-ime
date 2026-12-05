@@ -5,6 +5,7 @@
 pub mod config;
 pub mod learning;
 pub mod stats;
+pub mod trace;
 pub mod user_phrases;
 
 use anyhow::Result;
@@ -52,7 +53,11 @@ pub fn default_data_dir() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+        let local = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("APPDATA").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| ".".into());
         PathBuf::from(local).join("Otoha")
     }
 }
@@ -102,10 +107,19 @@ pub fn system_models_dirs() -> Vec<PathBuf> {
 pub fn update_model_symlink(link: &Path, target: &Path) {
     #[cfg(unix)]
     {
-        let tmp = link.with_extension("new");
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SYM_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SYM_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = link
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("model");
+        let tmp = link.with_file_name(format!(".{name}.new.{}.{seq}", std::process::id()));
         let _ = fs::remove_file(&tmp);
-        if std::os::unix::fs::symlink(target, &tmp).is_ok() {
-            let _ = fs::rename(&tmp, link);
+        if std::os::unix::fs::symlink(target, &tmp).is_ok()
+            && fs::rename(&tmp, link).is_err()
+        {
+            let _ = fs::remove_file(&tmp);
         }
     }
     #[cfg(windows)]
@@ -184,28 +198,64 @@ pub fn set_private_file_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 原子写入私有 JSON 文件：写入同级 `.json.new` 临时文件并原子替换目标路径。
+/// 原子写入私有 JSON 文件：使用唯一临时文件 + `sync_all` 刷盘后原子替换目标路径。
 pub fn write_atomic_json_private<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    use std::io::Write;
+    use std::{
+        io::Write,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.new");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.tmp.{}.{nanos}.{seq}",
+        std::process::id()
+    ));
     let mut data = serde_json::to_vec_pretty(value)?;
     data.push(b'\n');
     // 在 Unix 上创建文件时直接指定 0600，避免默认 umask 下出现短暂的可读权限窗口。
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&tmp)?;
-    file.write_all(&data)?;
-    file.flush()?;
-    drop(file);
-    set_private_file_permissions(&tmp)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let write_res = (|| -> Result<()> {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(&data)?;
+        file.sync_all()?;
+        drop(file);
+        set_private_file_permissions(&tmp)?;
+        for attempt in 0..5 {
+            match fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if cfg!(windows)
+                        && (e.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(e.raw_os_error(), Some(5) | Some(32)))
+                        && attempt < 4 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
 }

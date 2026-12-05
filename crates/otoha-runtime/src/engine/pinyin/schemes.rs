@@ -367,26 +367,8 @@ pub fn builtin_double_pinyin_defs() -> Vec<DoublePinyinDef> {
     ]
 }
 
-/// 加载用户自定义双拼配置（若文件不存在则以小鹤双拼为初始模板）。
-pub fn load_custom_double_pinyin(path: &Path) -> DoublePinyinDef {
-    if let Ok(bytes) = fs::read(path)
-        && let Ok(mut def) = serde_json::from_slice::<DoublePinyinDef>(&bytes)
-    {
-        def.id = "custom".into();
-        if def.name.trim().is_empty() {
-            def.name = "自定义双拼".into();
-        }
-        return def;
-    }
-    let mut base = builtin_double_pinyin_defs().remove(0);
-    base.id = "custom".into();
-    base.name = "自定义双拼".into();
-    base.description = "用户自定义声母与韵母键位映射方案".into();
-    base
-}
-
-/// 校验并原子保存用户自定义双拼配置。
-pub fn save_custom_double_pinyin(path: &Path, mut def: DoublePinyinDef) -> Result<DoublePinyinDef> {
+/// 归一化并校验用户自定义双拼定义（声母映射键与韵母键均统一为小写并防重复）。
+fn sanitize_custom_double_pinyin(mut def: DoublePinyinDef) -> Result<DoublePinyinDef> {
     def.id = "custom".into();
     if def.name.trim().is_empty() {
         def.name = "自定义双拼".into();
@@ -412,7 +394,73 @@ pub fn save_custom_double_pinyin(path: &Path, mut def: DoublePinyinDef) -> Resul
         keys.sort_unstable();
         keys.dedup();
     }
-    crate::storage::write_atomic_json_private(path, &def)?;
     Ok(def)
+}
+
+/// 加载用户自定义双拼配置（若文件不存在或校验失败，则回退为小鹤双拼模板）。
+pub fn load_custom_double_pinyin(path: &Path) -> DoublePinyinDef {
+    if let Ok(bytes) = fs::read(path)
+        && let Ok(def) = serde_json::from_slice::<DoublePinyinDef>(&bytes)
+        && let Ok(clean) = sanitize_custom_double_pinyin(def)
+    {
+        return clean;
+    }
+    let mut base = builtin_double_pinyin_defs().remove(0);
+    base.id = "custom".into();
+    base.name = "自定义双拼".into();
+    base.description = "用户自定义声母与韵母键位映射方案".into();
+    base
+}
+
+/// 校验并原子保存用户自定义双拼配置。
+pub fn save_custom_double_pinyin(path: &Path, def: DoublePinyinDef) -> Result<DoublePinyinDef> {
+    let clean = sanitize_custom_double_pinyin(def)?;
+    crate::storage::write_atomic_json_private(path, &clean)?;
+    Ok(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn custom_double_pinyin_sanitizes_on_load_and_falls_back_on_invalid_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "otoha_custom_dp_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom.json");
+
+        // 1. 合法但含大写字母与重复键的磁盘文件应在加载期被自动归一化
+        let mut upper = builtin_double_pinyin_defs().remove(0);
+        upper.sh_key = 'U';
+        upper.ch_key = 'I';
+        upper.zh_key = 'V';
+        upper.finals.insert("ing".into(), vec![';', 'Y', 'y']);
+        fs::write(&path, serde_json::to_vec(&upper).unwrap()).unwrap();
+        let loaded = load_custom_double_pinyin(&path);
+        assert_eq!(loaded.sh_key, 'u');
+        assert_eq!(loaded.ch_key, 'i');
+        assert_eq!(loaded.zh_key, 'v');
+        assert_eq!(loaded.finals.get("ing").unwrap(), &vec![';', 'y']);
+
+        // 2. 冲突声母映射（sh_key == ch_key）在保存时拒收、在加载时安全回退默认小鹤模板
+        let mut invalid = builtin_double_pinyin_defs().remove(0);
+        invalid.sh_key = 'u';
+        invalid.ch_key = 'u';
+        assert!(save_custom_double_pinyin(&path, invalid.clone()).is_err());
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let fallback = load_custom_double_pinyin(&path);
+        assert_ne!(fallback.sh_key, fallback.ch_key);
+        assert_eq!(fallback.id, "custom");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 

@@ -12,10 +12,14 @@ use std::{
     path::{Component, Path},
 };
 
-/// 当前运行时实现的 OMP 规范版本。
+/// 当前运行时实现的 OMP v1.0 规范版本。
 pub const OMP_SPEC_VERSION: &str = "1.0";
-/// `COMPLETE` 提交锚点中的规范标识行。
+/// 当前运行时实现的 OMP v2.0 纯原生 SafeTensors 规范版本。
+pub const OMP_SPEC_VERSION_V2: &str = "2.0";
+/// `COMPLETE` 提交锚点中的 OMP v1.0 规范标识行。
 pub const OMP_COMPLETE_SPEC_LINE: &str = "spec=omp/1.0";
+/// `COMPLETE` 提交锚点中的 OMP v2.0 规范标识行。
+pub const OMP_COMPLETE_SPEC_LINE_V2: &str = "spec=omp/2.0";
 /// 当前编译期 `otoha-runtime` 语义化版本号。
 pub const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 当前运行时支持的最高 ONNX Runtime C API 门禁基线。
@@ -28,10 +32,12 @@ pub const MAX_RULES_BYTES: usize = 4 * 1024 * 1024;
 /// 当前运行时具备的标准模型能力标识清单。
 pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "onnx_v2",
+    "omp_v2_safetensors",
     "lm_head_f32",
     "decoder_engram_hanzi",
     "decoder_engram_dual_modal",
     "encoder_engram",
+    "context_v2",
     "olex_v1",
     "lexicon_rules_v1",
 ];
@@ -116,13 +122,14 @@ impl PartialOrd for SemVer {
     }
 }
 
-/// 校验清单内引用的相对路径是否安全（禁止绝对路径、父目录穿越与驱动器前缀）。
+/// 校验清单内引用的相对路径是否安全（禁止首尾空白、双斜杠、绝对路径、父目录穿越与驱动器前缀）。
 pub fn validate_safe_rel_path(rel: &str) -> Result<&Path> {
     let trimmed = rel.trim();
     ensure!(!trimmed.is_empty(), "模型部件路径不能为空");
+    ensure!(rel == trimmed, "模型部件路径不能包含首尾空白：{rel}");
     ensure!(
-        !trimmed.contains('\\') && !trimmed.contains(':'),
-        "模型部件路径必须使用 POSIX 相对路径：{rel}"
+        !trimmed.contains('\\') && !trimmed.contains(':') && !trimmed.contains("//"),
+        "模型部件路径必须使用规范 POSIX 相对路径：{rel}"
     );
     let path = Path::new(trimmed);
     let mut has_normal = false;
@@ -183,11 +190,46 @@ pub struct LmHeadComponentSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextNullKComponentSpec {
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub format: String,
+    pub layers: usize,
+    #[serde(default)]
+    pub layer_order: Vec<String>,
+    pub heads: usize,
+    pub head_dim: usize,
+}
+
+/// OMP v2.0 单文件 SafeTensors 神经权重部件描述。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeightsComponentSpec {
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelComponents {
     pub neural_license: String,
-    pub encoder: OnnxComponentSpec,
-    pub decoder: OnnxComponentSpec,
-    pub lm_head: LmHeadComponentSpec,
+    /// OMP v1.0 ONNX 编码器部件（OMP v2.0 省略）。
+    #[serde(default)]
+    pub encoder: Option<OnnxComponentSpec>,
+    /// OMP v1.0 ONNX 解码器部件（OMP v2.0 省略）。
+    #[serde(default)]
+    pub decoder: Option<OnnxComponentSpec>,
+    #[serde(default)]
+    pub context_encoder: Option<OnnxComponentSpec>,
+    #[serde(default)]
+    pub context_null_k: Option<ContextNullKComponentSpec>,
+    /// OMP v1.0 外部词表输出头（OMP v2.0 内嵌于 `weights.safetensors`）。
+    #[serde(default)]
+    pub lm_head: Option<LmHeadComponentSpec>,
+    /// OMP v2.0 单文件 SafeTensors 权重包（OMP v1.0 省略）。
+    #[serde(default)]
+    pub weights: Option<WeightsComponentSpec>,
 }
 
 fn default_true() -> bool {
@@ -254,22 +296,176 @@ pub struct RecommendedDecoding {
     pub extra_syllable_penalty: Option<f32>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn default_neg_one() -> i32 {
+    -1
+}
+
+fn default_rope_base() -> f32 {
+    10_000.0
+}
+
+fn default_norm_eps() -> f32 {
+    1e-5
+}
+
+fn default_rms_eps() -> f32 {
+    1e-6
+}
+
+fn default_layernorm() -> String {
+    "layernorm".to_owned()
+}
+
+fn default_swiglu() -> String {
+    "swiglu".to_owned()
+}
+
+/// OMP v2.0 编码器显式拓扑声明（`arch.encoder`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncoderArchSpec {
+    pub layers: usize,
+    pub heads: usize,
+    #[serde(default)]
+    pub kv_heads: Option<usize>,
+    pub ffn_dim: usize,
+    #[serde(default = "default_layernorm")]
+    pub norm: String,
+    #[serde(default = "default_swiglu")]
+    pub activation: String,
+    #[serde(default)]
+    pub qk_norm: bool,
+    #[serde(default = "default_true")]
+    pub gated_attention: bool,
+    #[serde(default = "default_true")]
+    pub value_residual: bool,
+    #[serde(default)]
+    pub conv_kernel: usize,
+    #[serde(default)]
+    pub layer_mix: bool,
+    #[serde(default = "default_neg_one")]
+    pub engram_layer: i32,
+}
+
+/// OMP v2.0 解码器显式拓扑声明（`arch.decoder`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecoderArchSpec {
+    pub layers: usize,
+    pub heads: usize,
+    #[serde(default)]
+    pub kv_heads: Option<usize>,
+    pub ffn_dim: usize,
+    #[serde(default = "default_layernorm")]
+    pub norm: String,
+    #[serde(default = "default_swiglu")]
+    pub activation: String,
+    #[serde(default)]
+    pub qk_norm: bool,
+    #[serde(default = "default_true")]
+    pub gated_attention: bool,
+    #[serde(default = "default_true")]
+    pub value_residual: bool,
+    #[serde(default)]
+    pub cross_alignment_radius: usize,
+    #[serde(default = "default_neg_one")]
+    pub engram_layer: i32,
+    #[serde(default)]
+    pub engram_mode: String,
+    #[serde(default)]
+    pub engram_max_ngram: usize,
+    #[serde(default)]
+    pub engram_heads: usize,
+}
+
+/// OMP v2.0 显式架构描述块（`manifest.arch`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OmpV2Arch {
+    pub family: String,
+    pub hidden: usize,
+    pub vocab_size: usize,
+    pub syllable_vocab_size: usize,
+    pub max_length: usize,
+    #[serde(default = "default_rope_base")]
+    pub rope_base: f32,
+    #[serde(default = "default_norm_eps")]
+    pub norm_eps: f32,
+    #[serde(default = "default_rms_eps")]
+    pub rms_eps: f32,
+    pub encoder: EncoderArchSpec,
+    pub decoder: DecoderArchSpec,
+}
+
+impl OmpV2Arch {
+    /// 将 OMP v2.0 显式 `arch` 折叠为运行时内部统一的 `ModelConfig` 视图。
+    pub fn to_model_config(&self) -> ModelConfig {
+        ModelConfig {
+            syllables: self.syllable_vocab_size,
+            tokens: self.vocab_size,
+            hidden: self.hidden,
+            heads: self.encoder.heads,
+            encoder_layers: self.encoder.layers,
+            decoder_layers: self.decoder.layers,
+            max_length: self.max_length,
+            rope_base: self.rope_base,
+            norm_eps: self.norm_eps,
+            rms_eps: self.rms_eps,
+            engram_mode: self.decoder.engram_mode.clone(),
+            engram_layer: self.decoder.engram_layer,
+            engram_max_ngram: self.decoder.engram_max_ngram,
+            engram_heads: self.decoder.engram_heads,
+            encoder_engram_layer: self.encoder.engram_layer,
+            encoder_conv_kernel: self.encoder.conv_kernel,
+            encoder_layer_mix: self.encoder.layer_mix,
+            qk_norm: self.encoder.qk_norm || self.decoder.qk_norm,
+            cross_alignment_radius: self.decoder.cross_alignment_radius,
+            pinyin_constrained_loss: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub syllables: usize,
     pub tokens: usize,
     pub hidden: usize,
     pub heads: usize,
+    #[serde(default)]
+    pub encoder_layers: usize,
     pub decoder_layers: usize,
     pub max_length: usize,
+    #[serde(default = "default_rope_base")]
+    pub rope_base: f32,
+    #[serde(default = "default_norm_eps")]
+    pub norm_eps: f32,
+    #[serde(default = "default_rms_eps")]
+    pub rms_eps: f32,
     #[serde(default)]
     pub engram_mode: String,
+    #[serde(default = "default_neg_one")]
+    pub engram_layer: i32,
     pub engram_max_ngram: usize,
     pub engram_heads: usize,
+    #[serde(default = "default_neg_one")]
+    pub encoder_engram_layer: i32,
+    #[serde(default)]
+    pub encoder_conv_kernel: usize,
+    #[serde(default)]
+    pub encoder_layer_mix: bool,
+    #[serde(default)]
+    pub qk_norm: bool,
+    #[serde(default)]
+    pub cross_alignment_radius: usize,
     pub pinyin_constrained_loss: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EngramSpec {
     #[serde(default)]
     pub mode: String,
@@ -289,30 +485,67 @@ pub struct EncoderEngramSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextSpec {
+    pub ctx_layers: usize,
+    pub ctx_hidden: usize,
+    pub ctx_heads: usize,
+    pub max_ctx_len: usize,
+    pub enc_ctx_layers: Vec<usize>,
+    pub dec_ctx_layers: Vec<usize>,
+    pub cross_attn_null_kv: bool,
+    pub base_vocab_size: usize,
+    pub extra_tokens: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OmpManifest {
     pub spec_version: String,
+    #[serde(default)]
+    pub package_kind: Option<String>,
     pub min_runtime_version: String,
     #[serde(default)]
     pub max_runtime_version: Option<String>,
+    #[serde(default)]
     pub min_ort_api: u32,
     pub required_capabilities: Vec<String>,
+    #[serde(default)]
+    pub syllable_scheme: Option<String>,
     pub metadata: ModelMetadata,
     pub checkpoint_sha256: String,
     #[serde(default)]
     pub step: u64,
     pub components: ModelComponents,
-    pub lexicon: LexiconBundleSpec,
+    /// OMP v1.0 必需内置词库；OMP v2.0 可选（省略时与外部 OLP v1.0 词库栈解耦）。
+    #[serde(default)]
+    pub lexicon: Option<LexiconBundleSpec>,
     #[serde(default)]
     pub recommended_decoding: Option<RecommendedDecoding>,
+    /// OMP v2.0 显式架构描述块（v2.0 必需，加载后自动合成 `config`）。
+    #[serde(default)]
+    pub arch: Option<OmpV2Arch>,
+    /// OMP v1.0 扁平架构配置（v2.0 由 `arch` 合成填充，允许显式省略或为 `null`）。
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub config: ModelConfig,
     pub tokens: Vec<String>,
     pub syllables: Vec<String>,
     pub legal: HashMap<String, Vec<usize>>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub engram: EngramSpec,
     #[serde(default)]
     pub encoder_engram: Option<EncoderEngramSpec>,
     #[serde(default)]
+    pub context: Option<ContextSpec>,
+    #[serde(default)]
     pub quantization: Option<serde_json::Value>,
+    #[serde(default)]
+    pub extensions: Option<serde_json::Value>,
+}
+
+impl OmpManifest {
+    /// 判断是否为 OMP v2.0 纯原生 SafeTensors 模型包。
+    pub fn is_omp_v2(&self) -> bool {
+        self.spec_version == OMP_SPEC_VERSION_V2
+    }
 }
 
 /// 兼容性与版本门禁体检报告。
@@ -343,10 +576,10 @@ pub fn validate_manifest_gate(
         incompatibility_reason: None,
     };
 
-    if manifest.spec_version != OMP_SPEC_VERSION {
+    if manifest.spec_version != OMP_SPEC_VERSION && manifest.spec_version != OMP_SPEC_VERSION_V2 {
         report.incompatibility_reason = Some(format!(
-            "不支持的模型包规范版本 OMP {}（当前运行时仅支持 OMP {}）",
-            manifest.spec_version, OMP_SPEC_VERSION
+            "不支持的模型包规范版本 OMP {}（当前运行时支持 OMP {} / {}）",
+            manifest.spec_version, OMP_SPEC_VERSION, OMP_SPEC_VERSION_V2
         ));
         return report;
     }
@@ -390,7 +623,7 @@ pub fn validate_manifest_gate(
         }
     }
 
-    if manifest.min_ort_api > supported_ort_api {
+    if !manifest.is_omp_v2() && manifest.min_ort_api > supported_ort_api {
         report.incompatibility_reason = Some(format!(
             "该模型包要求 ONNX Runtime C API >= {}，当前运行时支持上限为 {}",
             manifest.min_ort_api, supported_ort_api
@@ -429,49 +662,293 @@ pub fn validate_for_current_runtime(manifest: &OmpManifest) -> CompatibilityRepo
     validate_manifest_gate(manifest, RUNTIME_VERSION, RUNTIME_ORT_API)
 }
 
+/// 严格校验模型 ID 合法性（禁止路径分隔符、盘符冒号、相对路径、控制字符及 Windows 保留设备名）。
+pub fn is_valid_model_id(id: &str) -> bool {
+    use std::path::Component;
+    if id.is_empty() || id.len() > 128 {
+        return false;
+    }
+    if id.starts_with('.') || id.ends_with('.') || id.starts_with(' ') || id.ends_with(' ') {
+        return false;
+    }
+    if id
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|'))
+    {
+        return false;
+    }
+    let mut comps = Path::new(id).components();
+    if !matches!(comps.next(), Some(Component::Normal(_))) || comps.next().is_some() {
+        return false;
+    }
+    let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_engram_specs(manifest: &OmpManifest) -> Result<()> {
+    let cfg = &manifest.config;
+    if cfg.engram_layer >= 0 {
+        let e = &manifest.engram;
+        let heads = cfg.engram_heads;
+        ensure!(heads > 0, "manifest.config.engram_heads 必须大于 0");
+        ensure!(
+            e.coefficients.len() >= heads,
+            "manifest.engram.coefficients 长度不足"
+        );
+        let is_dual = e.mode == "dual_modal" || cfg.engram_mode == "dual_modal";
+        let req_cols = if is_dual {
+            heads * 2
+        } else {
+            ensure!(cfg.engram_max_ngram >= 2, "manifest.config.engram_max_ngram 必须 >= 2");
+            (cfg.engram_max_ngram - 1) * heads
+        };
+        let min_coeffs = if is_dual { 2 } else { cfg.engram_max_ngram };
+        ensure!(
+            e.coefficients.iter().take(heads).all(|c| c.len() >= min_coeffs),
+            "manifest.engram.coefficients 阶数不足"
+        );
+        ensure!(
+            e.bucket_sizes.len() >= req_cols && e.offsets.len() >= req_cols,
+            "manifest.engram.bucket_sizes 或 offsets 长度不足"
+        );
+        ensure!(
+            e.bucket_sizes.iter().take(req_cols).all(|&b| b > 0),
+            "manifest.engram.bucket_sizes 必须全部大于 0"
+        );
+    }
+    if let Some(ee) = &manifest.encoder_engram {
+        ensure!(ee.heads > 0, "manifest.encoder_engram.heads 必须大于 0");
+        ensure!(
+            ee.coefficients.len() >= ee.heads,
+            "manifest.encoder_engram.coefficients 长度不足"
+        );
+        let max_win = ee.windows.iter().map(Vec::len).max().unwrap_or(0);
+        ensure!(
+            ee.coefficients.iter().take(ee.heads).all(|c| c.len() >= max_win),
+            "manifest.encoder_engram.coefficients 窗口长度不足"
+        );
+        let req_cols = ee.windows.len() * ee.heads;
+        ensure!(
+            ee.bucket_sizes.len() >= req_cols && ee.offsets.len() >= req_cols,
+            "manifest.encoder_engram.bucket_sizes 或 offsets 长度不足"
+        );
+        ensure!(
+            ee.bucket_sizes.iter().take(req_cols).all(|&b| b > 0),
+            "manifest.encoder_engram.bucket_sizes 必须全部大于 0"
+        );
+    }
+    Ok(())
+}
+
+fn validate_omp_v2_arch(manifest: &OmpManifest) -> Result<()> {
+    let arch = manifest
+        .arch
+        .as_ref()
+        .context("OMP v2.0 清单缺少必需的 arch 显式架构块")?;
+    ensure!(
+        arch.family == "otoha_seq2seq_v2",
+        "不支持的 OMP v2.0 架构家族：{}",
+        arch.family
+    );
+    ensure!(
+        manifest.components.encoder.is_none()
+            && manifest.components.decoder.is_none()
+            && manifest.components.context_encoder.is_none(),
+        "OMP v2.0 严禁在 components 中声明 .onnx 部件"
+    );
+    ensure!(
+        arch.vocab_size == manifest.tokens.len() && (16..=65536).contains(&arch.vocab_size),
+        "arch.vocab_size 与 tokens 长度不匹配或越界"
+    );
+    ensure!(
+        arch.syllable_vocab_size == manifest.syllables.len() && arch.syllable_vocab_size >= 3,
+        "arch.syllable_vocab_size 与 syllables 长度不匹配或越界"
+    );
+    ensure!(
+        (8..=256).contains(&arch.max_length),
+        "arch.max_length 必须位于 8..=256"
+    );
+    ensure!(
+        arch.rope_base.is_finite()
+            && arch.rope_base > 0.0
+            && arch.norm_eps.is_finite()
+            && arch.norm_eps > 0.0
+            && arch.rms_eps.is_finite()
+            && arch.rms_eps > 0.0,
+        "arch 浮点超参（rope_base/norm_eps/rms_eps）必须为有限正数"
+    );
+    ensure!(
+        (1..=32).contains(&arch.encoder.layers) && (1..=32).contains(&arch.decoder.layers),
+        "encoder/decoder 层数必须位于 1..=32"
+    );
+    ensure!(
+        arch.hidden > 0
+            && arch.encoder.heads > 0
+            && arch.decoder.heads > 0
+            && arch.encoder.heads == arch.decoder.heads
+            && arch.hidden.is_multiple_of(arch.encoder.heads)
+            && arch.hidden.is_multiple_of(arch.decoder.heads),
+        "arch.hidden 与注意力头数不整除，或编码器/解码器头数不一致"
+    );
+    let enc_hd = arch.hidden / arch.encoder.heads;
+    let dec_hd = arch.hidden / arch.decoder.heads;
+    ensure!(
+        enc_hd.is_multiple_of(2) && enc_hd <= 128 && dec_hd.is_multiple_of(2) && dec_hd <= 128,
+        "单头维度必须为 <= 128 的正偶数"
+    );
+    let enc_kv = arch.encoder.kv_heads.unwrap_or(arch.encoder.heads);
+    let dec_kv = arch.decoder.kv_heads.unwrap_or(arch.decoder.heads);
+    ensure!(
+        enc_kv > 0
+            && arch.encoder.heads.is_multiple_of(enc_kv)
+            && dec_kv > 0
+            && arch.decoder.heads.is_multiple_of(dec_kv),
+        "kv_heads 必须整除 heads"
+    );
+    let has_cap = |cap: &str| manifest.required_capabilities.iter().any(|c| c == cap);
+    if enc_kv < arch.encoder.heads || dec_kv < arch.decoder.heads {
+        ensure!(has_cap("gqa"), "启用 GQA 时 required_capabilities 必须包含 gqa");
+    }
+    ensure!(
+        matches!(arch.encoder.norm.as_str(), "layernorm" | "rmsnorm")
+            && matches!(arch.decoder.norm.as_str(), "layernorm" | "rmsnorm"),
+        "arch norm 仅支持 layernorm 或 rmsnorm"
+    );
+    if arch.encoder.norm == "rmsnorm" || arch.decoder.norm == "rmsnorm" {
+        ensure!(
+            has_cap("rmsnorm"),
+            "启用 rmsnorm 时 required_capabilities 必须包含 rmsnorm"
+        );
+    }
+    ensure!(
+        arch.encoder.activation == "swiglu" && arch.decoder.activation == "swiglu",
+        "arch activation 当前仅支持 swiglu"
+    );
+    ensure!(
+        arch.encoder.conv_kernel == 0 || arch.encoder.conv_kernel % 2 == 1,
+        "encoder.conv_kernel 为非零时必须为奇数"
+    );
+    ensure!(
+        arch.encoder.engram_layer == -1
+            || (arch.encoder.engram_layer >= 0
+                && (arch.encoder.engram_layer as usize) < arch.encoder.layers),
+        "encoder.engram_layer 越界"
+    );
+    ensure!(
+        arch.decoder.engram_layer == -1
+            || (arch.decoder.engram_layer >= 0
+                && (arch.decoder.engram_layer as usize) < arch.decoder.layers),
+        "decoder.engram_layer 越界"
+    );
+    if let Some(ref scheme) = manifest.syllable_scheme {
+        ensure!(
+            scheme == "otoha_pinyin_v1",
+            "不支持的 syllable_scheme：{scheme}"
+        );
+    }
+    if let Some(ref kind) = manifest.package_kind {
+        ensure!(kind == "model", "OMP 清单 package_kind 必须为 model");
+    }
+    Ok(())
+}
+
 /// 校验 `COMPLETE` 锚点并读取解析 `manifest.json`。
 pub fn read_and_verify_manifest(dir: &Path) -> Result<OmpManifest> {
     let complete_path = dir.join("COMPLETE");
     let manifest_path = dir.join("manifest.json");
-    ensure!(complete_path.is_file(), "缺少 OMP 提交锚点文件 COMPLETE");
-    ensure!(manifest_path.is_file(), "缺少 OMP 清单文件 manifest.json");
-
-    let meta = fs::metadata(&manifest_path)?;
+    let complete_meta = fs::symlink_metadata(&complete_path)
+        .context("缺少 OMP 提交锚点文件 COMPLETE")?;
     ensure!(
-        meta.len() as usize <= MAX_MANIFEST_BYTES,
-        "manifest.json 体积超过上限（{} 字节）",
-        MAX_MANIFEST_BYTES
+        complete_meta.file_type().is_file(),
+        "OMP COMPLETE 必须是普通文件（禁止符号链接或目录）"
     );
-    let manifest_bytes = fs::read(&manifest_path)?;
-    let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
-    let complete_meta = fs::metadata(&complete_path)?;
     ensure!(
         complete_meta.len() <= 64 * 1024,
         "COMPLETE 锚点文件体积异常过大"
     );
+    let meta = fs::symlink_metadata(&manifest_path)
+        .context("缺少 OMP 清单文件 manifest.json")?;
+    ensure!(
+        meta.file_type().is_file(),
+        "OMP manifest.json 必须是普通文件（禁止符号链接或目录）"
+    );
+    ensure!(
+        meta.len() <= MAX_MANIFEST_BYTES as u64,
+        "manifest.json 体积超过上限（{} 字节）",
+        MAX_MANIFEST_BYTES
+    );
+    let manifest_bytes = fs::read(&manifest_path)?;
+    ensure!(
+        manifest_bytes.len() <= MAX_MANIFEST_BYTES,
+        "manifest.json 体积超过上限（{} 字节）",
+        MAX_MANIFEST_BYTES
+    );
+    let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
     let complete_text = fs::read_to_string(&complete_path)?;
-    let has_spec = complete_text
+    let has_spec_v1 = complete_text
         .lines()
         .any(|l| l.trim() == OMP_COMPLETE_SPEC_LINE);
+    let has_spec_v2 = complete_text
+        .lines()
+        .any(|l| l.trim() == OMP_COMPLETE_SPEC_LINE_V2);
     let expected_sha_line = format!("manifest_sha256={manifest_sha}");
     let has_sha = complete_text
         .lines()
         .any(|l| l.trim() == expected_sha_line);
     ensure!(
-        has_spec,
-        "COMPLETE 缺少 OMP v1.0 规范标识（需要 {OMP_COMPLETE_SPEC_LINE}）"
+        has_spec_v1 || has_spec_v2,
+        "COMPLETE 缺少 OMP 规范标识（需要 {OMP_COMPLETE_SPEC_LINE} 或 {OMP_COMPLETE_SPEC_LINE_V2}）"
     );
     ensure!(has_sha, "COMPLETE 中的 manifest_sha256 校验不匹配");
 
-    let manifest: OmpManifest =
-        serde_json::from_slice(&manifest_bytes).context("解析 OMP v1.0 manifest.json 失败")?;
+    let mut manifest: OmpManifest =
+        serde_json::from_slice(&manifest_bytes).context("解析 OMP manifest.json 失败")?;
     ensure!(
-        !manifest.metadata.model_id.is_empty()
-            && !manifest.metadata.model_id.contains('/')
-            && !manifest.metadata.model_id.contains('\\')
-            && !manifest.metadata.model_id.contains(".."),
+        (has_spec_v1 && manifest.spec_version == OMP_SPEC_VERSION)
+            || (has_spec_v2 && manifest.spec_version == OMP_SPEC_VERSION_V2),
+        "COMPLETE 规范版本与 manifest.spec_version（{}）不一致",
+        manifest.spec_version
+    );
+    ensure!(
+        is_valid_model_id(&manifest.metadata.model_id),
         "manifest.metadata.model_id 不合法"
     );
+    if manifest.is_omp_v2() {
+        validate_omp_v2_arch(&manifest)?;
+        if let Some(ref arch) = manifest.arch {
+            manifest.config = arch.to_model_config();
+        }
+    } else {
+        ensure!(
+            manifest.lexicon.is_some(),
+            "OMP v1.0 清单必须包含内置 lexicon 字段"
+        );
+    }
+    validate_engram_specs(&manifest)?;
     Ok(manifest)
 }
 
@@ -483,10 +960,12 @@ mod tests {
     fn sample_manifest(min_rt: &str, max_rt: Option<&str>, caps: Vec<&str>) -> OmpManifest {
         OmpManifest {
             spec_version: "1.0".into(),
+            package_kind: Some("model".into()),
             min_runtime_version: min_rt.into(),
             max_runtime_version: max_rt.map(ToOwned::to_owned),
             min_ort_api: 24,
             required_capabilities: caps.into_iter().map(ToOwned::to_owned).collect(),
+            syllable_scheme: Some("otoha_pinyin_v1".into()),
             metadata: ModelMetadata {
                 model_id: "otoha-test-pack".into(),
                 display_name: "Test Pack".into(),
@@ -500,23 +979,25 @@ mod tests {
             step: 100,
             components: ModelComponents {
                 neural_license: "Apache-2.0".into(),
-                encoder: OnnxComponentSpec {
+                encoder: Some(OnnxComponentSpec {
                     path: "encoder.onnx".into(),
                     sha256: "1".repeat(64),
                     size_bytes: 10,
                     format: "onnx".into(),
                     inputs: vec![],
                     outputs: vec![],
-                },
-                decoder: OnnxComponentSpec {
+                }),
+                decoder: Some(OnnxComponentSpec {
                     path: "decoder.onnx".into(),
                     sha256: "2".repeat(64),
                     size_bytes: 10,
                     format: "onnx".into(),
                     inputs: vec![],
                     outputs: vec![],
-                },
-                lm_head: LmHeadComponentSpec {
+                }),
+                context_encoder: None,
+                context_null_k: None,
+                lm_head: Some(LmHeadComponentSpec {
                     path: "lm_head.bin".into(),
                     sha256: "3".repeat(64),
                     size_bytes: 10,
@@ -525,9 +1006,10 @@ mod tests {
                     rows: 16,
                     cols: 16,
                     has_bias: true,
-                },
+                }),
+                weights: None,
             },
-            lexicon: LexiconBundleSpec {
+            lexicon: Some(LexiconBundleSpec {
                 path: "lexicon.olex".into(),
                 sha256: "4".repeat(64),
                 size_bytes: 64,
@@ -539,18 +1021,29 @@ mod tests {
                 rules_path: None,
                 rules_sha256: None,
                 policy: LexiconPolicy::default(),
-            },
+            }),
             recommended_decoding: None,
+            arch: None,
             config: ModelConfig {
                 syllables: 10,
                 tokens: 16,
                 hidden: 16,
                 heads: 2,
+                encoder_layers: 1,
                 decoder_layers: 1,
                 max_length: 32,
+                rope_base: 10_000.0,
+                norm_eps: 1e-5,
+                rms_eps: 1e-6,
                 engram_mode: "hanzi".into(),
+                engram_layer: -1,
                 engram_max_ngram: 2,
                 engram_heads: 1,
+                encoder_engram_layer: -1,
+                encoder_conv_kernel: 0,
+                encoder_layer_mix: false,
+                qk_norm: false,
+                cross_alignment_radius: 0,
                 pinyin_constrained_loss: true,
             },
             tokens: vec!["<pad>".into(); 16],
@@ -563,7 +1056,9 @@ mod tests {
                 coefficients: vec![vec![1, 2]],
             },
             encoder_engram: None,
+            context: None,
             quantization: None,
+            extensions: None,
         }
     }
 
@@ -582,6 +1077,12 @@ mod tests {
         let ok_m = sample_manifest("0.4.0", None, vec!["onnx_v2", "lm_head_f32", "olex_v1"]);
         assert!(validate_manifest_gate(&ok_m, "0.4.0", 24).compatible);
         assert!(validate_manifest_gate(&ok_m, "0.5.0", 24).compatible);
+        // OMP v2.0 无需 min_ort_api，即使传入 supported_ort_api = 0 也应通过门禁
+        let mut v2_m = sample_manifest("0.4.2", None, vec!["omp_v2_safetensors", "olex_v1"]);
+        v2_m.spec_version = "2.0".into();
+        v2_m.min_ort_api = 0;
+        assert!(!validate_manifest_gate(&v2_m, "0.4.2-rc.1", 0).compatible);
+        assert!(validate_manifest_gate(&v2_m, "0.4.2", 0).compatible);
 
         let too_new = sample_manifest("0.5.0", None, vec!["onnx_v2", "olex_v1"]);
         let rep = validate_manifest_gate(&too_new, "0.4.0", 24);
@@ -609,6 +1110,87 @@ mod tests {
         assert!(validate_safe_rel_path("../evil.onnx").is_err());
         assert!(validate_safe_rel_path("/etc/passwd").is_err());
         assert!(validate_safe_rel_path("C:\\evil").is_err());
+        assert!(validate_safe_rel_path("scripts/a.rhai ").is_err());
+        assert!(validate_safe_rel_path("scripts//a.rhai").is_err());
     }
 
+    #[test]
+    fn model_id_validation_rejects_traversal_and_windows_reserved_names() {
+        assert!(is_valid_model_id("otoha-20261205h-fix.1"));
+        assert!(is_valid_model_id("custom_model_v2"));
+        assert!(!is_valid_model_id(""));
+        assert!(!is_valid_model_id("."));
+        assert!(!is_valid_model_id(".."));
+        assert!(!is_valid_model_id("a/b"));
+        assert!(!is_valid_model_id("a\\b"));
+        assert!(!is_valid_model_id("C:evil"));
+        assert!(!is_valid_model_id("CON"));
+        assert!(!is_valid_model_id("nul.txt"));
+        assert!(!is_valid_model_id("COM1"));
+        assert!(!is_valid_model_id("foo."));
+        assert!(!is_valid_model_id("foo "));
+    }
+
+    #[test]
+    fn omp_v2_manifest_accepts_null_engram_and_validates_head_parity() {
+        let mut raw = serde_json::json!({
+            "spec_version": "2.0",
+            "package_kind": "model",
+            "min_runtime_version": "0.4.2-rc.1",
+            "required_capabilities": ["omp_v2_safetensors"],
+            "syllable_scheme": "otoha_pinyin_v1",
+            "metadata": {
+                "model_id": "otoha-v2-null-engram",
+                "display_name": "V2 Null Engram",
+                "license": "Apache-2.0"
+            },
+            "checkpoint_sha256": "0".repeat(64),
+            "components": {
+                "neural_license": "Apache-2.0",
+                "weights": {
+                    "path": "weights.safetensors",
+                    "sha256": "1".repeat(64),
+                    "size_bytes": 16,
+                    "format": "safetensors"
+                }
+            },
+            "arch": {
+                "family": "otoha_seq2seq_v2",
+                "hidden": 64,
+                "vocab_size": 16,
+                "syllable_vocab_size": 4,
+                "max_length": 32,
+                "norm_eps": 2e-5,
+                "rms_eps": 5e-6,
+                "encoder": {
+                    "layers": 2,
+                    "heads": 4,
+                    "ffn_dim": 128
+                },
+                "decoder": {
+                    "layers": 2,
+                    "heads": 4,
+                    "ffn_dim": 128,
+                    "engram_layer": -1
+                }
+            },
+            "config": null,
+            "engram": null,
+            "tokens": vec!["<pad>"; 16],
+            "syllables": vec!["<pad>", "<eos>", "ni", "hao"],
+            "legal": { "2": [4], "3": [5] }
+        });
+        let m: OmpManifest = serde_json::from_value(raw.clone()).unwrap();
+        validate_omp_v2_arch(&m).unwrap();
+        let cfg = m.arch.as_ref().unwrap().to_model_config();
+        assert_eq!(cfg.engram_layer, -1);
+        assert!((cfg.norm_eps - 2e-5).abs() < 1e-9);
+        assert!((cfg.rms_eps - 5e-6).abs() < 1e-9);
+        assert!(m.engram.bucket_sizes.is_empty());
+
+        // 编码器与解码器头数不一致时应被显式拦截
+        raw["arch"]["decoder"]["heads"] = serde_json::json!(2);
+        let mismatch: OmpManifest = serde_json::from_value(raw).unwrap();
+        assert!(validate_omp_v2_arch(&mismatch).is_err());
+    }
 }

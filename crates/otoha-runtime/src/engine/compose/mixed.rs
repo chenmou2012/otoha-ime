@@ -406,7 +406,7 @@ pub(super) fn try_compose_mixed_zh_en(
         return false;
     };
 
-    let no_cache = private || !cfg.enabled;
+    let no_cache = private || cfg.privacy_mode || !cfg.enabled;
     let fuzzy_mask = fuzzy_config_mask(cfg);
     let max_model_len = model.manifest.config.max_length;
 
@@ -437,6 +437,7 @@ pub(super) fn try_compose_mixed_zh_en(
                     syls,
                     max_model_len,
                     cfg,
+                    private,
                     no_cache,
                     fuzzy_mask,
                     model,
@@ -540,11 +541,49 @@ pub(super) fn try_compose_mixed_zh_en(
     true
 }
 
+fn decode_zh_segment_single_chars(
+    syls: &[ParsedSyllable],
+    lex: &Lexicon,
+    rules: &LexiconRulesOverlay,
+) -> String {
+    let mut out = String::new();
+    for item in syls {
+        let py = [item.pinyin.clone()];
+        if let Some(ch) = lex
+            .single_chars(item.lex_id, 6)
+            .into_iter()
+            .find(|e| !rules.is_blocked(&py, e.text))
+        {
+            out.push_str(ch.text);
+        }
+    }
+    out
+}
+
+fn decode_zh_segment_lexicon_fallback(
+    syls: &[ParsedSyllable],
+    lex: &Lexicon,
+    rules: &LexiconRulesOverlay,
+) -> String {
+    let ids: Vec<u16> = syls.iter().map(|s| s.lex_id).collect();
+    let full_py: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
+    if (2..=4).contains(&ids.len())
+        && let Some(p) = lex
+            .query_phrases(&ids, 6)
+            .into_iter()
+            .find(|e| !rules.is_blocked(&full_py, e.text))
+    {
+        return p.text.to_owned();
+    }
+    decode_zh_segment_single_chars(syls, lex, rules)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_zh_segment(
     syls: &[ParsedSyllable],
     max_model_len: usize,
     cfg: &RuntimeConfig,
+    private: bool,
     no_cache: bool,
     fuzzy_mask: u64,
     model: &mut Model,
@@ -559,21 +598,13 @@ fn decode_zh_segment(
     if syls.is_empty() {
         return String::new();
     }
-    if syls.len() == 1 || !cfg.enabled || syls.len() > max_model_len {
-        let mut s = String::new();
-        for item in syls {
-            let py = [item.pinyin.clone()];
-            if let Some(ch) = lex
-                .query_phrases(&[item.lex_id], 6)
-                .into_iter()
-                .find(|e| !rules.is_blocked(&py, e.text))
-            {
-                s.push_str(ch.text);
-            }
-        }
-        return s;
+    if syls.len() == 1 || !cfg.enabled || private || syls.len() > max_model_len {
+        return decode_zh_segment_lexicon_fallback(syls, lex, rules);
     }
     if let Ok(hyps) = predict_cached_path(
+        0,
+        None,
+        0,
         syls,
         None,
         Duration::from_millis(80),
@@ -593,19 +624,7 @@ fn decode_zh_segment(
         return top.text.clone();
     }
     // 神经超时或失败时降级查词库短词/单字
-    let ids: Vec<u16> = syls.iter().map(|s| s.lex_id).collect();
-    if (2..=4).contains(&ids.len())
-        && let Some(p) = lex.query_phrases(&ids, 1).first()
-    {
-        return p.text.to_owned();
-    }
-    let mut fallback = String::new();
-    for item in syls {
-        if let Some(ch) = lex.query_phrases(&[item.lex_id], 1).first() {
-            fallback.push_str(ch.text);
-        }
-    }
-    fallback
+    decode_zh_segment_lexicon_fallback(syls, lex, rules)
 }
 
 fn join_mixed(parts: &[(String, String, bool)], use_lower: bool, with_spaces: bool) -> String {
@@ -626,6 +645,103 @@ fn join_mixed(parts: &[(String, String, bool)], use_lower: bool, with_spaces: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::package::manifest::{LexiconBundleSpec, LexiconPolicy};
+    use sha2::{Digest, Sha256};
+
+    /// 构造一份最小合法 OLEX v1 二进制词库，包含 `wo`(1)、`xie`(2)、`yong`(3) 三个音节及单字/双字词条。
+    fn build_minimal_olex_v1() -> Vec<u8> {
+        const HEADER_SIZE: usize = 64;
+        const DIR_ENTRY_SIZE: usize = 24;
+        let mut pool = Vec::new();
+        let mut add_str = |s: &str| -> (u32, u16) {
+            let off = pool.len() as u32;
+            pool.extend_from_slice(s.as_bytes());
+            (off, s.len() as u16)
+        };
+
+        let s_wo = add_str("wo");
+        let s_xie = add_str("xie");
+        let s_yong = add_str("yong");
+        let c_wo = add_str("我");
+        let c_xie1 = add_str("写");
+        let c_xie2 = add_str("谢");
+        let c_yong = add_str("用");
+        let p_woyong1 = add_str("我用");
+        let p_woyong2 = add_str("握拥");
+
+        let mut sec1 = vec![0u8; 8];
+        for (off, len) in [s_wo, s_xie, s_yong] {
+            sec1.extend_from_slice(&off.to_le_bytes());
+            sec1.extend_from_slice(&(len as u32).to_le_bytes());
+        }
+
+        // 单字索引（0 号空，1=wo[0..1], 2=xie[1..3], 3=yong[3..4]）
+        let mut sec2 = vec![0u8; 8];
+        for (start, cnt) in [(0u32, 1u32), (1, 2), (3, 1)] {
+            sec2.extend_from_slice(&start.to_le_bytes());
+            sec2.extend_from_slice(&cnt.to_le_bytes());
+        }
+
+        let mut sec3 = Vec::new();
+        for ((off, len), weight) in [(c_wo, 2000u32), (c_xie1, 1000), (c_xie2, 500), (c_yong, 1500)] {
+            sec3.extend_from_slice(&off.to_le_bytes());
+            sec3.extend_from_slice(&len.to_le_bytes());
+            sec3.extend_from_slice(&0u16.to_le_bytes());
+            sec3.extend_from_slice(&weight.to_le_bytes());
+        }
+
+        // 2 字词键：使用词库统一的 pack_phrase_key（wo=1, yong=3）
+        let key_woyong: u64 = crate::engine::lexicon::pack_phrase_key(&[1, 3]).unwrap();
+        let mut sec4 = Vec::new();
+        for ((off, len), weight) in [(p_woyong1, 1200u32), (p_woyong2, 300)] {
+            sec4.extend_from_slice(&key_woyong.to_le_bytes());
+            sec4.extend_from_slice(&off.to_le_bytes());
+            sec4.extend_from_slice(&len.to_le_bytes());
+            sec4.extend_from_slice(&0u16.to_le_bytes());
+            sec4.extend_from_slice(&weight.to_le_bytes());
+        }
+
+        let mut body = vec![0u8; 6 * DIR_ENTRY_SIZE];
+        let mut push_sec = |data: &[u8]| -> (u64, u64) {
+            let off = (HEADER_SIZE + body.len()) as u64;
+            body.extend_from_slice(data);
+            (off, data.len() as u64)
+        };
+        let (s1_off, s1_len) = push_sec(&sec1);
+        let (s2_off, s2_len) = push_sec(&sec2);
+        let (s3_off, s3_len) = push_sec(&sec3);
+        let (s4_off, s4_len) = push_sec(&sec4);
+        let (pool_off, pool_len) = push_sec(&pool);
+        let (s8_off, s8_len) = push_sec(&[]);
+
+        let entries: [(u32, u64, u64, u32); 6] = [
+            (1, s1_off, s1_len, 4),
+            (2, s2_off, s2_len, 4),
+            (3, s3_off, s3_len, 4),
+            (4, s4_off, s4_len, 2),
+            (7, pool_off, pool_len, pool.len() as u32),
+            (8, s8_off, s8_len, 0),
+        ];
+        for (i, (k, off, len, cnt)) in entries.into_iter().enumerate() {
+            let b = i * DIR_ENTRY_SIZE;
+            body[b..b + 4].copy_from_slice(&k.to_le_bytes());
+            body[b + 4..b + 12].copy_from_slice(&off.to_le_bytes());
+            body[b + 12..b + 20].copy_from_slice(&len.to_le_bytes());
+            body[b + 20..b + 24].copy_from_slice(&cnt.to_le_bytes());
+        }
+
+        let digest = Sha256::digest(&body);
+        let mut raw = Vec::with_capacity(HEADER_SIZE + body.len());
+        raw.extend_from_slice(b"OLEX");
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&3u32.to_le_bytes());
+        raw.extend_from_slice(&6u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 12]);
+        raw.extend_from_slice(digest.as_slice());
+        raw.extend_from_slice(&body);
+        raw
+    }
 
     #[test]
     fn builtin_mixed_english_table_is_strictly_sorted() {
@@ -640,5 +756,86 @@ mod tests {
         assert_eq!(lookup_builtin_english("rust"), Some("Rust"));
         assert_eq!(lookup_builtin_english("docker"), Some("Docker"));
         assert_eq!(lookup_builtin_english("otoha"), Some("Otoha"));
+    }
+
+    #[test]
+    fn decode_zh_segment_fallback_resolves_single_char_and_respects_blocked_rules() {
+        let raw = build_minimal_olex_v1();
+        let tmp = std::env::temp_dir().join(format!("otoha-mixed-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let olex_path = tmp.join("mixed-test.olex");
+        std::fs::write(&olex_path, &raw).unwrap();
+        let lex = Lexicon::open(&olex_path).expect("加载测试词库失败");
+
+        let xie_id = lex.syllable_id("xie").unwrap();
+        let wo_id = lex.syllable_id("wo").unwrap();
+        let yong_id = lex.syllable_id("yong").unwrap();
+
+        let one_syl = [ParsedSyllable {
+            pinyin: "xie".into(),
+            lex_id: xie_id,
+            start: 0,
+            end: 3,
+        }];
+        let empty_rules = LexiconRulesOverlay::default();
+        // 单音节必须经 single_chars 命中而非返回空串
+        assert_eq!(
+            decode_zh_segment_lexicon_fallback(&one_syl, &lex, &empty_rules),
+            "写"
+        );
+
+        let rules_json = r#"{
+            "rules_version": 1,
+            "blocked_phrases": [
+                { "pinyin": "xie", "text": "写" },
+                { "pinyin": "wo yong", "text": "我用" }
+            ]
+        }"#
+        .as_bytes();
+        let rules_path = tmp.join("lexicon_rules.json");
+        std::fs::write(&rules_path, rules_json).unwrap();
+        let rules_sha = format!("{:x}", Sha256::digest(rules_json));
+        let spec = LexiconBundleSpec {
+            path: "mixed-test.olex".into(),
+            sha256: "0".repeat(64),
+            size_bytes: raw.len() as u64,
+            olex_version: 1,
+            required_sections: Vec::new(),
+            syllable_normalization: "otoha_pinyin_v1".into(),
+            license: "GPL-3.0-or-later".into(),
+            source: "test".into(),
+            rules_path: Some("lexicon_rules.json".into()),
+            rules_sha256: Some(rules_sha),
+            policy: LexiconPolicy::default(),
+        };
+        let blocked_rules = LexiconRulesOverlay::load_and_verify(&tmp, &spec).unwrap();
+        assert_eq!(
+            decode_zh_segment_lexicon_fallback(&one_syl, &lex, &blocked_rules),
+            "谢"
+        );
+
+        let two_syls = [
+            ParsedSyllable {
+                pinyin: "wo".into(),
+                lex_id: wo_id,
+                start: 0,
+                end: 2,
+            },
+            ParsedSyllable {
+                pinyin: "yong".into(),
+                lex_id: yong_id,
+                start: 2,
+                end: 6,
+            },
+        ];
+        assert_eq!(
+            decode_zh_segment_lexicon_fallback(&two_syls, &lex, &empty_rules),
+            "我用"
+        );
+        assert_eq!(
+            decode_zh_segment_lexicon_fallback(&two_syls, &lex, &blocked_rules),
+            "握拥"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

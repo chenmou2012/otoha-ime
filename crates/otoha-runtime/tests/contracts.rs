@@ -15,6 +15,7 @@ fn spans_and_versions_are_checked() {
         scheme: None,
         app: None,
         client_config_version: 0,
+        context_before_cursor: None,
     };
     assert!(validate(&r, 64).is_ok());
     r.alternatives = vec![vec!["wo".into(), "ai".into()]];

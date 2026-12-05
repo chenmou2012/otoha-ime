@@ -47,6 +47,7 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             _ => {}
         }
         if bytes.len() > MAX_REQUEST_LINE_BYTES || bytes.last() != Some(&b'\n') {
+            bytes.zeroize();
             break;
         }
         let Ok(message) = serde_json::from_slice::<Message>(&bytes) else {
@@ -76,9 +77,22 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                 &mut last_job_cancel,
                 sync_predict_reply,
             ),
+            Message::ContextWarmup {
+                session,
+                app,
+                context_before_cursor,
+            } => session::handle_context_warmup(
+                session,
+                app,
+                context_before_cursor,
+                &shared,
+                &sessions,
+            ),
             Message::SessionClear { session } => {
                 shared.clear_session_compose(session);
+                shared.clear_context_session(session);
                 shared.learning_store.clear_session_context(session);
+                shared.trace_recorder.clear_session(session);
             }
             Message::Cancel { session } => {
                 sessions.entry(session).or_insert(false);
@@ -93,6 +107,9 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             Message::KeyTelemetry { event } => {
                 session::handle_key_telemetry(event, &shared, &sessions);
             }
+            Message::TraceCommit { event } => {
+                session::handle_trace_commit(event, &shared, &sessions);
+            }
             Message::AppModeEvent { app, mode, strong } => {
                 let (_, cfg) = shared.config_store.snapshot();
                 if cfg.auto_app_mode_active() && !app.trim().is_empty() && !cfg.is_excluded(&app) {
@@ -103,6 +120,16 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                             .learning_store
                             .record_app_mode_event(&app, is_en, strong);
                     }
+                }
+            }
+            Message::AppModeManual { app, mode } => {
+                let (_, cfg) = shared.config_store.snapshot();
+                let is_en = mode.eq_ignore_ascii_case("en");
+                let is_zh = mode.eq_ignore_ascii_case("zh");
+                if is_en || is_zh {
+                    shared
+                        .learning_store
+                        .record_manual_app_mode(&app, is_en, &cfg);
                 }
             }
             Message::Privacy {
@@ -123,6 +150,7 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
                 shared.shutdown_flag.store(true, Ordering::SeqCst);
                 shared.stats_store.shutdown_flush();
                 shared.learning_store.shutdown_flush();
+                shared.trace_recorder.shutdown_flush();
                 shared.clear_all_caches();
                 shared.queue.1.notify_all();
                 reply_writer(&writer, &json!({ "type": "shutdown", "ok": true }));
@@ -137,6 +165,8 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
     cancel_client_job(&shared, &mut last_job_cancel);
     for sid in sessions.keys() {
         shared.clear_session_compose(*sid);
+        shared.clear_context_session(*sid);
         shared.learning_store.clear_session_context(*sid);
+        shared.trace_recorder.clear_session(*sid);
     }
 }

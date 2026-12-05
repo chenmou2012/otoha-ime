@@ -16,7 +16,7 @@ use crate::protocol::CommitStatsEvent;
 use anyhow::Result;
 use chrono::{Datelike, Duration as ChronoDuration, Local, Timelike};
 use db::{PendingKey, PendingPredict, State, apply_pending_batch, init_connection, maybe_checkpoint_wal, wal_path_for};
-use rusqlite::params;
+use rusqlite::{TransactionBehavior, params};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -171,8 +171,13 @@ impl StatsStore {
         if cache_hit {
             entry.cache_hits += 1;
         } else {
-            entry.hist[latency_bucket(elapsed_ms)] += 1;
-            entry.latency_sum_ms += elapsed_ms.max(0.0);
+            let safe_ms = if elapsed_ms.is_finite() {
+                elapsed_ms.clamp(0.0, 60_000.0)
+            } else {
+                0.0
+            };
+            entry.hist[latency_bucket(safe_ms)] += 1;
+            entry.latency_sum_ms += safe_ms;
         }
         if multipath {
             entry.multipath_calls += 1;
@@ -212,9 +217,13 @@ impl StatsStore {
             std::mem::take(&mut *pending)
         };
         let mut g = self.state.lock().unwrap();
-        let _ = g.conn.execute_batch("BEGIN IMMEDIATE;");
-        apply_pending_batch(&g.conn, &batch);
-        let _ = g.conn.execute_batch("COMMIT;");
+        if let Ok(tx) = g
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            apply_pending_batch(&tx, &batch);
+            let _ = tx.commit();
+        }
         maybe_checkpoint_wal(&mut g);
     }
 
@@ -342,82 +351,86 @@ impl StatsStore {
             )
         };
 
-        let _ = g.conn.execute_batch("BEGIN IMMEDIATE;");
-        apply_pending_batch(&g.conn, &batch);
-        let _ = g.conn.execute(
-            "INSERT INTO hourly_stats (
-               day, hour, model_id, scheme,
-               commits_total, chars_total, syllables_total, active_ms,
-               hits_otoha_top1, hits_otoha_alt, hits_otoha_word, hits_rime_fallback,
-               hits_user_phrase, hits_utility,
-               keystrokes_total, backspaces_total, aborts_total, punct_commits_total,
-               peak_cpm_x10, peak_kpm_x10,
-               hint_shown_total, tab_cycles_total, tab_rescues_total,
-               len_b0, len_b1, len_b2, len_b3, len_b4, len_b5
-             ) VALUES (
-               ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7,
-               ?8, ?9, ?10, ?11, ?12, ?13,
-               ?14, ?15, ?16, ?17, ?18, ?19,
-               ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
-             )
-             ON CONFLICT(day, hour, model_id, scheme) DO UPDATE SET
-               commits_total = commits_total + 1,
-               chars_total = chars_total + excluded.chars_total,
-               syllables_total = syllables_total + excluded.syllables_total,
-               active_ms = active_ms + excluded.active_ms,
-               hits_otoha_top1 = hits_otoha_top1 + excluded.hits_otoha_top1,
-               hits_otoha_alt = hits_otoha_alt + excluded.hits_otoha_alt,
-               hits_otoha_word = hits_otoha_word + excluded.hits_otoha_word,
-               hits_rime_fallback = hits_rime_fallback + excluded.hits_rime_fallback,
-               hits_user_phrase = hits_user_phrase + excluded.hits_user_phrase,
-               hits_utility = hits_utility + excluded.hits_utility,
-               keystrokes_total = keystrokes_total + excluded.keystrokes_total,
-               backspaces_total = backspaces_total + excluded.backspaces_total,
-               aborts_total = aborts_total + excluded.aborts_total,
-               punct_commits_total = punct_commits_total + excluded.punct_commits_total,
-               peak_cpm_x10 = MAX(peak_cpm_x10, excluded.peak_cpm_x10),
-               peak_kpm_x10 = MAX(peak_kpm_x10, excluded.peak_kpm_x10),
-               hint_shown_total = hint_shown_total + excluded.hint_shown_total,
-               tab_cycles_total = tab_cycles_total + excluded.tab_cycles_total,
-               tab_rescues_total = tab_rescues_total + excluded.tab_rescues_total,
-               len_b0 = len_b0 + excluded.len_b0,
-               len_b1 = len_b1 + excluded.len_b1,
-               len_b2 = len_b2 + excluded.len_b2,
-               len_b3 = len_b3 + excluded.len_b3,
-               len_b4 = len_b4 + excluded.len_b4,
-               len_b5 = len_b5 + excluded.len_b5",
-            params![
-                day,
-                hour,
-                model,
-                sch,
-                ev.chars as i64,
-                ev.syllables as i64,
-                active_ms,
-                h_top1,
-                h_alt,
-                h_word,
-                h_fall,
-                h_user,
-                h_util,
-                keystrokes as i64,
-                ev.backspaces as i64,
-                ev.aborts as i64,
-                if ev.punct_auto_commit { 1i64 } else { 0i64 },
-                peak_cpm_x10,
-                peak_kpm_x10,
-                if ev.hint_shown { 1i64 } else { 0i64 },
-                ev.tab_cycles as i64,
-                if ev.tab_rescued { 1i64 } else { 0i64 },
-                len_buckets[0],
-                len_buckets[1],
-                len_buckets[2],
-                len_buckets[3],
-                len_buckets[4],
-                len_buckets[5],
-            ],
-        );
-        let _ = g.conn.execute_batch("COMMIT;");
+        if let Ok(tx) = g
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            apply_pending_batch(&tx, &batch);
+            let _ = tx.execute(
+                "INSERT INTO hourly_stats (
+                   day, hour, model_id, scheme,
+                   commits_total, chars_total, syllables_total, active_ms,
+                   hits_otoha_top1, hits_otoha_alt, hits_otoha_word, hits_rime_fallback,
+                   hits_user_phrase, hits_utility,
+                   keystrokes_total, backspaces_total, aborts_total, punct_commits_total,
+                   peak_cpm_x10, peak_kpm_x10,
+                   hint_shown_total, tab_cycles_total, tab_rescues_total,
+                   len_b0, len_b1, len_b2, len_b3, len_b4, len_b5
+                 ) VALUES (
+                   ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7,
+                   ?8, ?9, ?10, ?11, ?12, ?13,
+                   ?14, ?15, ?16, ?17, ?18, ?19,
+                   ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
+                 )
+                 ON CONFLICT(day, hour, model_id, scheme) DO UPDATE SET
+                   commits_total = commits_total + 1,
+                   chars_total = chars_total + excluded.chars_total,
+                   syllables_total = syllables_total + excluded.syllables_total,
+                   active_ms = active_ms + excluded.active_ms,
+                   hits_otoha_top1 = hits_otoha_top1 + excluded.hits_otoha_top1,
+                   hits_otoha_alt = hits_otoha_alt + excluded.hits_otoha_alt,
+                   hits_otoha_word = hits_otoha_word + excluded.hits_otoha_word,
+                   hits_rime_fallback = hits_rime_fallback + excluded.hits_rime_fallback,
+                   hits_user_phrase = hits_user_phrase + excluded.hits_user_phrase,
+                   hits_utility = hits_utility + excluded.hits_utility,
+                   keystrokes_total = keystrokes_total + excluded.keystrokes_total,
+                   backspaces_total = backspaces_total + excluded.backspaces_total,
+                   aborts_total = aborts_total + excluded.aborts_total,
+                   punct_commits_total = punct_commits_total + excluded.punct_commits_total,
+                   peak_cpm_x10 = MAX(peak_cpm_x10, excluded.peak_cpm_x10),
+                   peak_kpm_x10 = MAX(peak_kpm_x10, excluded.peak_kpm_x10),
+                   hint_shown_total = hint_shown_total + excluded.hint_shown_total,
+                   tab_cycles_total = tab_cycles_total + excluded.tab_cycles_total,
+                   tab_rescues_total = tab_rescues_total + excluded.tab_rescues_total,
+                   len_b0 = len_b0 + excluded.len_b0,
+                   len_b1 = len_b1 + excluded.len_b1,
+                   len_b2 = len_b2 + excluded.len_b2,
+                   len_b3 = len_b3 + excluded.len_b3,
+                   len_b4 = len_b4 + excluded.len_b4,
+                   len_b5 = len_b5 + excluded.len_b5",
+                params![
+                    day,
+                    hour,
+                    model,
+                    sch,
+                    ev.chars as i64,
+                    ev.syllables as i64,
+                    active_ms,
+                    h_top1,
+                    h_alt,
+                    h_word,
+                    h_fall,
+                    h_user,
+                    h_util,
+                    keystrokes as i64,
+                    ev.backspaces as i64,
+                    ev.aborts as i64,
+                    if ev.punct_auto_commit { 1i64 } else { 0i64 },
+                    peak_cpm_x10,
+                    peak_kpm_x10,
+                    if ev.hint_shown { 1i64 } else { 0i64 },
+                    ev.tab_cycles as i64,
+                    if ev.tab_rescued { 1i64 } else { 0i64 },
+                    len_buckets[0],
+                    len_buckets[1],
+                    len_buckets[2],
+                    len_buckets[3],
+                    len_buckets[4],
+                    len_buckets[5],
+                ],
+            );
+            let _ = tx.commit();
+        }
         maybe_checkpoint_wal(&mut g);
     }
 
@@ -569,5 +582,27 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn non_finite_latency_does_not_poison_stats_report() {
+        let dir = std::env::temp_dir().join(format!("otoha_stats_nan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = StatsStore::open(&dir.join("stats.sqlite3")).unwrap();
+
+        store.record_predict_ext("m-v2", "full_pinyin", f64::NAN, false, false, Some(f32::INFINITY), 0, 0);
+        store.record_predict_ext("m-v2", "full_pinyin", f64::INFINITY, false, false, Some(f32::NAN), 0, 0);
+        store.record_predict_ext("m-v2", "full_pinyin", -5.0, false, false, None, 0, 0);
+        store.record_predict_ext("m-v2", "full_pinyin", 12.0, false, false, Some(1.5), 0, 0);
+        store.flush_pending();
+
+        let rep = store.query_report("today").unwrap();
+        assert!(rep.overview.avg_latency_ms.is_finite());
+        assert!(rep.overview.avg_latency_ms >= 0.0);
+        assert!(rep.overview.avg_margin.is_finite());
+        assert!((rep.overview.avg_margin - 1.5).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

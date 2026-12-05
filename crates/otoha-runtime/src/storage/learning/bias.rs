@@ -185,9 +185,9 @@ impl BeamBiasPlan {
             }
         };
 
-        // 栈上 DP：模型最长输入 64 音节，零堆分配
-        let mut dp = [0.0f32; 65];
-        let max_p = pos.min(64);
+        // 栈上 DP：对齐模型最大长度上限（256 音节），避免超过 64 字长句截断势能计算。
+        let mut dp = [0.0f32; 257];
+        let max_p = pos.min(256);
         for p in 1..=max_p {
             let mut best = dp[p - 1];
             for span in &self.spans {

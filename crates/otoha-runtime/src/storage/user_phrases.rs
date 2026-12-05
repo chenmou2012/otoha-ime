@@ -128,12 +128,12 @@ impl UserPhraseStore {
         self.inner.read().unwrap().phrases.clone()
     }
 
-    /// 原子替换并持久化整份短语表，同时重建内存索引。
+    /// 原子替换并持久化整份短语表，同时重建内存索引（持写锁串行化磁盘写入与内存切换）。
     pub fn replace_all(&self, phrases: Vec<UserPhrase>) -> Result<Vec<UserPhrase>> {
         let clean = sanitize_phrases(phrases);
-        crate::storage::write_atomic_json_private(&self.path, &clean)?;
         let by_code = build_index(&clean);
         let mut g = self.inner.write().unwrap();
+        crate::storage::write_atomic_json_private(&self.path, &clean)?;
         g.phrases = clean.clone();
         g.by_code = by_code;
         Ok(clean)
@@ -268,10 +268,27 @@ mod tests {
         );
 
         let imported = UserPhraseStore::parse_import_text(
-            "音羽输入法\totoha\t500\nmyaddr,1=北京市海淀区\\n$date\n",
+            "# comment\n; semicolon\n\n音羽输入法\totoha\t500\n两列默认权重\ttwocol\nmyaddr,1=北京市海淀区\\n$date\n非法编码\tbad code!\t10\n",
         );
-        assert_eq!(imported.len(), 2);
+        assert_eq!(imported.len(), 3);
+        assert!(imported.iter().all(|p| p.enabled));
+        assert_eq!(imported[0].code, "myaddr");
         assert_eq!(imported[0].text, "北京市海淀区\n$date");
+        assert_eq!(imported[2].code, "twocol");
+        assert_eq!(imported[2].weight, 100);
+
+        // 编码边界：恰好 32 字节且允许 ';' 保留；33 字节、空编码或空文本过滤
+        let ok_32 = format!("{};", "a".repeat(31));
+        let bad_33 = "a".repeat(33);
+        let cleaned = sanitize_phrases(vec![
+            UserPhrase { id: "".into(), code: ok_32.clone(), text: "ok".into(), weight: 1, scheme_filter: "all".into(), enabled: true },
+            UserPhrase { id: "".into(), code: bad_33, text: "too-long".into(), weight: 1, scheme_filter: "".into(), enabled: true },
+            UserPhrase { id: "".into(), code: "".into(), text: "empty-code".into(), weight: 1, scheme_filter: "".into(), enabled: true },
+            UserPhrase { id: "".into(), code: "ok".into(), text: "   ".into(), weight: 1, scheme_filter: "".into(), enabled: true },
+        ]);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].code, ok_32);
+        assert_eq!(cleaned[0].scheme_filter, "");
         let _ = fs::remove_dir_all(&dir);
     }
 

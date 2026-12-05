@@ -5,9 +5,13 @@
 
 mod abbr;
 mod convert;
+pub mod olex_v2;
 mod query;
+pub mod stack;
 #[cfg(test)]
 mod tests;
+
+pub use stack::{LexiconStack, StackedLexiconEntry};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -116,13 +120,15 @@ pub struct Lexicon {
     log_z_phrase: f64,
     syl_to_id: HashMap<String, u16>,
     id_to_syl: Vec<String>,
+    /// 懒加载缓存的单字繁转简表（仅在繁体续写或上下文归一时初始化一次）。
+    t2s_cache: std::sync::OnceLock<HashMap<char, char>>,
 }
 
 /// 将 2–4 个 1-based 音节 ID 压缩进单个 u64 排序键，不同长度区间互不重叠。
 #[inline]
 pub fn pack_phrase_key(syl_ids: &[u16]) -> Option<u64> {
     let n = syl_ids.len();
-    if !(2..=4).contains(&n) {
+    if !(2..=4).contains(&n) || syl_ids.iter().any(|&id| id == 0 || id > 0x7FFF) {
         return None;
     }
     let s0 = syl_ids[0] as u64;
@@ -198,6 +204,18 @@ impl Lexicon {
         expected_size: u64,
         expected_file_sha256: &str,
     ) -> Result<Self> {
+        let meta = fs::symlink_metadata(path)
+            .with_context(|| format!("无法读取内嵌词库元信息 {}", path.display()))?;
+        ensure!(
+            meta.file_type().is_file(),
+            "内嵌词库必须是普通文件，拒绝符号链接或非常规文件"
+        );
+        ensure!(
+            meta.len() == expected_size,
+            "内嵌词库体积与清单不一致（预期 {} 字节，实际 {} 字节）",
+            expected_size,
+            meta.len()
+        );
         let data =
             fs::read(path).with_context(|| format!("无法读取内嵌词库文件 {}", path.display()))?;
         ensure!(
@@ -408,6 +426,7 @@ impl Lexicon {
             log_z_phrase,
             syl_to_id,
             id_to_syl,
+            t2s_cache: std::sync::OnceLock::new(),
         })
     }
 
@@ -504,4 +523,55 @@ impl Lexicon {
         self.log_z_phrase
     }
 
+    /// 返回单字表总权重近似值（供 `LexiconStack` 与 OLEX v2 统一归一化）。
+    #[inline]
+    pub fn sum_single_weight_approx(&self) -> u64 {
+        self.log_z_single.exp().round().max(1.0) as u64
+    }
+
+    /// 返回 2–4 字词表总权重近似值（供 `LexiconStack` 与 OLEX v2 统一归一化）。
+    #[inline]
+    pub fn sum_phrase_weight_approx(&self) -> u64 {
+        self.log_z_phrase.exp().round().max(1.0) as u64
+    }
+}
+
+#[cfg(test)]
+mod pack_and_open_tests {
+    use super::*;
+
+    #[test]
+    fn pack_phrase_key_rejects_overflow_syllable_ids_and_roundtrips_valid() {
+        assert_eq!(pack_phrase_key(&[1]), None);
+        assert_eq!(pack_phrase_key(&[1, 0]), None);
+        assert_eq!(pack_phrase_key(&[1, 0x8000]), None);
+        assert_eq!(pack_phrase_key(&[0xFFFF, 2]), None);
+        let key = pack_phrase_key(&[12, 0x7FFF, 34]).expect("合法 15 位音节 ID 应成功打包");
+        let (ids, len) = unpack_phrase_syllables(key);
+        assert_eq!(len, 3);
+        assert_eq!(&ids[..3], &[12, 0x7FFF, 34]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lexicon_open_verified_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "otoha_lex_sym_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.olex");
+        std::fs::write(&target, b"OLEX").unwrap();
+        let link = dir.join("link.olex");
+        symlink(&target, &link).unwrap();
+        assert!(Lexicon::open_verified(&link, 4, &"0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

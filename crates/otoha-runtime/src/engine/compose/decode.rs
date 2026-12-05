@@ -72,6 +72,9 @@ pub(super) fn prepare_decode_plan(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn predict_cached_path(
+    session_id: u64,
+    effective_ctx: Option<&str>,
+    ctx_hash: u64,
     syls: &[ParsedSyllable],
     prefix: Option<&str>,
     budget: Duration,
@@ -120,12 +123,14 @@ pub(super) fn predict_cached_path(
         .unwrap_or(0)
         ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     if !no_cache
-        && let Some(hit) = lru.get(fuzzy_mask, bias_fp, &py_vec, prefix)
+        && let Some(hit) = lru.get(fuzzy_mask, bias_fp, ctx_hash, &py_vec, prefix)
     {
         return Ok(hit);
     }
     out.all_cache_hit = false;
-    let res = model.predict_with_bias(
+    let res = model.predict_with_context(
+        session_id,
+        effective_ctx,
         &py_vec,
         fuzzy_alts.as_deref(),
         fuzzy_penalties.as_deref(),
@@ -137,7 +142,13 @@ pub(super) fn predict_cached_path(
     out.beam_steps_pruned += res.beam_steps_pruned;
     if !no_cache && !is_cancelled() {
         lru.insert(
-            (fuzzy_mask, bias_fp, py_vec, prefix.map(ToOwned::to_owned)),
+            (
+                fuzzy_mask,
+                bias_fp,
+                ctx_hash,
+                py_vec,
+                prefix.map(ToOwned::to_owned),
+            ),
             res.hypotheses.clone(),
         );
     }
@@ -147,6 +158,8 @@ pub(super) fn predict_cached_path(
 #[allow(clippy::too_many_arguments)]
 fn decode_continuing_suffix(
     req: &ComposeRequest,
+    effective_ctx: Option<&str>,
+    ctx_hash: u64,
     active_scheme: &str,
     active_paths: &[Vec<ParsedSyllable>],
     abbr_enabled: bool,
@@ -166,7 +179,14 @@ fn decode_continuing_suffix(
 ) -> Vec<Hypothesis> {
     let max_model_len = model.manifest.config.max_length;
     let rem_lens: Vec<usize> = active_paths.iter().map(Vec::len).collect();
-    let mut rem = slice_suffix_hypotheses(&session.full_hypotheses, &req.confirmed, &rem_lens);
+    // 繁体模式下前端锁定的 `req.confirmed` 为繁体字，但神经假说与模型词表均为简体，
+    // 需先归一化为简体后再执行前缀切片与强制前缀重解码。
+    let confirmed_norm: std::borrow::Cow<'_, str> = if cfg.traditional_chinese {
+        std::borrow::Cow::Owned(lex.convert_t2s_chars(&req.confirmed))
+    } else {
+        std::borrow::Cow::Borrowed(&req.confirmed)
+    };
+    let mut rem = slice_suffix_hypotheses(&session.full_hypotheses, &confirmed_norm, &rem_lens);
     if rem.len() >= 2 {
         return rem;
     }
@@ -186,7 +206,7 @@ fn decode_continuing_suffix(
     } else {
         Vec::new()
     };
-    let conf_chars = req.confirmed.chars().count();
+    let conf_chars = confirmed_norm.chars().count();
     if let Some(ap0) = all_paths.first()
         && conf_chars + active_paths[0].len() == ap0.len()
     {
@@ -196,8 +216,11 @@ fn decode_continuing_suffix(
             .collect();
         if let Some(first_all) = valid_all.first()
             && let Ok(full_h) = predict_cached_path(
+                req.session,
+                effective_ctx,
+                ctx_hash,
                 first_all,
-                Some(&req.confirmed),
+                Some(confirmed_norm.as_ref()),
                 Duration::from_millis(120),
                 cfg,
                 no_cache,
@@ -213,7 +236,7 @@ fn decode_continuing_suffix(
         {
             let expected_rem: Vec<usize> =
                 valid_all.iter().map(|ap| ap.len() - conf_chars).collect();
-            let sliced = slice_suffix_hypotheses(&full_h, &req.confirmed, &expected_rem);
+            let sliced = slice_suffix_hypotheses(&full_h, &confirmed_norm, &expected_rem);
             if !sliced.is_empty() {
                 session.full_hypotheses = full_h;
                 rem = sliced;
@@ -223,6 +246,9 @@ fn decode_continuing_suffix(
 
     if rem.is_empty()
         && let Ok(fresh) = predict_cached_path(
+            req.session,
+            effective_ctx,
+            ctx_hash,
             &active_paths[0],
             None,
             Duration::from_millis(120),
@@ -245,6 +271,9 @@ fn decode_continuing_suffix(
 
 #[allow(clippy::too_many_arguments)]
 fn decode_full_multipath(
+    session_id: u64,
+    effective_ctx: Option<&str>,
+    ctx_hash: u64,
     plan: &DecodePlan,
     cfg: &RuntimeConfig,
     no_cache: bool,
@@ -259,6 +288,9 @@ fn decode_full_multipath(
 ) -> Vec<Hypothesis> {
     let p0_t0 = Instant::now();
     let Ok(primary) = predict_cached_path(
+        session_id,
+        effective_ctx,
+        ctx_hash,
         &plan.active_paths[0],
         None,
         Duration::from_millis(120),
@@ -318,6 +350,9 @@ fn decode_full_multipath(
         }
         out.ran_multipath = true;
         if let Ok(mut ah) = predict_cached_path(
+            session_id,
+            effective_ctx,
+            ctx_hash,
             alt,
             None,
             alt_budget,
@@ -380,12 +415,24 @@ pub(super) fn run_neural_decoding(
     out: &mut ComposeOutcome,
 ) -> DecodeResult {
     let fuzzy_mask = fuzzy_config_mask(cfg);
-    // 开启全局隐私模式时彻底禁用跨会话 LRU 缓存（本句内会话状态在提交/清空时立刻 zeroize）
+    // 开启全局隐私模式或关闭上下文消歧总开关时彻底禁用上下文注入（本句内会话状态在提交/清空时立刻 zeroize）
     let no_cache = private || cfg.privacy_mode;
+    let effective_ctx = if no_cache || !cfg.context_disambiguation_active() {
+        None
+    } else {
+        req.context_before_cursor.as_deref()
+    };
+    let ctx_hash = model.context_hash(effective_ctx);
     // 仅在启用神经引擎且非隐私直通上下文时复用会话精确缓存（覆盖 Tab 轮换、低分差提示及退格回退）。
     let cached_exact_hyps: Option<Vec<Hypothesis>> = if !private && cfg.enabled {
         session
-            .find_complete_exact(req.seg_start, &req.raw, active_scheme, &req.confirmed)
+            .find_complete_exact(
+                req.seg_start,
+                &req.raw,
+                active_scheme,
+                &req.confirmed,
+                ctx_hash,
+            )
             .map(|e| e.hypotheses.clone())
     } else {
         None
@@ -395,7 +442,8 @@ pub(super) fn run_neural_decoding(
         && !req.confirmed.is_empty()
         && !session.full_raw.is_empty()
         && req.full_raw == session.full_raw
-        && session.full_scheme == active_scheme;
+        && session.full_scheme == active_scheme
+        && session.full_ctx_hash == ctx_hash;
 
     let was_session_hit = cached_exact_hyps.is_some();
     let mut hypotheses = if let Some(hit) = cached_exact_hyps {
@@ -405,6 +453,8 @@ pub(super) fn run_neural_decoding(
     } else if continuing {
         decode_continuing_suffix(
             req,
+            effective_ctx,
+            ctx_hash,
             active_scheme,
             &plan.active_paths,
             abbr_enabled,
@@ -424,6 +474,9 @@ pub(super) fn run_neural_decoding(
         )
     } else {
         decode_full_multipath(
+            req.session,
+            effective_ctx,
+            ctx_hash,
             plan,
             cfg,
             no_cache,
@@ -443,8 +496,13 @@ pub(super) fn run_neural_decoding(
     let mut final_end = target_end;
     let mut fallback_partial = false;
     if hypotheses.is_empty() && cfg.enabled && !private && !continuing {
-        if let Some(fb) = session.find_complete_longest_prefix(req.seg_start, &req.raw, active_scheme)
-        {
+        if let Some(fb) = session.find_complete_longest_prefix(
+            req.seg_start,
+            &req.raw,
+            active_scheme,
+            &req.confirmed,
+            ctx_hash,
+        ) {
             hypotheses = fb.hypotheses.clone();
             final_paths = fb.paths.clone();
             final_end = req.seg_start + fb.seg_raw.len();
@@ -456,14 +514,20 @@ pub(super) fn run_neural_decoding(
             &req.raw,
             active_scheme,
             &req.confirmed,
+            ctx_hash,
             plan.active_paths.clone(),
             hypotheses.clone(),
         );
         if req.seg_start == 0 {
             session.full_raw = req.raw.clone();
             session.full_scheme = active_scheme.to_owned();
+            session.full_ctx_hash = ctx_hash;
             session.full_hypotheses = hypotheses.clone();
         }
+    }
+
+    if cfg.trace_capture_active() && !private {
+        out.context_trace = Some(model.snapshot_context_trace(req.session, effective_ctx));
     }
 
     DecodeResult {

@@ -1,4 +1,4 @@
-//! `otoha-runtime check`：离线校验 OMP v1.0 模型目录或 `.omp` 归档并输出结构化体检报告。
+//! `otoha-runtime check`：离线校验 OMP（v1.0 / v2.0）模型目录或 `.omp` 归档并输出结构化体检报告。
 //!
 //! 许可证：GPL-3.0-or-later
 

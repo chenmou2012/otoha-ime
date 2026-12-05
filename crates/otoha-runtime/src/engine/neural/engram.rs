@@ -9,9 +9,40 @@ use crate::{
 use pulp::{Arch, Simd, WithSimd};
 use std::collections::HashMap;
 
-/// 基于 `pulp` 运行时指令集派发的多束融合 `lm_head` 投影：
-/// 外层遍历候选字权重行、内层按最多 3 束共享同一行权重，大幅降低 L2/L3 重复访存。
-/// 输出 `logits` 按 `[beam_idx * cands.len() + cand_idx]` 布局，并同步记录每束最大 logit。
+/// 跨架构 SIMD 快速精确 `exp(x)`（Cody-Waite 范围归约 + 5 次霍纳多项式），用于 LM Head LSE 融合。
+#[inline(always)]
+fn exp_f32s_lm<S: Simd>(simd: S, x: S::f32s) -> S::f32s {
+    let x = simd.max_f32s(
+        simd.splat_f32s(-87.3),
+        simd.min_f32s(simd.splat_f32s(88.3), x),
+    );
+    let magic = simd.splat_f32s(12_582_912.0);
+    let z = simd.mul_add_e_f32s(x, simd.splat_f32s(std::f32::consts::LOG2_E), magic);
+    let kf = simd.sub_f32s(z, magic);
+    let r = simd.mul_add_e_f32s(kf, simd.splat_f32s(-0.693_359_4), x);
+    let r = simd.mul_add_e_f32s(kf, simd.splat_f32s(2.121_944_4e-4), r);
+
+    let mut p = simd.mul_add_e_f32s(
+        r,
+        simd.splat_f32s(0.008_333_334),
+        simd.splat_f32s(0.041_666_668),
+    );
+    p = simd.mul_add_e_f32s(r, p, simd.splat_f32s(0.166_666_67));
+    p = simd.mul_add_e_f32s(r, p, simd.splat_f32s(0.5));
+    p = simd.mul_add_e_f32s(r, p, simd.splat_f32s(1.0));
+    p = simd.mul_add_e_f32s(r, p, simd.splat_f32s(1.0));
+
+    let k_plus_127 = simd.sub_u32s(
+        simd.transmute_u32s_f32s(z),
+        simd.splat_u32s(0x4B40_0000u32 - 127),
+    );
+    let pow2k = simd.transmute_f32s_u32s(simd.mul_u32s(k_plus_127, simd.splat_u32s(1u32 << 23)));
+    simd.mul_f32s(p, pow2k)
+}
+
+/// 基于 `pulp` 运行时指令集派发的多束融合 `lm_head` 投影与向量化 `log_sum_exp`：
+/// 外层遍历候选字权重行、内层按最多 3 束共享同一行权重，降低 L2/L3 重复访存；
+/// 输出 `logits` 按 `[beam_idx * cands.len() + cand_idx]` 布局，并同步将每束的 `log_sum_exp` 写入 `lse_vals`。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project_lm_head_multi_beam(
     arch: Arch,
@@ -22,12 +53,12 @@ pub(super) fn project_lm_head_multi_beam(
     bias: &[f32],
     cands: &[usize],
     logits: &mut Vec<f32>,
-    max_vals: &mut Vec<f32>,
+    lse_vals: &mut Vec<f32>,
 ) {
     let cand_count = cands.len();
     logits.resize(width * cand_count, 0.0);
-    max_vals.clear();
-    max_vals.resize(width, f32::NEG_INFINITY);
+    lse_vals.clear();
+    lse_vals.resize(width, f32::NEG_INFINITY);
 
     struct Kernel<'a> {
         hidden_out: &'a [f32],
@@ -37,7 +68,7 @@ pub(super) fn project_lm_head_multi_beam(
         bias: &'a [f32],
         cands: &'a [usize],
         logits: &'a mut [f32],
-        max_vals: &'a mut [f32],
+        lse_vals: &'a mut [f32],
     }
 
     #[inline(always)]
@@ -192,9 +223,9 @@ pub(super) fn project_lm_head_multi_beam(
                     self.logits[off1 + ci] = v1;
                     self.logits[off2 + ci] = v2;
                 }
-                self.max_vals[b] = m0;
-                self.max_vals[b + 1] = m1;
-                self.max_vals[b + 2] = m2;
+                self.lse_vals[b] = m0;
+                self.lse_vals[b + 1] = m1;
+                self.lse_vals[b + 2] = m2;
                 b += 3;
             }
             let rem = self.width - b;
@@ -220,8 +251,8 @@ pub(super) fn project_lm_head_multi_beam(
                     self.logits[off0 + ci] = v0;
                     self.logits[off1 + ci] = v1;
                 }
-                self.max_vals[b] = m0;
-                self.max_vals[b + 1] = m1;
+                self.lse_vals[b] = m0;
+                self.lse_vals[b + 1] = m1;
             } else if rem == 1 {
                 let h0 = &self.hidden_out[b * hidden..(b + 1) * hidden];
                 let mut m0 = f32::NEG_INFINITY;
@@ -234,7 +265,24 @@ pub(super) fn project_lm_head_multi_beam(
                     }
                     self.logits[off0 + ci] = v0;
                 }
-                self.max_vals[b] = m0;
+                self.lse_vals[b] = m0;
+            }
+
+            // 在同一次 SIMD 派发内完成各束受限候选的向量化 log_sum_exp，消除外部标量 exp 循环。
+            for beam in 0..self.width {
+                let max_v = self.lse_vals[beam];
+                let row = &self.logits[beam * cand_count..(beam + 1) * cand_count];
+                let max_vec = simd.splat_f32s(max_v);
+                let mut sum_vec = simd.splat_f32s(0.0);
+                let (rv, rt) = S::as_simd_f32s(row);
+                for &v in rv {
+                    sum_vec = simd.add_f32s(sum_vec, exp_f32s_lm(simd, simd.sub_f32s(v, max_vec)));
+                }
+                let mut sum_exp = simd.reduce_sum_f32s(sum_vec);
+                for &v in rt {
+                    sum_exp += (v - max_v).exp();
+                }
+                self.lse_vals[beam] = sum_exp.ln() + max_v;
             }
         }
     }
@@ -247,7 +295,7 @@ pub(super) fn project_lm_head_multi_beam(
         bias,
         cands,
         logits: &mut logits[..],
-        max_vals: &mut max_vals[..],
+        lse_vals: &mut lse_vals[..],
     });
 }
 
@@ -333,9 +381,9 @@ pub(super) fn hashes_into(
         let row_offset = (order - 2) * heads;
         for h in 0..heads {
             let coeffs = &e.coefficients[h];
-            let mut hash = l0 * coeffs[0];
+            let mut hash = l0.wrapping_mul(coeffs[0]);
             for (i, &coeff) in coeffs.iter().enumerate().take(order).skip(1) {
-                hash ^= lag(i) * coeff;
+                hash ^= lag(i).wrapping_mul(coeff);
             }
             let col = row_offset + h;
             out.push(hash.rem_euclid(e.bucket_sizes[col]) + e.offsets[col]);
@@ -363,12 +411,12 @@ pub(super) fn dual_modal_hashes_into(
     };
     for h in 0..heads {
         let coeffs = &e.coefficients[h];
-        let hash = (lag0 * coeffs[0]) ^ (lag1 * coeffs[1]);
+        let hash = lag0.wrapping_mul(coeffs[0]) ^ lag1.wrapping_mul(coeffs[1]);
         out.push(hash.rem_euclid(e.bucket_sizes[h]) + e.offsets[h]);
     }
     for h in 0..heads {
         let coeffs = &e.coefficients[h];
-        let hash = (lag0 * coeffs[0]) ^ (curr_syl * coeffs[1]);
+        let hash = lag0.wrapping_mul(coeffs[0]) ^ curr_syl.wrapping_mul(coeffs[1]);
         let col = heads + h;
         out.push(hash.rem_euclid(e.bucket_sizes[col]) + e.offsets[col]);
     }
@@ -394,7 +442,7 @@ pub(super) fn encoder_hashes_into(ids: &[i64], ee: &EncoderEngram, out: &mut Vec
                     } else {
                         ids[idx as usize]
                     };
-                    let term = tok * coeffs[lag_i];
+                    let term = tok.wrapping_mul(coeffs[lag_i]);
                     hash = if lag_i == 0 { term } else { hash ^ term };
                 }
                 let col = w_idx * ee.heads + h;
@@ -415,14 +463,14 @@ pub fn hashes(history: &[usize], token: usize, e: &Engram, max: usize, heads: us
         }
     };
     let l0 = lag(0);
-    let mut result = Vec::with_capacity((max - 1) * heads);
+    let mut result = Vec::with_capacity(max.saturating_sub(1) * heads);
     for order in 2..=max {
         let row_offset = (order - 2) * heads;
         for h in 0..heads {
             let coeffs = &e.coefficients[h];
-            let mut hash = l0 * coeffs[0];
+            let mut hash = l0.wrapping_mul(coeffs[0]);
             for (i, &coeff) in coeffs.iter().enumerate().take(order).skip(1) {
-                hash ^= lag(i) * coeff;
+                hash ^= lag(i).wrapping_mul(coeff);
             }
             let col = row_offset + h;
             result.push(hash.rem_euclid(e.bucket_sizes[col]) + e.offsets[col]);
@@ -431,7 +479,7 @@ pub fn hashes(history: &[usize], token: usize, e: &Engram, max: usize, heads: us
     result
 }
 
-pub(super) fn gather_rows(src: &[f32], row_stride: usize, parents: &[usize], dst: &mut Vec<f32>) {
+pub(in crate::engine::neural) fn gather_rows(src: &[f32], row_stride: usize, parents: &[usize], dst: &mut Vec<f32>) {
     dst.clear();
     dst.reserve(row_stride * parents.len());
     for &p in parents {
@@ -532,19 +580,23 @@ mod tests {
                 for b in 0..width {
                     let h = &hidden_out[b * hidden..(b + 1) * hidden];
                     let mut ref_max = f32::NEG_INFINITY;
+                    let mut expected_vals = Vec::with_capacity(cands.len());
                     for (ci, &tok) in cands.iter().enumerate() {
                         let w = &weights[tok * hidden..(tok + 1) * hidden];
                         let expected = dot_f32_scalar_ref(h, w) + bias[tok];
                         if expected > ref_max {
                             ref_max = expected;
                         }
+                        expected_vals.push(expected);
                         let got = logits[b * cands.len() + ci];
                         assert!(
                             (got - expected).abs() < 1e-4,
                             "hidden={hidden} width={width} b={b} ci={ci}: got={got} expected={expected}"
                         );
                     }
-                    assert!((max_vals[b] - ref_max).abs() < 1e-4);
+                    let ref_sum_exp: f32 = expected_vals.iter().map(|&v| (v - ref_max).exp()).sum();
+                    let ref_lse = ref_sum_exp.ln() + ref_max;
+                    assert!((max_vals[b] - ref_lse).abs() < 1e-4);
                 }
             }
         }

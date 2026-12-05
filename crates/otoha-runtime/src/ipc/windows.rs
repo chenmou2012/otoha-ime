@@ -101,19 +101,27 @@ impl Read for OverlappedPipeReader {
         unsafe { ResetEvent(self.event.0) };
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event.0;
-        let mut read_n: u32 = 0;
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ok = unsafe {
             ReadFile(
                 self.pipe.handle,
                 buf.as_mut_ptr(),
                 len,
-                &mut read_n,
+                null_mut(),
                 &mut ov,
             )
         };
         if ok != 0 {
-            return Ok(read_n as usize);
+            let mut transferred: u32 = 0;
+            let done = unsafe { GetOverlappedResult(self.pipe.handle, &ov, &mut transferred, 0) };
+            if done != 0 {
+                return Ok(transferred as usize);
+            }
+            let e2 = unsafe { GetLastError() };
+            if e2 == ERROR_BROKEN_PIPE || e2 == ERROR_PIPE_NOT_CONNECTED {
+                return Ok(0);
+            }
+            return Err(io::Error::from_raw_os_error(e2 as i32));
         }
         let err = unsafe { GetLastError() };
         if err == ERROR_IO_PENDING {
@@ -148,19 +156,23 @@ impl Write for OverlappedPipeWriter {
         unsafe { ResetEvent(self.event.0) };
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event.0;
-        let mut written: u32 = 0;
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ok = unsafe {
             WriteFile(
                 self.pipe.handle,
                 buf.as_ptr(),
                 len,
-                &mut written,
+                null_mut(),
                 &mut ov,
             )
         };
         if ok != 0 {
-            return Ok(written as usize);
+            let mut transferred: u32 = 0;
+            let done = unsafe { GetOverlappedResult(self.pipe.handle, &ov, &mut transferred, 0) };
+            if done != 0 {
+                return Ok(transferred as usize);
+            }
+            return Err(io::Error::from_raw_os_error(unsafe { GetLastError() } as i32));
         }
         let err = unsafe { GetLastError() };
         if err == ERROR_IO_PENDING {
@@ -289,14 +301,14 @@ pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()
         if shared.shutdown_flag.load(Ordering::SeqCst) {
             break;
         }
+        let is_first = first;
         let open_mode = PIPE_ACCESS_DUPLEX
             | FILE_FLAG_OVERLAPPED
-            | if first {
+            | if is_first {
                 FILE_FLAG_FIRST_PIPE_INSTANCE
             } else {
                 0
             };
-        first = false;
 
         let mut sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -317,17 +329,23 @@ pub(super) fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()
                 sa_ptr,
             )
         };
-        ensure!(
-            handle != INVALID_HANDLE_VALUE,
-            "CreateNamedPipeW 失败（错误码 {}）",
-            unsafe { GetLastError() }
-        );
+        if handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            if is_first {
+                ensure!(false, "CreateNamedPipeW 失败（错误码 {err}）");
+            }
+            eprintln!("警告：后续命名管道实例创建失败（错误码 {err}），退避重试");
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        first = false;
 
         if !accept_overlapped(handle, accept_event.0, &shared) {
             unsafe { CloseHandle(handle) };
             if shared.shutdown_flag.load(Ordering::SeqCst) {
                 break;
             }
+            thread::sleep(Duration::from_millis(10));
             continue;
         }
 

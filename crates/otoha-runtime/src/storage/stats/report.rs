@@ -293,13 +293,13 @@ impl StatsStore {
             0.0
         };
         let non_cache_calls = predict_calls.saturating_sub(cache_hits);
-        let avg_latency_ms = if non_cache_calls > 0 {
-            ((latency_sum_ms / non_cache_calls as f64) * 100.0).round() / 100.0
+        let avg_latency_ms = if non_cache_calls > 0 && latency_sum_ms.is_finite() {
+            ((latency_sum_ms.max(0.0) / non_cache_calls as f64) * 100.0).round() / 100.0
         } else {
             0.0
         };
-        let avg_margin = if margin_samples > 0 {
-            ((margin_sum / margin_samples as f64) * 100.0).round() / 100.0
+        let avg_margin = if margin_samples > 0 && margin_sum.is_finite() {
+            ((margin_sum.max(0.0) / margin_samples as f64) * 100.0).round() / 100.0
         } else {
             0.0
         };
@@ -383,8 +383,8 @@ impl StatsStore {
                 commits,
                 cpm: day_cpm,
                 top1_hit_rate_pct: pct(top1, commits),
-                avg_latency_ms: if nc > 0 {
-                    ((lsum / nc as f64) * 100.0).round() / 100.0
+                avg_latency_ms: if nc > 0 && lsum.is_finite() {
+                    ((lsum.max(0.0) / nc as f64) * 100.0).round() / 100.0
                 } else {
                     0.0
                 },
@@ -451,8 +451,8 @@ impl StatsStore {
                 chars,
                 top1_hit_rate_pct: pct(t1, commits),
                 neural_assist_rate_pct: pct(t1 + alt + word, commits),
-                avg_margin: if mcnt > 0 {
-                    ((msum / mcnt as f64) * 100.0).round() / 100.0
+                avg_margin: if mcnt > 0 && msum.is_finite() {
+                    ((msum.max(0.0) / mcnt as f64) * 100.0).round() / 100.0
                 } else {
                     0.0
                 },

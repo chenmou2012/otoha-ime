@@ -5,15 +5,16 @@
 use crate::{
     config::normalize_input_scheme,
     daemon::state::{
-        ChannelSink, Job, JobPayload, ReplySink, RuntimeState, cancel_client_job, enqueue_job,
-        reply_writer,
+        ChannelSink, Job, JobPayload, ReplySink, RuntimeState, WarmupJob, cancel_client_job,
+        enqueue_job, enqueue_warmup, reply_writer,
     },
     protocol::{
         CommitLearnEvent, CommitStatsEvent, ComposeRequest, ComposeResult, KeyTelemetryEvent,
-        PredictRequest, PredictResult, VERSION,
+        PredictRequest, PredictResult, TraceCommitEvent, VERSION,
     },
 };
 use otoha_protocol::messages::validate_compose;
+use zeroize::Zeroize;
 use std::{
     collections::HashMap,
     io::Write,
@@ -58,7 +59,11 @@ pub(super) fn handle_predict<W: Write + Send + 'static>(
                     "private".into()
                 }),
                 config_version: Some(cfg_ver),
-                config: if attach_cfg { Some(cfg_now) } else { None },
+                config: if attach_cfg {
+                    Some(cfg_now.redacted_for_frontend())
+                } else {
+                    None
+                },
                 model_version: Some(meta.model_version),
                 vocabulary_version: Some(meta.vocabulary_version),
             },
@@ -109,7 +114,11 @@ pub(super) fn handle_compose<W: Write + Send + 'static>(
                 elapsed_ms: 0.0,
                 error: Some(err.into()),
                 config_version: Some(cfg_ver),
-                config: if attach_cfg { Some(cfg) } else { None },
+                config: if attach_cfg {
+                    Some(cfg.redacted_for_frontend())
+                } else {
+                    None
+                },
                 model_version: Some(meta.model_version),
                 vocabulary_version: Some(meta.vocabulary_version),
             },
@@ -121,6 +130,8 @@ pub(super) fn handle_compose<W: Write + Send + 'static>(
     let private = session_private || app_excluded;
     if private {
         shared.clear_session_compose(request.session);
+        shared.clear_context_session(request.session);
+        shared.trace_recorder.clear_session(request.session);
         let meta = shared.snapshot_meta();
         let attach_cfg = request.client_config_version != cfg_ver;
         reply_writer(
@@ -140,7 +151,11 @@ pub(super) fn handle_compose<W: Write + Send + 'static>(
                 elapsed_ms: 0.0,
                 error: Some("private".into()),
                 config_version: Some(cfg_ver),
-                config: if attach_cfg { Some(cfg) } else { None },
+                config: if attach_cfg {
+                    Some(cfg.redacted_for_frontend())
+                } else {
+                    None
+                },
                 model_version: Some(meta.model_version),
                 vocabulary_version: Some(meta.vocabulary_version),
             },
@@ -156,6 +171,36 @@ pub(super) fn handle_compose<W: Write + Send + 'static>(
         JobPayload::Compose(request),
         private,
         sync_predict_reply,
+    );
+}
+
+/// 处理焦点切入异步前文预热：过总开关、隐私与长度校验后投递至可被实时击键抢占的低优先级预热槽。
+pub(super) fn handle_context_warmup(
+    session: u64,
+    app: Option<String>,
+    mut context_before_cursor: String,
+    shared: &RuntimeState,
+    sessions: &HashMap<u64, bool>,
+) {
+    let (_, cfg) = shared.config_store.snapshot();
+    let app_excluded = app.as_deref().is_some_and(|a| cfg.is_excluded(a));
+    let session_private = *sessions.get(&session).unwrap_or(&false);
+    if !cfg.enabled
+        || !cfg.context_disambiguation_active()
+        || session_private
+        || app_excluded
+        || context_before_cursor.is_empty()
+        || context_before_cursor.len() > 1024
+    {
+        context_before_cursor.zeroize();
+        return;
+    }
+    enqueue_warmup(
+        shared,
+        WarmupJob {
+            session,
+            context_before_cursor,
+        },
     );
 }
 
@@ -201,6 +246,48 @@ pub(super) fn handle_commit_learn(
     shared
         .learning_store
         .record_commit(&event, lex_ref, fuzzy_ref);
+    drop(pack_guard);
+
+    // 非隐私上屏后若挂载了订阅 `on_commit` 的 ORP 规则包，安全触发一次钩子
+    let rule_stack = shared.active_rule_stack.read().unwrap().clone();
+    if !rule_stack.is_empty() && !cfg.privacy_mode {
+        let now = chrono::Local::now();
+        let focused_app = event.app.clone().unwrap_or_default();
+        let app_category =
+            crate::engine::compose::extensions::classify_app_category(&focused_app).to_owned();
+        let env = crate::engine::rules::OrpRuntimeEnv {
+            focused_app,
+            app_category,
+            surrounding_before: String::new(),
+            allow_surrounding_globally: false,
+            timestamp_ms: now.timestamp_millis(),
+            local_date: now.format("%Y-%m-%d").to_string(),
+            local_time: now.format("%H:%M:%S").to_string(),
+            mode: if cfg.traditional_chinese {
+                "zh_hant".to_owned()
+            } else {
+                "zh_hans".to_owned()
+            },
+            scheme: cfg.input_scheme.clone(),
+        };
+        let committed_text: String = event.pieces.iter().map(|p| p.text.as_str()).collect();
+        let primary_src = event
+            .pieces
+            .first()
+            .map(|p| p.source.clone())
+            .unwrap_or_else(|| "lexicon".to_owned());
+        let raw_input: String = event.pieces.iter().map(|p| p.preedit.as_str()).collect();
+        let lex_stack_opt = shared.active_lexicon_stack.read().unwrap().clone();
+        let _ = rule_stack.run_on_commit(
+            &env,
+            &crate::engine::rules::OrpCommitInput {
+                text: committed_text,
+                source: primary_src,
+                raw_input,
+            },
+            lex_stack_opt,
+        );
+    }
 }
 
 pub(super) fn handle_key_telemetry(
@@ -231,6 +318,19 @@ pub(super) fn handle_key_telemetry(
     }
 }
 
+pub(super) fn handle_trace_commit(
+    event: TraceCommitEvent,
+    shared: &RuntimeState,
+    sessions: &HashMap<u64, bool>,
+) {
+    let (_, cfg) = shared.config_store.snapshot();
+    let session_private = *sessions.get(&event.session).unwrap_or(&false);
+    let meta = shared.snapshot_meta();
+    shared
+        .trace_recorder
+        .on_commit(event, &meta, &cfg, session_private);
+}
+
 pub(super) fn handle_privacy(
     session: u64,
     sensitive: bool,
@@ -246,6 +346,7 @@ pub(super) fn handle_privacy(
         cancel_client_job(shared, last_job_cancel);
         shared.clear_all_caches();
         shared.learning_store.clear_session_context(session);
+        shared.trace_recorder.clear_session(session);
     }
 }
 

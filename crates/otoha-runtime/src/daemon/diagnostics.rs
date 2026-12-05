@@ -87,11 +87,13 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
     let (adapter_ok, adapter_detail, adapter_hint, schema_ok, schema_detail, schema_hint) = {
         let home = std::env::var("HOME").unwrap_or_default();
         let native_candidates = [
+            PathBuf::from(&home).join(".otoha/fcitx5/libotoha.so"),
+            PathBuf::from(&home).join(".local/lib/fcitx5/libotoha.so"),
             PathBuf::from("/usr/lib/fcitx5/libotoha.so"),
             PathBuf::from("/usr/lib64/fcitx5/libotoha.so"),
             PathBuf::from("/usr/lib/x86_64-linux-gnu/fcitx5/libotoha.so"),
             PathBuf::from("/usr/lib/aarch64-linux-gnu/fcitx5/libotoha.so"),
-            PathBuf::from(&home).join(".local/lib/fcitx5/libotoha.so"),
+            PathBuf::from("/usr/local/lib/fcitx5/libotoha.so"),
         ];
         if let Some(native_so) = native_candidates.iter().find(|p| p.is_file()) {
             (
@@ -228,8 +230,15 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
         ),
     };
 
+    let using_native = meta.inference_backend == "native"
+        || (meta.inference_backend.is_empty() && cfg.inference_backend != "ort");
     let (ort_status, ort_detail, ort_hint) = match &ort_probe {
         Ok(info) => ("ok", format!("ONNX Runtime {}（{}）", info.version, info.path), ""),
+        Err(_) if using_native => (
+            "ok",
+            "当前运行纯 Rust 原生 SIMD 推理后端（无需安装 ONNX Runtime）".to_owned(),
+            "",
+        ),
         Err(e) => (
             "error",
             format!("未找到兼容的 ONNX Runtime（需要 API >= 24）：{e}"),
