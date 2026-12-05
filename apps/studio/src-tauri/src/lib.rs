@@ -55,6 +55,14 @@ pub fn run() {
             commands::list_models,
             commands::switch_model,
             commands::import_model,
+            commands::list_lexicon_packs,
+            commands::import_lexicon_pack,
+            commands::download_lexicon_pack,
+            commands::remove_lexicon_pack,
+            commands::list_rule_packs,
+            commands::import_rule_pack,
+            commands::download_rule_pack,
+            commands::remove_rule_pack,
             commands::list_schemes,
             commands::get_custom_keymap,
             commands::save_custom_keymap,
@@ -92,7 +100,21 @@ pub fn run() {
             commands::open_external_url,
             commands::save_share_card_file,
             commands::open_share_card_dir,
+            commands::get_trace_status,
+            commands::validate_trace_public_key,
+            commands::validate_trace_public_key_bytes,
+            commands::flush_trace_now,
+            commands::clear_trace_data,
+            commands::open_trace_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Otoha Studio 桌面应用失败");
+        .build(tauri::generate_context!())
+        .expect("构建 Otoha Studio 桌面应用失败")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

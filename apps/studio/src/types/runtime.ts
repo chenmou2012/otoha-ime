@@ -1,4 +1,36 @@
-/** 与 otoha-runtime IPC 严格对齐的 TypeScript 数据结构定义。 */
+/** 与 otoha-runtime IPC 严格对齐的 TypeScript 数据结构定义。
+ *
+ * 跨端协议核心结构由 `crates/otoha-protocol` 经 `ts-rs` 单一事实源导出至 `./generated`，
+ * 本文件直接重导出并补充 Studio 视图与聚合快照所需的只读响应类型。
+ */
+
+export {
+  TRACE_CONSENT_MANIFEST_VERSION,
+  type AppModeEntry,
+  type BracePunctMode,
+  type ConfigPatch,
+  type DoublePinyinDef,
+  type FuzzyPinyinConfig,
+  type KeyCapMeta,
+  type LearnedEntry,
+  type LearningStatus,
+  type RuntimeConfig,
+  type SchemeMeta,
+  type ToolsConfig,
+  type TraceCaptureConfig,
+  type TraceCaptureConfigPatch,
+  type TraceKeyInfo,
+  type TraceStatus,
+  type UpdaterConfig,
+  type UpdaterConfigPatch,
+  type UserPhrase,
+  type ZeroInitialMode,
+} from "./generated";
+
+import type { ConfigPatch, LearningStatus } from "./generated";
+
+/** 配置增量补丁别名（与后端 `ConfigPatch` 严格一致）。 */
+export type RuntimeConfigPatch = ConfigPatch;
 
 export interface LexiconInfo {
   loaded: boolean;
@@ -10,77 +42,6 @@ export interface LexiconInfo {
   phrases_2_4: number;
   s2t_entries: number;
   emoji_entries: number;
-}
-
-export interface FuzzyPinyinConfig {
-  enabled: boolean;
-  z_zh: boolean;
-  c_ch: boolean;
-  s_sh: boolean;
-  n_l: boolean;
-  r_l: boolean;
-  f_h: boolean;
-  an_ang: boolean;
-  en_eng: boolean;
-  in_ing: boolean;
-  ian_iang: boolean;
-  uan_uang: boolean;
-}
-
-export interface ToolsConfig {
-  datetime: boolean;
-  uuid: boolean;
-  calculator: boolean;
-  unicode: boolean;
-  emoji: boolean;
-}
-
-export interface RuntimeConfig {
-  enabled: boolean;
-  active_model_id: string;
-  input_scheme: string;
-  fuzzy_pinyin: FuzzyPinyinConfig;
-  beam_width: number;
-  beam_prune_gap: number;
-  beam_prune_gap_auto?: boolean;
-  max_segmentation_paths: number;
-  second_sentence_margin: number;
-  second_sentence_margin_auto?: boolean;
-  effective_beam_width?: number;
-  model_recommended_beam_width?: number;
-  effective_beam_prune_gap?: number;
-  effective_second_sentence_margin?: number;
-  max_word_candidates: number;
-  partial_completion_enabled: boolean;
-  abbr_pinyin_enabled: boolean;
-  sentence_cycle_key: "tab" | "grave" | "off";
-  sentence_cycle_diff_badge: boolean;
-  sentence_cycle_hint_margin: number;
-  sentence_cycle_hint_delay_ms: number;
-  traditional_chinese: boolean;
-  punct_auto_commit: boolean;
-  punct_auto_commit_keys: string[];
-  smart_number_punct: boolean;
-  comma_period_paging: boolean;
-  select_char_brackets: boolean;
-  candidate_nav_mode: "horizontal" | "vertical";
-  candidate_page_size: number;
-  inline_preedit: boolean;
-  candidate_underline: boolean;
-  tools_enabled: ToolsConfig;
-  stats_enabled: boolean;
-  /** 是否启用本地用户输入习惯学习（仅存本机私有库，绝不联网）。 */
-  learning_enabled: boolean;
-  /** 全局隐私模式（严格无痕 ZDR）：不读不写学习库、禁写统计、清空并绕过跨会话缓存。 */
-  privacy_mode: boolean;
-  /** 是否按应用自动记忆初始中英文模式（零明文纯数值倾向，隐私模式下自动暂停读写）。 */
-  auto_app_mode_enabled: boolean;
-  /** 按应用手动固定的初始中英文模式（app_id -> "zh" | "en"）。 */
-  app_mode_overrides: Record<string, "zh" | "en">;
-  excluded_apps: string[];
-  /** 仅排除本地打字统计的应用列表（照常使用中文输入）。 */
-  stats_excluded_apps: string[];
-  scheme_uses_semicolon: boolean;
 }
 
 export interface StatusPayload {
@@ -96,6 +57,7 @@ export interface StatusPayload {
   vocabulary_version: string;
   format_version: number;
   step: number;
+  inference_backend?: "native" | "ort" | string;
   enabled: boolean;
   input_scheme: string;
   scheme_uses_semicolon: boolean;
@@ -104,6 +66,7 @@ export interface StatusPayload {
   stats_enabled: boolean;
   learning_enabled?: boolean;
   privacy_mode?: boolean;
+  trace_capture_active?: boolean;
   auto_app_mode_enabled?: boolean;
   learning?: LearningStatus | null;
   partial_completion_enabled: boolean;
@@ -135,82 +98,6 @@ export interface ModelInfo {
   source?: "user" | "bundled" | string;
   /** 是否为只读内置模型。 */
   read_only?: boolean;
-}
-
-export interface KeyCapMeta {
-  key: string;
-  initial: string;
-  finals: string[];
-}
-
-export interface SchemeMeta {
-  id: string;
-  name: string;
-  kind: "full_pinyin" | "double_pinyin";
-  description: string;
-  uses_semicolon: boolean;
-  zero_initial_hint: string;
-  keymap: KeyCapMeta[];
-}
-
-export interface DoublePinyinDef {
-  id: string;
-  name: string;
-  description: string;
-  zero_initial_mode: "flypy_zrm" | "o_or_self_prefix" | "fixed_o";
-  sh_key: string;
-  ch_key: string;
-  zh_key: string;
-  /** 韵母文本（如 `"iu"`、`"iang"`、`"v"`）到按键字符数组的映射，与后端 `BTreeMap<String, Vec<char>>` 一致。 */
-  finals: Record<string, string[]>;
-}
-
-export interface UserPhrase {
-  id: string;
-  code: string;
-  text: string;
-  weight: number;
-  scheme_filter: string;
-  enabled: boolean;
-}
-
-export interface LearnedEntry {
-  pinyin_key: string;
-  word: string;
-  abbr_key: string;
-  explicit_count: number;
-  default_count: number;
-  required_count: number;
-  reject_count: number;
-  consecutive_rejects: number;
-  stage: "active" | "observing" | string;
-  origin: "oov_segment" | "oov_correct" | "oov_pair" | "rare_lex" | string;
-  created_at: number;
-  updated_at: number;
-}
-
-export interface AppModeEntry {
-  app: string;
-  zh_score: number;
-  en_score: number;
-  en_ratio: number;
-  learned_mode: "en" | "zh" | "neutral" | string;
-  override_mode?: "en" | "zh" | null;
-  effective_mode: "en" | "zh" | string;
-  updated_at: number;
-}
-
-export interface LearningStatus {
-  learning_enabled: boolean;
-  privacy_mode: boolean;
-  db_exists: boolean;
-  db_bytes: number;
-  phrase_count: number;
-  active_count: number;
-  observing_count: number;
-  bigram_count: number;
-  tombstone_count: number;
-  db_path: string;
 }
 
 export type StatsRange = "today" | "7d" | "30d" | "all";
@@ -327,4 +214,63 @@ export interface DiagnosticsReport {
   runtime_online?: boolean;
   lexicon: LexiconInfo | null;
   checks: DiagnosticCheck[];
+}
+
+export interface InstalledLexiconPack {
+  lexicon_id: string;
+  display_name: string;
+  version: string;
+  role: "base" | "domain" | "patch" | "mapping" | string;
+  description: string;
+  author: string;
+  license: string;
+  min_runtime_version: string;
+  recommended_load_mode: "resident" | "paged" | string;
+  domain_tags: string[];
+  size_bytes: number;
+  path: string;
+  enabled: boolean;
+  order_index: number | null;
+  valid: boolean;
+  error?: string | null;
+}
+
+export interface OrpSettingDef {
+  key: string;
+  type: "bool" | "int" | "float" | "string" | "enum" | string;
+  default: unknown;
+  min?: number | null;
+  max?: number | null;
+  options: string[];
+  label: string;
+  description: string;
+}
+
+export interface InstalledRuleScriptHealth {
+  script_id: string;
+  enabled: boolean;
+  tripped: boolean;
+  trip_reason?: string | null;
+}
+
+export interface InstalledRulePack {
+  rule_id: string;
+  display_name: string;
+  version: string;
+  description: string;
+  author: string;
+  license: string;
+  min_runtime_version: string;
+  rhai_api_version: number;
+  permissions: string[];
+  settings: OrpSettingDef[];
+  effective_settings: Record<string, unknown>;
+  script_count: number;
+  size_bytes: number;
+  path: string;
+  enabled: boolean;
+  order_index: number | null;
+  valid: boolean;
+  error?: string | null;
+  health: InstalledRuleScriptHealth[];
 }

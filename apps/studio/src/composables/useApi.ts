@@ -5,14 +5,19 @@ import type {
   AppModeEntry,
   DiagnosticsReport,
   DoublePinyinDef,
+  InstalledLexiconPack,
+  InstalledRulePack,
   LearnedEntry,
   LearningStatus,
   ModelInfo,
   RuntimeConfig,
+  RuntimeConfigPatch,
   SchemeMeta,
   StatsRange,
   StatsReport,
   StatusPayload,
+  TraceKeyInfo,
+  TraceStatus,
   UserPhrase,
 } from "../types/runtime";
 import type { ServiceStatusSnapshot, StudioUiPrefs } from "../types/dashboard";
@@ -29,6 +34,8 @@ export interface StudioSnapshotPayload {
   status: StatusPayload | null;
   config: { config_version: number; config: RuntimeConfig; model_id?: string } | null;
   models: { active_model_id: string; models: ModelInfo[] } | null;
+  lexicon_packs?: { ok: boolean; packs: InstalledLexiconPack[] } | null;
+  rule_packs?: { ok: boolean; packs: InstalledRulePack[] } | null;
   schemes: { ok: boolean; active_scheme: string; schemes: SchemeMeta[] } | null;
   service: ServiceStatusSnapshot | null;
   updater: UpdaterStateSnapshot | null;
@@ -52,7 +59,7 @@ export const api = {
   getStatus: () => call<StatusPayload>("get_status"),
   getConfig: () =>
     call<{ config_version: number; config: RuntimeConfig; model_id: string }>("get_config"),
-  updateConfig: (patch: Partial<RuntimeConfig>) =>
+  updateConfig: (patch: RuntimeConfigPatch) =>
     call<{ ok: boolean; config_version: number; config: RuntimeConfig; error?: string }>(
       "update_config",
       { patch },
@@ -64,6 +71,40 @@ export const api = {
     call<{ ok: boolean; model_id?: string; auto_activated?: boolean; error?: string }>(
       "import_model",
       { sourcePath },
+    ),
+  listLexiconPacks: () =>
+    call<{ ok: boolean; packs: InstalledLexiconPack[] }>("list_lexicon_packs"),
+  importLexiconPack: (sourcePath: string, autoEnable = true) =>
+    call<{ ok: boolean; lexicon_id?: string; version?: string; enabled?: boolean; error?: string }>(
+      "import_lexicon_pack",
+      { sourcePath, autoEnable },
+    ),
+  downloadLexiconPack: (lexiconId: string, autoEnable = true) =>
+    call<{ ok: boolean; lexicon_id?: string; version?: string; enabled?: boolean; error?: string }>(
+      "download_lexicon_pack",
+      { lexiconId, autoEnable },
+    ),
+  removeLexiconPack: (lexiconId: string) =>
+    call<{ ok: boolean; lexicon_id?: string; removed?: boolean; error?: string }>(
+      "remove_lexicon_pack",
+      { lexiconId },
+    ),
+  listRulePacks: () =>
+    call<{ ok: boolean; packs: InstalledRulePack[] }>("list_rule_packs"),
+  importRulePack: (sourcePath: string, autoEnable = true) =>
+    call<{ ok: boolean; rule_id?: string; version?: string; enabled?: boolean; error?: string }>(
+      "import_rule_pack",
+      { sourcePath, autoEnable },
+    ),
+  downloadRulePack: (ruleId: string, autoEnable = true) =>
+    call<{ ok: boolean; rule_id?: string; version?: string; enabled?: boolean; error?: string }>(
+      "download_rule_pack",
+      { ruleId, autoEnable },
+    ),
+  removeRulePack: (ruleId: string) =>
+    call<{ ok: boolean; rule_id?: string; removed?: boolean; error?: string }>(
+      "remove_rule_pack",
+      { ruleId },
     ),
   listSchemes: () =>
     call<{ ok: boolean; active_scheme: string; schemes: SchemeMeta[] }>("list_schemes"),
@@ -160,4 +201,21 @@ export const api = {
     }),
   openShareCardDir: () =>
     call<{ ok: boolean; dir: string }>("open_share_card_dir"),
+  getTraceStatus: () =>
+    call<{ ok: boolean; status: TraceStatus }>("get_trace_status"),
+  validateTracePublicKey: (armoredKey: string) =>
+    call<{ ok: boolean; key_info?: TraceKeyInfo; error?: string }>("validate_trace_public_key", {
+      armoredKey,
+    }),
+  validateTracePublicKeyBytes: (bytes: number[]) =>
+    call<{ ok: boolean; key_info?: TraceKeyInfo; error?: string }>(
+      "validate_trace_public_key_bytes",
+      { bytes },
+    ),
+  flushTraceNow: () =>
+    call<{ ok: boolean; status?: TraceStatus; error?: string }>("flush_trace_now"),
+  clearTraceData: () =>
+    call<{ ok: boolean; status?: TraceStatus; error?: string }>("clear_trace_data"),
+  openTraceDir: () =>
+    call<{ ok: boolean; dir: string }>("open_trace_dir"),
 };

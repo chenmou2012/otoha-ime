@@ -25,6 +25,9 @@ const emit = defineEmits<{
 const query = ref("");
 const activeIdx = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
+const isMacPlatform =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+const paletteShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl+K";
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -143,7 +146,7 @@ function handleKeydown(e: KeyboardEvent) {
 
         <div class="flex items-center justify-between border-t border-border bg-bg-sunken px-3 py-1.5 text-[10px] text-text-muted">
           <span>↑/↓ 选择 · Enter 执行</span>
-          <span>Ctrl+K 打开/关闭</span>
+          <span>{{ paletteShortcutLabel }} 打开/关闭</span>
         </div>
       </div>
     </div>

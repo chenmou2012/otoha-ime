@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Moon, PanelLeftClose, PanelLeftOpen, RotateCw, Search, Sun } from "lucide-vue-next";
-import { api, isTauriEnv } from "./composables/useApi";
+import { isTauriEnv } from "./composables/useApi";
 import { useTheme } from "./composables/useTheme";
 import { useDashboardLayout } from "./composables/useDashboardLayout";
 import { ALL_NAV_ITEMS, SCHEME_LABELS, type NavTab } from "./composables/navigation";
@@ -33,10 +33,16 @@ const {
 } = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
-const lexiconSection = ref<"phrases" | "learned">("phrases");
+const lexiconSection = ref<"phrases" | "learned" | "packs">("phrases");
 const sidebarCollapsed = ref(false);
 const paletteOpen = ref(false);
-const saving = ref(false);
+const savingCount = ref(0);
+const saving = computed({
+  get: () => savingCount.value > 0,
+  set: (v: boolean) => {
+    savingCount.value = v ? savingCount.value + 1 : Math.max(0, savingCount.value - 1);
+  },
+});
 const toastMessage = ref<string | null>(null);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,6 +99,15 @@ const privacyMode = computed(() =>
   ),
 );
 
+const traceCaptureActive = computed(() =>
+  Boolean(
+    !privacyMode.value &&
+      (runtime.status.value?.trace_capture_active ??
+        runtime.config.value?.trace_capture_active ??
+        runtime.traceStatus.value?.active),
+  ),
+);
+
 function handleToggleTheme() {
   toggleTheme();
   void persistUiPrefs();
@@ -105,12 +120,15 @@ function handleSelectTab(tab: NavTab) {
   else if (tab === "lexicon") {
     void runtime.refreshPhrases();
     void runtime.refreshLearnedEntries();
+    void runtime.refreshExtensionPacks();
+    void updater.refreshUpdater();
   } else if (tab === "models") {
     void runtime.refreshModels();
     void updater.refreshUpdater();
   } else if (tab === "preferences") {
     void runtime.refreshCore();
     void runtime.refreshAppModes();
+    void runtime.refreshTraceStatus();
   } else if (tab === "diagnostics") void runtime.refreshDiagnostics();
   else if (tab === "updates") void updater.refreshUpdater();
 }
@@ -267,12 +285,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 
 async function refreshFromUnifiedSnapshot() {
   if (!isTauriEnv()) return;
-  try {
-    const snap = await api.getStudioSnapshot();
-    runtime.applySnapshot(snap);
+  const snap = await runtime.fetchUnifiedSnapshot();
+  if (snap) {
     updater.applySnapshot(snap);
-  } catch {
-    await runtime.refreshCore();
   }
 }
 
@@ -293,6 +308,7 @@ onMounted(async () => {
           void runtime.refreshLearnedEntries();
         } else if (activeTab.value === "preferences") {
           void runtime.refreshAppModes();
+          void runtime.refreshTraceStatus();
         }
       });
     });
@@ -321,6 +337,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleGlobalKeydown);
+  runtime.dispose();
   if (pollTimer) clearInterval(pollTimer);
   if (toastTimer) clearTimeout(toastTimer);
   if (unlistenState) unlistenState();
@@ -443,6 +460,7 @@ onBeforeUnmount(() => {
 
       <AppStatusBanners
         :privacy-mode="privacyMode"
+        :trace-capture-active="traceCaptureActive"
         :online="runtime.online.value"
         :runtime-version-mismatch="runtimeVersionMismatch"
         :show-zero-model-onboarding="showZeroModelOnboarding"
@@ -456,6 +474,8 @@ onBeforeUnmount(() => {
         @disable-privacy-mode="
           runtime.patchConfig({ privacy_mode: false }, '已退出隐私模式（恢复习惯学习与统计）')
         "
+        @open-trace-settings="handleSelectTab('preferences')"
+        @clear-trace-data="runtime.handleClearTraceData"
         @restart-worker="runtime.handleRestartWorker"
         @download-model="updater.handleDownloadOnlineModel"
         @check-updates="updater.handleCheckUpdates"
@@ -512,6 +532,12 @@ onBeforeUnmount(() => {
             :learned-total="runtime.learnedTotal.value"
             :learned-privacy-blocked="runtime.learnedPrivacyBlocked.value"
             :loading-learned="runtime.loadingLearned.value"
+            :lexicon-packs="runtime.lexiconPacks.value"
+            :rule-packs="runtime.rulePacks.value"
+            :loading-packs="runtime.loadingPacks.value"
+            :updater-state="updater.updaterState.value"
+            :update-progress="updater.updateProgress.value"
+            :checking-updates="updater.checkingUpdates.value"
             :active-section="lexiconSection"
             :saving="saving"
             :online="runtime.online.value"
@@ -524,6 +550,19 @@ onBeforeUnmount(() => {
               (pk, w, q) => runtime.handleForgetLearnedEntry(pk, w, q)
             "
             @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
+            @refresh-packs="runtime.refreshExtensionPacks"
+            @check-updates="updater.handleCheckUpdates"
+            @import-lexicon="(p, en) => runtime.handleImportLexiconPack(p, en)"
+            @download-lexicon="(id, en) => runtime.handleDownloadLexiconPack(id, en)"
+            @remove-lexicon="(id) => runtime.handleRemoveLexiconPack(id)"
+            @toggle-lexicon="(id, en) => runtime.handleToggleLexiconPack(id, en)"
+            @move-lexicon="(id, dir) => runtime.handleMoveLexiconPack(id, dir)"
+            @import-rule="(p, en) => runtime.handleImportRulePack(p, en)"
+            @download-rule="(id, en) => runtime.handleDownloadRulePack(id, en)"
+            @remove-rule="(id) => runtime.handleRemoveRulePack(id)"
+            @toggle-rule="(id, en) => runtime.handleToggleRulePack(id, en)"
+            @move-rule="(id, dir) => runtime.handleMoveRulePack(id, dir)"
+            @save-rule-settings="(id, vals) => runtime.handleSaveRulePackSettings(id, vals)"
             @notify="notify"
           />
 
@@ -531,6 +570,7 @@ onBeforeUnmount(() => {
             v-else-if="activeTab === 'models'"
             :models="runtime.models.value"
             :active-model-id="runtime.activeModelId.value"
+            :active-backend="runtime.status.value?.inference_backend ?? runtime.config.value?.effective_inference_backend ?? ''"
             :model-ready="runtime.modelReady.value"
             :runtime-version="runtime.status.value?.runtime_version ?? '0.4.2-rc.1'"
             :config="runtime.config.value"
@@ -543,7 +583,15 @@ onBeforeUnmount(() => {
             @refresh="runtime.refreshModels"
             @switch-model="runtime.handleSwitchModel"
             @import-model="runtime.handleImportModel"
-            @patch-config="(p) => runtime.patchConfig(p, '解码参数已实时生效')"
+            @patch-config="
+              (p) =>
+                runtime.patchConfig(
+                  p,
+                  p.inference_backend !== undefined
+                    ? `推理后端已切换为 ${p.inference_backend === 'ort' ? 'ONNX Runtime' : '原生 Rust SIMD'}`
+                    : '解码参数已实时生效',
+                )
+            "
             @download-model="updater.handleDownloadOnlineModel"
             @rollback-model="updater.handleRollbackModel"
             @unpin-model="updater.handleUnpinModel"
@@ -556,6 +604,8 @@ onBeforeUnmount(() => {
             :learning-status="runtime.learningStatus.value"
             :app-modes="runtime.appModes.value"
             :loading-app-modes="runtime.loadingAppModes.value"
+            :trace-status="runtime.traceStatus.value"
+            :loading-trace="runtime.loadingTrace.value"
             :minimize-to-tray="minimizeToTray"
             :autostart-tray="autostartTray"
             :saving="saving"
@@ -568,7 +618,15 @@ onBeforeUnmount(() => {
                     ? p.privacy_mode
                       ? '已开启隐私模式（严格无痕 ZDR）'
                       : '已退出隐私模式'
-                    : '偏好设置已保存',
+                    : p.trace_capture?.enabled === true
+                      ? '已启用本地 OpenPGP 加密输入诊断语料采集'
+                      : p.trace_capture?.enabled === false
+                        ? p.trace_capture.discard_buffer
+                          ? '已关闭加密采集并丢弃未落盘缓冲'
+                          : '已将未落盘缓冲加密落盘并关闭采集'
+                        : p.trace_capture?.blocked_keywords !== undefined
+                          ? '隐私敏感词拦截列表已更新'
+                          : '偏好设置已保存',
                 )
             "
             @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
@@ -576,6 +634,11 @@ onBeforeUnmount(() => {
             @refresh-app-modes="runtime.refreshAppModes"
             @set-app-mode="(app, mode) => runtime.handleSetAppModeOverride(app, mode)"
             @reset-app-mode="(app) => runtime.handleResetAppMode(app)"
+            @refresh-trace-status="runtime.refreshTraceStatus"
+            @flush-trace-now="runtime.handleFlushTraceNow"
+            @clear-trace-data="runtime.handleClearTraceData"
+            @open-trace-dir="runtime.handleOpenTraceDir"
+            @notify="notify"
             @toggle-minimize-to-tray="
               (v) =>
                 void setMinimizeToTray(v)

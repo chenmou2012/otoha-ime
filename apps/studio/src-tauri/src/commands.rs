@@ -72,6 +72,120 @@ pub async fn import_model(app: AppHandle, source_path: String) -> Result<Value, 
 }
 
 #[tauri::command]
+pub async fn list_lexicon_packs() -> Result<Value, String> {
+    ctl_ok(&["lexicon", "list"], None).await
+}
+
+#[tauri::command]
+pub async fn import_lexicon_pack(
+    app: AppHandle,
+    source_path: String,
+    auto_enable: bool,
+) -> Result<Value, String> {
+    let args: Vec<&str> = if auto_enable {
+        vec!["lexicon", "import", "--", &source_path]
+    } else {
+        vec!["lexicon", "import", "--no-enable", "--", &source_path]
+    };
+    let res = ctl_ok(&args, None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn download_lexicon_pack(
+    app: AppHandle,
+    lexicon_id: String,
+    auto_enable: bool,
+) -> Result<Value, String> {
+    let args: Vec<&str> = if auto_enable {
+        vec!["lexicon", "install", "--", &lexicon_id]
+    } else {
+        vec!["lexicon", "install", "--no-enable", "--", &lexicon_id]
+    };
+    let app_prog = app.clone();
+    let res = ctl::run_json_stream(&args, None, move |ev| {
+        let _ = app_prog.emit("otoha-update-progress", ev);
+    })
+    .await;
+    match res {
+        Ok(val) => {
+            let _ = app.emit("otoha-state-changed", ());
+            let _ = app.emit("otoha-updater-changed", ());
+            Ok(val)
+        }
+        Err(e) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn remove_lexicon_pack(app: AppHandle, lexicon_id: String) -> Result<Value, String> {
+    let res = ctl_ok(&["lexicon", "remove", "--", &lexicon_id], None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn list_rule_packs() -> Result<Value, String> {
+    ctl_ok(&["rule", "list"], None).await
+}
+
+#[tauri::command]
+pub async fn import_rule_pack(
+    app: AppHandle,
+    source_path: String,
+    auto_enable: bool,
+) -> Result<Value, String> {
+    let args: Vec<&str> = if auto_enable {
+        vec!["rule", "import", "--", &source_path]
+    } else {
+        vec!["rule", "import", "--no-enable", "--", &source_path]
+    };
+    let res = ctl_ok(&args, None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn download_rule_pack(
+    app: AppHandle,
+    rule_id: String,
+    auto_enable: bool,
+) -> Result<Value, String> {
+    let args: Vec<&str> = if auto_enable {
+        vec!["rule", "install", "--", &rule_id]
+    } else {
+        vec!["rule", "install", "--no-enable", "--", &rule_id]
+    };
+    let app_prog = app.clone();
+    let res = ctl::run_json_stream(&args, None, move |ev| {
+        let _ = app_prog.emit("otoha-update-progress", ev);
+    })
+    .await;
+    match res {
+        Ok(val) => {
+            let _ = app.emit("otoha-state-changed", ());
+            let _ = app.emit("otoha-updater-changed", ());
+            Ok(val)
+        }
+        Err(e) => {
+            let _ = app.emit("otoha-updater-changed", ());
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn remove_rule_pack(app: AppHandle, rule_id: String) -> Result<Value, String> {
+    let res = ctl_ok(&["rule", "remove", "--", &rule_id], None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn list_schemes() -> Result<Value, String> {
     ctl_ok(&["scheme", "list"], None).await
 }
@@ -142,8 +256,8 @@ pub async fn list_learned_entries(
 ) -> Result<Value, String> {
     let mut args: Vec<String> = vec!["learning".into(), "list".into()];
     if let Some(q) = query.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-        args.push("--query".into());
-        args.push(q);
+        // 使用 --query=<val> 形式避免以 '-' 开头的搜索词被 clap 误判为命令行选项
+        args.push(format!("--query={q}"));
     }
     if let Some(lim) = limit {
         args.push("--limit".into());
@@ -331,9 +445,9 @@ pub async fn download_and_install_model(
     auto_switch: bool,
 ) -> Result<Value, String> {
     let args: Vec<&str> = if auto_switch {
-        vec!["model", "install", &model_id]
+        vec!["model", "install", "--", &model_id]
     } else {
-        vec!["model", "install", &model_id, "--no-switch"]
+        vec!["model", "install", "--no-switch", "--", &model_id]
     };
     let app_prog = app.clone();
     let res = ctl::run_json_stream(&args, None, move |ev| {
@@ -373,7 +487,7 @@ pub async fn unpin_model(app: AppHandle) -> Result<Value, String> {
 #[tauri::command]
 pub async fn download_app_update(app: AppHandle, version: String) -> Result<Value, String> {
     let app_prog = app.clone();
-    let res = ctl::run_json_stream(&["update", "download-app", &version], None, move |ev| {
+    let res = ctl::run_json_stream(&["update", "download-app", "--", &version], None, move |ev| {
         let _ = app_prog.emit("otoha-update-progress", ev);
     })
     .await;
@@ -392,11 +506,14 @@ pub async fn download_app_update(app: AppHandle, version: String) -> Result<Valu
 
 #[tauri::command]
 pub async fn apply_windows_app_update(app: AppHandle, version: String) -> Result<Value, String> {
-    let res = ctl_ok(
-        &["update", "apply", &version, "--relaunch-studio"],
+    // Linux 提权同步插件（pkexec）或 Windows UAC 确认需要较长的交互等待窗口
+    let res = ctl::run_json_with_timeout(
+        &["update", "apply", "--relaunch-studio", "--", &version],
         None,
+        Duration::from_secs(300),
     )
-    .await?;
+    .await
+    .map_err(|e| e.to_string())?;
     let app_exit = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -418,20 +535,32 @@ pub async fn launch_windows_uninstaller(app: AppHandle) -> Result<Value, String>
 
 #[tauri::command]
 pub async fn dismiss_announcement(app: AppHandle, id: String) -> Result<Value, String> {
-    let snap = ctl_ok(&["update", "dismiss-announcement", &id], None).await?;
+    let snap = ctl_ok(&["update", "dismiss-announcement", "--", &id], None).await?;
     let _ = app.emit("otoha-updater-changed", ());
     Ok(snap)
 }
 
-#[tauri::command]
-pub async fn open_external_url(url: String) -> Result<Value, String> {
+/// 校验待交由系统默认浏览器打开的外部链接，仅放行具备非空主机名且不含空白/控制字符的 `https://` 地址。
+pub(crate) fn validate_external_url(url: &str) -> Result<&str, String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://")
-        || trimmed.len() > 1024
-        || trimmed.chars().any(char::is_control)
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return Err("仅允许打开合法的 https:// 外部链接".to_owned());
+    };
+    if trimmed.len() > 1024
+        || rest.is_empty()
+        || rest.starts_with('/')
+        || rest.starts_with('?')
+        || rest.starts_with('#')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err("仅允许打开合法的 https:// 外部链接".to_owned());
     }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<Value, String> {
+    let trimmed = validate_external_url(&url)?;
     #[cfg(windows)]
     {
         use std::{os::windows::ffi::OsStrExt, ptr};
@@ -582,21 +711,50 @@ pub async fn save_share_card_file(
 pub async fn open_share_card_dir(app: AppHandle) -> Result<Value, String> {
     let dir = resolve_share_card_dir(&app)?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建分享卡片目录失败：{e}"))?;
+    open_local_dir(&dir)?;
+    Ok(json!({ "ok": true, "dir": dir.to_string_lossy() }))
+}
 
+fn open_local_dir(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let mut child = std::process::Command::new("explorer.exe")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| format!("无法打开资源管理器：{e}"))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        use std::{os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        };
+        let to_w = |s: &str| -> Vec<u16> {
+            std::ffi::OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let raw_dir = dir.to_string_lossy();
+        let clean_dir = raw_dir
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| raw_dir.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or_else(|| raw_dir.into_owned());
+        let w_verb = to_w("explore");
+        let w_dir = to_w(&clean_dir);
+        let rc = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                w_verb.as_ptr(),
+                w_dir.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if rc <= 32 {
+            return Err(format!("无法打开资源管理器（错误码 {rc}）"));
+        }
     }
     #[cfg(target_os = "macos")]
     {
         let mut child = std::process::Command::new("open")
-            .arg(&dir)
+            .arg(dir)
             .spawn()
             .map_err(|e| format!("无法打开访达目录：{e}"))?;
         std::thread::spawn(move || {
@@ -606,13 +764,79 @@ pub async fn open_share_card_dir(app: AppHandle) -> Result<Value, String> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let mut child = std::process::Command::new("xdg-open")
-            .arg(&dir)
+            .arg(dir)
             .spawn()
             .map_err(|e| format!("无法打开文件管理器：{e}"))?;
         std::thread::spawn(move || {
             let _ = child.wait();
         });
     }
+    Ok(())
+}
+
+/// 查询加密输入诊断语料采集状态与磁盘占用（经 `otohactl trace status`）。
+#[tauri::command]
+pub async fn get_trace_status() -> Result<Value, String> {
+    ctl_ok(&["trace", "status"], None).await
+}
+
+/// 校验用户粘贴的 ASCII Armored OpenPGP 公钥（严格拒绝私钥块）。
+#[tauri::command]
+pub async fn validate_trace_public_key(armored_key: String) -> Result<Value, String> {
+    ctl::run_json(&["trace", "validate-key", "--stdin"], Some(&armored_key))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 校验用户导入的 OpenPGP 公钥文件字节（兼容 ASCII `.asc`/`.pub` 与二进制 `.gpg`）。
+#[tauri::command]
+pub async fn validate_trace_public_key_bytes(bytes: Vec<u8>) -> Result<Value, String> {
+    if bytes.is_empty() || bytes.len() > 256 * 1024 {
+        return Err("OpenPGP 公钥文件体积超出允许范围（需在 1 B 至 256 KiB 之间）".to_owned());
+    }
+    ctl::run_json_bytes(&["trace", "validate-key", "--stdin"], Some(&bytes))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 立即将内存中待落盘的诊断语料缓冲加密落盘。
+#[tauri::command]
+pub async fn flush_trace_now(app: AppHandle) -> Result<Value, String> {
+    let res = ctl_ok(&["trace", "flush"], None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+/// 一键清空内存缓冲并物理删除本机全部 `.jsonl.pgp` 加密诊断密文文件。
+#[tauri::command]
+pub async fn clear_trace_data(app: AppHandle) -> Result<Value, String> {
+    let res = ctl_ok(&["trace", "clear", "--yes"], None).await?;
+    let _ = app.emit("otoha-state-changed", ());
+    Ok(res)
+}
+
+/// 打开受控的本机加密诊断密文目录（由 `otohactl trace status` 解析路径，拒绝符号链接）。
+#[tauri::command]
+pub async fn open_trace_dir() -> Result<Value, String> {
+    let st = ctl_ok(&["trace", "status"], None).await?;
+    let raw_dir = st["status"]["storage_dir"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "无法解析本机加密诊断密文目录路径".to_owned())?;
+    let dir = PathBuf::from(raw_dir);
+    if let Ok(meta) = fs::symlink_metadata(&dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err("拒绝打开符号链接目录".to_owned());
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("创建密文目录失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    open_local_dir(&dir)?;
     Ok(json!({ "ok": true, "dir": dir.to_string_lossy() }))
 }
 
@@ -634,6 +858,18 @@ mod tests {
         assert!(validate_share_card_payload("fake.png", b"not-a-png").is_err());
         assert!(validate_share_card_payload("fake.svg", b"<html></html>").is_err());
         assert!(validate_share_card_payload("empty.png", b"").is_err());
+
+        // 外部链接校验：放行合法 https URL，拒收空主机、空白符、控制符与非 https 协议
+        assert!(validate_external_url("https://github.com/sakura-madoromi/otoha-ime").is_ok());
+        assert!(validate_external_url("  https://otoha-api.xyber-nova.space/docs  ").is_ok());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https:///path").is_err());
+        assert!(validate_external_url("https://?q=1").is_err());
+        assert!(validate_external_url("https://#frag").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_url("http://example.com").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
 
         let tmp = std::env::temp_dir().join(format!(
             "otoha_share_card_test_{}_{}",

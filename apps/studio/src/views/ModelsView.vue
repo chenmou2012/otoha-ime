@@ -14,6 +14,7 @@ import type {
 const props = defineProps<{
   models: ModelInfo[];
   activeModelId: string;
+  activeBackend?: string;
   modelReady: boolean;
   runtimeVersion: string;
   config: RuntimeConfig | null;
@@ -64,6 +65,30 @@ const activeModelInfo = computed<ModelInfo | null>(
     props.models.find((m) => m.active || m.id === props.activeModelId) ?? null,
 );
 
+const configuredBackend = computed<"native" | "ort">(() =>
+  props.config?.inference_backend === "ort" ? "ort" : "native",
+);
+
+const effectiveBackend = computed<string>(
+  () =>
+    props.activeBackend ||
+    props.config?.effective_inference_backend ||
+    "",
+);
+
+function backendLabel(id: string): string {
+  if (id === "native") return "原生 Rust SIMD";
+  if (id === "ort") return "ONNX Runtime";
+  return id;
+}
+
+function handleSelectBackend(target: "native" | "ort") {
+  if (configuredBackend.value === target && effectiveBackend.value === target) {
+    return;
+  }
+  emit("patch-config", { inference_backend: target });
+}
+
 const modelDownloadProgress = computed(() =>
   props.updateProgress?.kind === "model" ? props.updateProgress : null,
 );
@@ -75,18 +100,44 @@ function trackLabel(track: string): string {
   return track;
 }
 
+function splitSemverParts(raw: string): { core: number[]; pre: string[] } {
+  const withoutBuild = raw.trim().split("+", 1)[0] ?? "";
+  const dashIdx = withoutBuild.indexOf("-");
+  const coreStr = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+  const preStr = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : "";
+  const core = coreStr.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pre = preStr ? preStr.split(".") : [];
+  return { core, pre };
+}
+
 function compareSemver(a: string, b: string): number {
-  const [coreA, preA = ""] = a.split("-", 2);
-  const [coreB, preB = ""] = b.split("-", 2);
-  const pa = coreA.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pb = coreB.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const va = splitSemverParts(a);
+  const vb = splitSemverParts(b);
   for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    const diff = (va.core[i] ?? 0) - (vb.core[i] ?? 0);
     if (diff !== 0) return diff;
   }
-  if (!preA && preB) return 1;
-  if (preA && !preB) return -1;
-  return preA.localeCompare(preB);
+  if (va.pre.length === 0 && vb.pre.length > 0) return 1;
+  if (va.pre.length > 0 && vb.pre.length === 0) return -1;
+  const len = Math.max(va.pre.length, vb.pre.length);
+  for (let i = 0; i < len; i++) {
+    const ia = va.pre[i];
+    const ib = vb.pre[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const na = /^\d+$/.test(ia) ? Number.parseInt(ia, 10) : null;
+    const nb = /^\d+$/.test(ib) ? Number.parseInt(ib, 10) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na - nb;
+    } else if (na !== null) {
+      return -1;
+    } else if (nb !== null) {
+      return 1;
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 function isOnlineModelCompatible(m: ModelReleaseEntry): boolean {
@@ -119,15 +170,22 @@ function formatMiB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
+watch(
+  () => [props.saving, props.activeModelId] as const,
+  ([isSaving]) => {
+    if (!isSaving) {
+      switchingId.value = null;
+    }
+  },
+);
+
 function handleSwitch(id: string) {
   switchingId.value = id;
   emit("switch-model", id);
-  setTimeout(() => {
-    if (switchingId.value === id) switchingId.value = null;
-  }, 1200);
 }
 
 function handleImport() {
+  if (!props.online || props.saving) return;
   const trimmed = importPath.value.trim();
   if (!trimmed) return;
   emit("import-model", trimmed);
@@ -196,6 +254,13 @@ function handleImport() {
           >
             随包内置
           </span>
+          <span
+            v-if="effectiveBackend"
+            class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[11px] font-medium text-text-secondary"
+            title="当前模型正在使用的神经推理后端"
+          >
+            {{ backendLabel(effectiveBackend) }}
+          </span>
           <span class="text-sm font-semibold text-text">
             {{ activeModelInfo.display_name || activeModelInfo.id }}
           </span>
@@ -230,6 +295,55 @@ function handleImport() {
         >
           <PinOff class="h-3.5 w-3.5" />
           取消锁定并跟随首选
+        </button>
+      </div>
+    </section>
+
+    <!-- 推理后端选择（默认原生 Rust SIMD，切换后热重载当前模型） -->
+    <section
+      v-if="config"
+      class="panel-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+    >
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-text">
+          <span>推理后端</span>
+          <span
+            v-if="effectiveBackend && effectiveBackend !== configuredBackend"
+            class="rounded-[4px] border border-warning/45 bg-warning/10 px-1.5 py-0.5 text-[11px] font-normal text-warning"
+          >
+            当前运行：{{ backendLabel(effectiveBackend) }}（兼容回退）
+          </span>
+        </div>
+        <div class="mt-0.5 text-xs text-text-muted">
+          默认使用纯 Rust SIMD 原生后端（延迟与内存更低）；如需数值对照或兼容旧模型，可即时切换至 ONNX Runtime
+        </div>
+      </div>
+      <div class="inline-flex items-center rounded-[6px] border border-border bg-bg-sunken p-0.5 text-xs">
+        <button
+          type="button"
+          :disabled="!online || saving"
+          class="rounded-[5px] px-3 py-1.5 font-medium transition-colors disabled:opacity-45"
+          :class="
+            configuredBackend === 'native'
+              ? 'bg-primary text-text-on-color'
+              : 'text-text-secondary hover:text-text'
+          "
+          @click="handleSelectBackend('native')"
+        >
+          原生 Rust SIMD（默认）
+        </button>
+        <button
+          type="button"
+          :disabled="!online || saving"
+          class="rounded-[5px] px-3 py-1.5 font-medium transition-colors disabled:opacity-45"
+          :class="
+            configuredBackend === 'ort'
+              ? 'bg-primary text-text-on-color'
+              : 'text-text-secondary hover:text-text'
+          "
+          @click="handleSelectBackend('ort')"
+        >
+          ONNX Runtime
         </button>
       </div>
     </section>

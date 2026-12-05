@@ -41,7 +41,10 @@ pub fn should_minimize_to_tray() -> bool {
 /// 原子保存 `studio_ui.json` 并仅在自启开关变化时同步当前用户级的开机托盘驻留入口。
 pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let prev_autostart = load_prefs_value().and_then(|v| v["autostart_tray"].as_bool());
     let path = studio_ui_prefs_path();
@@ -52,7 +55,8 @@ pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = path.with_file_name(format!("studio_ui.{}.{nanos}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("studio_ui.{}.{nanos}.{seq}.tmp", std::process::id()));
     let mut bytes = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
 
@@ -67,6 +71,7 @@ pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
         let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
         f.write_all(&bytes).map_err(|e| e.to_string())?;
         f.flush().map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -78,7 +83,28 @@ pub fn save_prefs_value(prefs: &Value) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    if let Err(err) = fs::rename(&tmp, &path) {
+    let mut rename_res = Ok(());
+    for attempt in 0..5 {
+        match fs::rename(&tmp, &path) {
+            Ok(()) => {
+                rename_res = Ok(());
+                break;
+            }
+            Err(e)
+                if cfg!(windows)
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5) | Some(32)))
+                    && attempt < 4 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                rename_res = Err(e);
+                break;
+            }
+        }
+    }
+    if let Err(err) = rename_res {
         let _ = fs::remove_file(&tmp);
         return Err(err.to_string());
     }
@@ -110,9 +136,27 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
-                    std::env::current_exe()
+                    // 若当前正从便携目录的 `releases/<ver>/bin/otoha-studio` 启动，
+                    // 优先写入稳定的 `current/bin/otoha-studio` 符号链接，避免版本升级后自启失效。
+                    let current_exe = std::env::current_exe().ok()?;
+                    let stable_link = std::env::var("OTOHA_HOME")
                         .ok()
-                        .map(|p| p.to_string_lossy().to_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            std::env::var("HOME")
+                                .ok()
+                                .filter(|s| !s.is_empty())
+                                .map(|h| PathBuf::from(h).join(".otoha"))
+                        })
+                        .map(|h| h.join("current/bin/otoha-studio"));
+                    if let Some(link) = stable_link
+                        && link.is_file()
+                        && fs::canonicalize(&link).ok() == fs::canonicalize(&current_exe).ok()
+                    {
+                        return Some(link.to_string_lossy().to_string());
+                    }
+                    Some(current_exe.to_string_lossy().to_string())
                 })
                 .unwrap_or_else(|| "/usr/bin/otoha-studio".to_owned());
             let escaped_exe = exe
@@ -143,12 +187,22 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
-                .replace('"', "&quot;");
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;");
             let content = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>space.xyber-nova.otoha.studio</string>\n  <key>ProgramArguments</key><array><string>{escaped_exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
             );
             fs::write(&plist, content).map_err(|e| e.to_string())?;
         } else if plist.is_file() {
+            // 先通知 launchd 卸载旧服务项，再删除 plist 文件
+            unsafe extern "C" {
+                fn geteuid() -> u32;
+            }
+            let uid = unsafe { geteuid() };
+            let target = format!("gui/{uid}/space.xyber-nova.otoha.studio");
+            let _ = std::process::Command::new("/bin/launchctl")
+                .args(["bootout", &target])
+                .status();
             let _ = fs::remove_file(&plist);
         }
         Ok(())

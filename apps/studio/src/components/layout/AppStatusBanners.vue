@@ -1,6 +1,7 @@
 <script setup lang="ts">
-/** 顶部全局横幅组合：隐私模式横幅、后台版本不一致提醒、零模型首次引导与官方公告横幅。 */
-import { AlertTriangle, Download, EyeOff, RotateCw } from "lucide-vue-next";
+/** 顶部全局横幅组合：加密诊断采集常驻提醒、隐私模式横幅、后台版本不一致提醒、零模型首次引导与官方公告横幅。 */
+import { ref } from "vue";
+import { AlertTriangle, Download, EyeOff, RotateCw, ShieldAlert, Trash2, X } from "lucide-vue-next";
 import AnnouncementBanner from "../ui/AnnouncementBanner.vue";
 import type { StatusPayload } from "../../types/runtime";
 import type {
@@ -11,6 +12,7 @@ import type {
 
 defineProps<{
   privacyMode: boolean;
+  traceCaptureActive: boolean;
   online: boolean;
   runtimeVersionMismatch: boolean;
   showZeroModelOnboarding: boolean;
@@ -25,6 +27,8 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: "disable-privacy-mode"): void;
+  (e: "open-trace-settings"): void;
+  (e: "clear-trace-data"): void;
   (e: "restart-worker"): void;
   (e: "download-model", modelId: string): void;
   (e: "check-updates"): void;
@@ -33,9 +37,98 @@ const emit = defineEmits<{
   (e: "dismiss-announcement", id: string): void;
   (e: "open-url", url: string): void;
 }>();
+
+const confirmClearBannerOpen = ref(false);
+
+function confirmClearFromBanner() {
+  confirmClearBannerOpen.value = false;
+  emit("clear-trace-data");
+}
 </script>
 
 <template>
+  <!-- 加密输入诊断语料采集常驻高危提醒横幅 -->
+  <div
+    v-if="traceCaptureActive"
+    class="flex flex-wrap items-center justify-between gap-3 border-b border-error/45 bg-error-bg px-4 py-2 text-xs text-text"
+  >
+    <div class="flex min-w-0 items-center gap-2">
+      <ShieldAlert class="h-4 w-4 shrink-0 text-error" />
+      <span>
+        <strong class="font-semibold text-error">加密输入诊断语料采集已开启</strong>：仅使用您的 OpenPGP 公钥加密并存放于本机私有目录，绝不联网；密码框、排除应用与敏感词命中的回合不会落盘。
+      </span>
+    </div>
+    <div class="flex shrink-0 items-center gap-2">
+      <button
+        type="button"
+        class="rounded-[6px] border border-error/45 bg-bg-panel px-2.5 py-1 text-xs font-medium text-error hover:bg-bg-sunken"
+        @click="emit('open-trace-settings')"
+      >
+        前往管理 / 关闭
+      </button>
+      <button
+        type="button"
+        :disabled="saving"
+        class="inline-flex items-center gap-1 rounded-[6px] bg-error px-2.5 py-1 text-xs font-semibold text-text-on-color hover:opacity-90 disabled:opacity-45"
+        @click="confirmClearBannerOpen = true"
+      >
+        <Trash2 class="h-3.5 w-3.5" />
+        一键删除密文
+      </button>
+    </div>
+  </div>
+
+  <!-- 横幅快捷删除确认弹窗 -->
+  <Teleport to="body">
+    <div
+      v-if="confirmClearBannerOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      @click.self="confirmClearBannerOpen = false"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        class="flex w-full max-w-[440px] flex-col overflow-hidden rounded-[8px] border border-error/45 bg-bg-panel"
+        style="box-shadow: var(--shadow-modal)"
+      >
+        <header class="flex items-center justify-between border-b border-border bg-bg-sunken px-4 py-3">
+          <div class="flex items-center gap-2">
+            <AlertTriangle class="h-4 w-4 text-error" />
+            <h3 class="text-sm font-semibold text-text">确认一键删除全部加密诊断密文</h3>
+          </div>
+          <button
+            type="button"
+            class="rounded-[4px] p-1 text-text-muted hover:text-text"
+            @click="confirmClearBannerOpen = false"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </header>
+        <div class="p-4 text-xs leading-relaxed text-text-secondary">
+          将立即清零内存待落盘缓冲，并物理删除本机密文目录内全部 <code class="font-mono text-text">.jsonl.pgp</code> 文件。此操作不可恢复，不会更改当前开关配置。
+        </div>
+        <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken px-4 py-2.5">
+          <button
+            type="button"
+            class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:text-text"
+            @click="confirmClearBannerOpen = false"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            :disabled="saving"
+            class="inline-flex items-center gap-1.5 rounded-[6px] bg-error px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:opacity-90 disabled:opacity-45"
+            @click="confirmClearFromBanner"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+            确认彻底删除
+          </button>
+        </footer>
+      </div>
+    </div>
+  </Teleport>
+
   <!-- 隐私模式（严格无痕 ZDR）全局提醒横幅 -->
   <div
     v-if="privacyMode"

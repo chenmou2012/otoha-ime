@@ -4,11 +4,13 @@
 
 use crate::ctl;
 use serde_json::json;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
 };
 
 const TRAY_ID: &str = "otoha-tray";
@@ -38,6 +40,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         if win.is_visible().unwrap_or(false) {
@@ -208,11 +211,12 @@ pub(crate) fn build_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry
                 if let Some(id) = m["id"].as_str() {
                     let active = m["active"].as_bool().unwrap_or(false);
                     let valid = m["valid"].as_bool().unwrap_or(true);
+                    let compatible = m["compatible"].as_bool().unwrap_or(true);
                     let item = CheckMenuItem::with_id(
                         app,
                         format!("{MODEL_PREFIX}{id}"),
                         id,
-                        valid && !active,
+                        valid && compatible && !active,
                         active,
                         None::<&str>,
                     )?;
@@ -327,7 +331,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             let sid = other[SCHEME_PREFIX.len()..].to_owned();
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = ctl::run_json(&["scheme", "use", &sid], None).await;
+                let _ = ctl::run_json(&["scheme", "use", "--", &sid], None).await;
                 let h2 = handle.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                 let _ = handle.emit("otoha-state-changed", ());
@@ -337,7 +341,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             let mid = other[MODEL_PREFIX.len()..].to_owned();
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = ctl::run_json(&["model", "switch", &mid], None).await;
+                let _ = ctl::run_json(&["model", "switch", "--", &mid], None).await;
                 let h2 = handle.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                 let _ = handle.emit("otoha-state-changed", ());
@@ -348,11 +352,28 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
+/// 构建零阻塞的初始占位托盘菜单，待启动异步任务连接 `otohactl` 后刷新完整状态。
+fn build_initial_tray_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)> {
+    let status_item = MenuItem::with_id(
+        app,
+        "status_line",
+        "状态：正在连接 OtohaRuntime…",
+        false,
+        None::<&str>,
+    )?;
+    let open_item = MenuItem::with_id(app, "open", "打开 Otoha Studio", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 Otoha Studio", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&status_item, &open_item, &sep, &quit_item])?;
+    Ok((menu, "Otoha Studio · 正在连接…".to_string()))
+}
+
 /// 初始化系统托盘图标与交互事件处理。
 pub(crate) fn setup_tray(app: &App) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
-    let (menu, tooltip) = build_tray_menu(app.handle())?;
+    let (menu, tooltip) = build_initial_tray_menu(app.handle())?;
 
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip(&tooltip)

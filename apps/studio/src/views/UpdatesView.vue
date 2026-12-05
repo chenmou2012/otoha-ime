@@ -101,6 +101,7 @@ async function copyText(id: string, text: string) {
 }
 
 function saveCustomEndpoint() {
+  if (props.saving) return;
   emit("patch-settings", { custom_endpoint: endpointInput.value.trim() });
 }
 </script>
@@ -237,23 +238,28 @@ function saveCustomEndpoint() {
           </button>
         </div>
 
-        <!-- 非自托管安装模式（如本地源码调试构建）的脚本升级提示 -->
+        <!-- 非自托管安装模式（如本地源码调试构建或 Windows 便携版）的升级提示 -->
         <div
           v-if="!state.can_auto_update_app && state.app_update_available"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
         >
-          <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「模型管理」直接热更新）：</span>
-          <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-            <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
-            <button
-              type="button"
-              class="text-text-muted hover:text-primary"
-              @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
-            >
-              <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
-              <Copy v-else class="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <template v-if="state.os === 'windows'">
+            <span>当前为便携或开发构建，请前往发布页下载最新 Windows 安装包升级（模型支持在「模型管理」直接热更新）。</span>
+          </template>
+          <template v-else>
+            <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「模型管理」直接热更新）：</span>
+            <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
+              <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
+              <button
+                type="button"
+                class="text-text-muted hover:text-primary"
+                @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
+              >
+                <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
+                <Copy v-else class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </template>
         </div>
 
         <!-- 下载进度条 -->
@@ -333,6 +339,19 @@ function saveCustomEndpoint() {
               @update:model-value="(v) => emit('patch-settings', { auto_update_model: v })"
             />
           </div>
+
+          <div class="flex items-center justify-between gap-4 px-4 py-3">
+            <div>
+              <div class="text-[13px] font-semibold text-text">自动更新已安装的官方词库与规则包（OLP / ORP）</div>
+              <div class="mt-0.5 text-xs text-text-muted">发现已安装官方扩展包的新版本后自动校验并原位热升级，保持原有启停状态</div>
+            </div>
+            <ToggleSwitch
+              :model-value="state.settings.auto_update_packs"
+              :disabled="saving || !state.settings.update_check_enabled"
+              label="自动更新已安装的官方词库与规则包"
+              @update:model-value="(v) => emit('patch-settings', { auto_update_packs: v })"
+            />
+          </div>
         </div>
       </section>
 
@@ -357,13 +376,15 @@ function saveCustomEndpoint() {
 
           <div v-if="state.can_auto_update_app" class="flex items-center justify-between gap-4 px-4 py-3">
             <div>
-              <div class="text-[13px] font-semibold text-text">后台预下载 Windows 安装包</div>
+              <div class="text-[13px] font-semibold text-text">
+                {{ state.os === "windows" ? "后台预下载 Windows 安装包" : "后台预下载程序升级包" }}
+              </div>
               <div class="mt-0.5 text-xs text-text-muted">静默下载校验完成，仍需您点击确认后才执行安装</div>
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_download_app_update"
               :disabled="saving || !state.settings.update_check_enabled"
-              label="后台预下载 Windows 安装包"
+              :label="state.os === 'windows' ? '后台预下载 Windows 安装包' : '后台预下载程序升级包'"
               @update:model-value="(v) => emit('patch-settings', { auto_download_app_update: v })"
             />
           </div>

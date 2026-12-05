@@ -59,6 +59,48 @@ export interface ModelReleaseEntry {
   mirrors: MirrorUrl[];
 }
 
+export interface LexiconReleaseEntry {
+  lexicon_id: string;
+  display_name: string;
+  version: string;
+  role: "base" | "domain" | "patch" | "mapping" | string;
+  domain_tags: string[];
+  published_at: string;
+  min_runtime_version: string;
+  max_runtime_version?: string | null;
+  required_capabilities: string[];
+  deprecated: boolean;
+  superseded_by?: string | null;
+  license: string;
+  summary: string;
+  notes_md: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  mirrors: MirrorUrl[];
+}
+
+export interface RuleReleaseEntry {
+  rule_id: string;
+  display_name: string;
+  version: string;
+  rhai_api_version: number;
+  permissions: string[];
+  published_at: string;
+  min_runtime_version: string;
+  max_runtime_version?: string | null;
+  required_capabilities: string[];
+  deprecated: boolean;
+  superseded_by?: string | null;
+  license: string;
+  summary: string;
+  notes_md: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  mirrors: MirrorUrl[];
+}
+
 export interface AnnouncementEntry {
   id: string;
   level: "info" | "warning" | "critical" | string;
@@ -97,6 +139,12 @@ export interface CatalogPayload {
     preferred_by_track: Record<string, string>;
     releases: ModelReleaseEntry[];
   };
+  lexicons?: {
+    releases: LexiconReleaseEntry[];
+  };
+  rules?: {
+    releases: RuleReleaseEntry[];
+  };
   announcements: AnnouncementEntry[];
   feature_flags?: CatalogFeatureFlags;
 }
@@ -120,7 +168,7 @@ export interface StagedAppUpdate {
 }
 
 export interface UpdateProgressEvent {
-  kind: "app" | "model" | string;
+  kind: "app" | "model" | "lexicon" | "rule" | string;
   target_id: string;
   stage: "downloading" | "verifying" | "importing" | "done" | "error" | string;
   mirror_name: string;
@@ -137,6 +185,7 @@ export interface UpdaterSettingsView {
   client_id: string | null;
   last_telemetry_utc_day: string | null;
   auto_update_model: boolean;
+  auto_update_packs: boolean;
   model_update_scope: "preferred" | "current_track" | string;
   auto_download_app_update: boolean;
   channel: "stable" | "beta" | string;
@@ -156,6 +205,7 @@ export interface UpdaterSettingsPatch {
   update_check_enabled?: boolean;
   telemetry_enabled?: boolean;
   auto_update_model?: boolean;
+  auto_update_packs?: boolean;
   model_update_scope?: "preferred" | "current_track";
   auto_download_app_update?: boolean;
   channel?: "stable" | "beta";
@@ -164,7 +214,7 @@ export interface UpdaterSettingsPatch {
 
 export interface UpdaterStateSnapshot {
   app_version: string;
-  os: "windows" | "linux" | string;
+  os: "windows" | "linux" | "macos" | string;
   arch: string;
   can_auto_update_app: boolean;
   can_uninstall_from_studio: boolean;

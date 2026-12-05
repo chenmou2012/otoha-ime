@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 词库与短语页：提供自定义短语、自动学习词条管理、快捷工具与内置经典词库详情。 */
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
   Check,
@@ -17,7 +17,10 @@ import {
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
+import ExtensionPacksSection from "../components/lexicon/ExtensionPacksSection.vue";
 import type {
+  InstalledLexiconPack,
+  InstalledRulePack,
   LearnedEntry,
   LearningStatus,
   LexiconInfo,
@@ -25,6 +28,7 @@ import type {
   ToolsConfig,
   UserPhrase,
 } from "../types/runtime";
+import type { UpdateProgressEvent, UpdaterStateSnapshot } from "../types/updater";
 
 const props = defineProps<{
   config: RuntimeConfig | null;
@@ -35,23 +39,42 @@ const props = defineProps<{
   learnedTotal: number;
   learnedPrivacyBlocked: boolean;
   loadingLearned: boolean;
-  activeSection?: "phrases" | "learned";
+  lexiconPacks: InstalledLexiconPack[];
+  rulePacks: InstalledRulePack[];
+  loadingPacks: boolean;
+  updaterState: UpdaterStateSnapshot | null;
+  updateProgress: UpdateProgressEvent | null;
+  checkingUpdates: boolean;
+  activeSection?: "phrases" | "learned" | "packs";
   saving: boolean;
   online: boolean;
 }>();
 
 const emit = defineEmits<{
-  (e: "update:active-section", section: "phrases" | "learned"): void;
+  (e: "update:active-section", section: "phrases" | "learned" | "packs"): void;
   (e: "update-tools", tools: ToolsConfig): void;
   (e: "save-phrases", phrases: UserPhrase[]): void;
   (e: "import-phrases", rawText: string, merge: boolean): void;
   (e: "refresh-learned", query: string): void;
   (e: "forget-learned", pinyinKey: string, word: string, query: string): void;
   (e: "clear-learning", includeStats: boolean): void;
+  (e: "refresh-packs"): void;
+  (e: "check-updates"): void;
+  (e: "import-lexicon", sourcePath: string, autoEnable: boolean): void;
+  (e: "download-lexicon", lexiconId: string, autoEnable: boolean): void;
+  (e: "remove-lexicon", lexiconId: string): void;
+  (e: "toggle-lexicon", lexiconId: string, enabled: boolean): void;
+  (e: "move-lexicon", lexiconId: string, direction: "up" | "down"): void;
+  (e: "import-rule", sourcePath: string, autoEnable: boolean): void;
+  (e: "download-rule", ruleId: string, autoEnable: boolean): void;
+  (e: "remove-rule", ruleId: string): void;
+  (e: "toggle-rule", ruleId: string, enabled: boolean): void;
+  (e: "move-rule", ruleId: string, direction: "up" | "down"): void;
+  (e: "save-rule-settings", ruleId: string, values: Record<string, unknown>): void;
   (e: "notify", message: string): void;
 }>();
 
-const section = ref<"phrases" | "learned">(props.activeSection ?? "phrases");
+const section = ref<"phrases" | "learned" | "packs">(props.activeSection ?? "phrases");
 watch(
   () => props.activeSection,
   (next) => {
@@ -59,16 +82,19 @@ watch(
   },
 );
 
-const SECTION_OPTIONS: { value: "phrases" | "learned"; label: string }[] = [
+const SECTION_OPTIONS: { value: "phrases" | "learned" | "packs"; label: string }[] = [
   { value: "phrases", label: "自定义短语" },
   { value: "learned", label: "自动学习词条" },
+  { value: "packs", label: "扩展词库与规则" },
 ];
 
-function switchSection(next: "phrases" | "learned") {
+function switchSection(next: "phrases" | "learned" | "packs") {
   section.value = next;
   emit("update:active-section", next);
   if (next === "learned") {
     emit("refresh-learned", learnedQuery.value);
+  } else if (next === "packs") {
+    emit("refresh-packs");
   }
 }
 
@@ -90,6 +116,13 @@ function triggerLearnedSearch() {
     emit("refresh-learned", learnedQuery.value.trim());
   }, 220);
 }
+
+onBeforeUnmount(() => {
+  if (learnedSearchTimer) {
+    clearTimeout(learnedSearchTimer);
+    learnedSearchTimer = null;
+  }
+});
 
 function originLabel(origin: string): string {
   switch (origin) {
@@ -148,11 +181,60 @@ const TOOL_ITEMS: {
   trigger: string;
   desc: string;
 }[] = [
-  { key: "datetime", title: "日期与时间", trigger: "date / time / week", desc: "直接输出当前日期、时间或星期" },
-  { key: "calculator", title: "内联计算器", trigger: "=12*(3+4)", desc: "输入等号前缀直接计算算式结果" },
-  { key: "emoji", title: "Emoji 联想", trigger: "自动联想", desc: "输入常用词时附带对应 Emoji 候选" },
-  { key: "uuid", title: "随机 UUID", trigger: "uuid", desc: "生成标准随机 UUID 字符串" },
-  { key: "unicode", title: "Unicode 码点", trigger: "u+4e2d", desc: "按十六进制码点输入指定字符" },
+  {
+    key: "datetime",
+    title: "日期、时间与时间戳",
+    trigger: "date / time / datetime / timestamp / utc · =ts() / =week / =date±N",
+    desc: "输出本地日期时间、UTC ISO 时间、Unix 时间戳及双向解码与日期偏移",
+  },
+  {
+    key: "lunar",
+    title: "离线农历与二十四节气",
+    trigger: "lunar",
+    desc: "本地推算干支纪年、生肖、闰月与当日二十四节气，支持短语模板 $lunar",
+  },
+  {
+    key: "calculator",
+    title: "科学计算与进制",
+    trigger: "=sqrt(144) / =0xff+1 / =hex(255)",
+    desc: "支持四则、幂、常用数学函数、常量 pi/e 与十六/二/八进制互转",
+  },
+  {
+    key: "converter",
+    title: "单位换算与人民币大写",
+    trigger: "=100km>mi / =37c>f / =rmb(1234.56) / =cn(1234)",
+    desc: "无空格换算长度/质量/温度/存储/面积/速度，支持财务大写金额与中文数字",
+  },
+  {
+    key: "symbols",
+    title: "分类符号快选面板",
+    trigger: "=fh / =sx / =jt / =xh / =lm / =xl / =sb / =xb / =dw / =bq / =help",
+    desc: "打开标点引号、数学、箭头、序号、希腊字母、上下标与颜文字面板，数字键直接选入",
+  },
+  {
+    key: "emoji",
+    title: "Emoji 与常用符号联想",
+    trigger: "自动联想",
+    desc: "输入常用词时附带对应 Emoji 或数学/标点符号候选",
+  },
+  {
+    key: "uuid",
+    title: "随机 UUID",
+    trigger: "uuid",
+    desc: "基于系统安全熵源生成标准与紧凑格式 UUID v4",
+  },
+  {
+    key: "random",
+    title: "随机令牌、ULID 与强密码",
+    trigger: "hex / =ulid / =pwd(20) / =rhex(16)",
+    desc: "离线生成安全随机 Hex 令牌、时间有序 ULID 与指定长度随机强密码",
+  },
+  {
+    key: "unicode",
+    title: "Unicode 码点",
+    trigger: "u+4e2d",
+    desc: "按十六进制码点直接输入指定 Unicode 字符",
+  },
 ];
 
 const filteredPhrases = computed(() => {
@@ -253,8 +335,13 @@ function deletePhrase(id: string) {
   emit("save-phrases", next);
 }
 
+function escapeBackupText(raw: string): string {
+  // 与后端 parse_import_text 反转义规则严格对称，防止多行或含制表符的短语在备份导出后破坏行结构。
+  return raw.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+}
+
 async function copyBackupTsv() {
-  const lines = props.phrases.map((p) => `${p.text}\t${p.code}\t${p.weight}`);
+  const lines = props.phrases.map((p) => `${escapeBackupText(p.text)}\t${p.code}\t${p.weight}`);
   try {
     await navigator.clipboard.writeText(lines.join("\n"));
     copiedBackup.value = true;
@@ -290,6 +377,33 @@ function submitImport() {
         @update:model-value="(v) => switchSection(v)"
       />
     </div>
+
+    <!-- 官方扩展词库包（OLP）与规则包（ORP）管理 -->
+    <ExtensionPacksSection
+      v-if="section === 'packs'"
+      :config="config"
+      :lexicon-packs="lexiconPacks"
+      :rule-packs="rulePacks"
+      :updater-state="updaterState"
+      :update-progress="updateProgress"
+      :checking-updates="checkingUpdates"
+      :loading-packs="loadingPacks"
+      :saving="saving"
+      :online="online"
+      @refresh-packs="emit('refresh-packs')"
+      @check-updates="emit('check-updates')"
+      @import-lexicon="(p, en) => emit('import-lexicon', p, en)"
+      @download-lexicon="(id, en) => emit('download-lexicon', id, en)"
+      @remove-lexicon="(id) => emit('remove-lexicon', id)"
+      @toggle-lexicon="(id, en) => emit('toggle-lexicon', id, en)"
+      @move-lexicon="(id, dir) => emit('move-lexicon', id, dir)"
+      @import-rule="(p, en) => emit('import-rule', p, en)"
+      @download-rule="(id, en) => emit('download-rule', id, en)"
+      @remove-rule="(id) => emit('remove-rule', id)"
+      @toggle-rule="(id, en) => emit('toggle-rule', id, en)"
+      @move-rule="(id, dir) => emit('move-rule', id, dir)"
+      @save-rule-settings="(id, vals) => emit('save-rule-settings', id, vals)"
+    />
 
     <!-- 自动学习词条管理 -->
     <section v-if="section === 'learned'" class="panel-surface overflow-hidden">

@@ -16,6 +16,12 @@ const emit = defineEmits<{
   (e: "save", keymap: DoublePinyinDef): void;
 }>();
 
+const isWindowsPlatform =
+  typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
+const customKeymapFilePath = isWindowsPlatform
+  ? "%APPDATA%\\Otoha\\custom_double_pinyin.json"
+  : "~/.config/otoha/custom_double_pinyin.json";
+
 const ALL_KEYS = [
   "q", "w", "e", "r", "t", "y", "u", "i", "o", "p",
   "a", "s", "d", "f", "g", "h", "j", "k", "l", ";",
@@ -218,7 +224,7 @@ function handleSave() {
           <div class="flex items-baseline gap-2">
             <h2 class="text-xs font-semibold text-text">编辑自定义双拼键位表</h2>
             <span class="hidden text-[11px] text-text-muted sm:inline">
-              ~/.config/otoha/custom_double_pinyin.json
+              {{ customKeymapFilePath }}
             </span>
           </div>
           <button
@@ -264,8 +270,8 @@ function handleSave() {
                 class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs text-text focus:border-primary"
               >
                 <option value="flypy_zrm">小鹤 / 自然码（单韵母双写，双字母直接打，三字母首字母+韵母键）</option>
-                <option value="fixed_o">微软 / 紫光 / ABC（统一 O 引导零声母）</option>
-                <option value="o_or_self_prefix">拼音加加（单韵母双写，其余 O 或首字母引导）</option>
+                <option value="o_or_self_prefix">微软 / 搜狗 / 拼音加加（O 引导，a/e 开头兼容首字母引导）</option>
+                <option value="fixed_o">智能 ABC / 紫光（统一固定 O 引导零声母）</option>
               </select>
             </label>
           </div>
