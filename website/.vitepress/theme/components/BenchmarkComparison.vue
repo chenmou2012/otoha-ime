@@ -103,9 +103,12 @@ const activeChart = ref<"challenge" | "overview">("challenge");
 
     <p class="bench-footnote">
       评测口径：零上下文全拼整句冷启动、关闭个人学习与模糊音、AMD Ryzen 7 H 255 单核单线程（<code>taskset -c 0</code>）。
-      表中指标为 Beam-5 音节序列实测；不带隔音符的裸连全拼端到端 <code>compose</code> 实测为第三方 OpenIME PD
-      <strong class="otoha-num">81.1%</strong>（<span class="otoha-num">6.2 ms</span>）、OtohaBench Natural
-      <strong class="otoha-num">83.5%</strong>、Challenge <strong class="otoha-num">79.8%</strong>。
+      图中主力曲线为旗舰版 <code>otoha-20261205h</code>（默认推荐 Beam-3，音节序列实测 PD <strong class="otoha-num">84.0%</strong> /
+      Natural <strong class="otoha-num">87.0%</strong> / Challenge <strong class="otoha-num">84.5%</strong>）；
+      不带隔音符的裸连全拼端到端 <code>compose</code> 实测为第三方 OpenIME PD
+      <strong class="otoha-num">80.3%</strong>（<span class="otoha-num">8.4 ms</span>）、OtohaBench Natural
+      <strong class="otoha-num">84.7%</strong>、Challenge <strong class="otoha-num">81.5%</strong>（真实逐键总 P50
+      <span class="otoha-num">4.83 ms</span>）。
     </p>
   </div>
 </template>

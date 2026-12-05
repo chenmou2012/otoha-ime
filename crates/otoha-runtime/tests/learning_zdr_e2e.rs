@@ -103,13 +103,15 @@ fn wait_socket(sock: &Path) {
 /// 退出恢复、单条遗忘防复活以及一键物理清除（保留手动短语 + 可选清空统计库）。
 #[test]
 fn learning_ipc_privacy_zdr_and_physical_purge_without_model() {
-    let dir = std::env::temp_dir().join(format!(
-        "otoha-learning-ipc-e2e-{}-{}",
+    // macOS 下 `std::env::temp_dir()` 路径较长，固定使用 `/tmp` 下短目录名以避免 Unix 套接字超过 104 字节 SUN_LEN 上限。
+    let dir = PathBuf::from("/tmp").join(format!(
+        "otoha-zdr-ipc-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
+            % 1_000_000
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -378,13 +380,14 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "otoha-learning-omp-e2e-{}-{}",
+    let dir = PathBuf::from("/tmp").join(format!(
+        "otoha-zdr-omp-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
+            % 1_000_000
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

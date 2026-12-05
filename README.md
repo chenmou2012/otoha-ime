@@ -33,7 +33,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
   <sub><b>OtohaBench v1 Challenge</b>（高难同音对抗集）· 点击查看 <a href="docs/assets/e01_ecosystem_overview_4bench_zh.png">完整四基准总览图</a>（含第三方 OpenIME PD / TP、自然句与对抗集）</sub>
 </p>
 
-<sub>评测口径：零上下文全拼整句冷启动、关闭个人学习与模糊音、AMD Ryzen 7 H 255 单核单线程（<code>taskset -c 0</code>）。外部开源引擎均采用各自现行桌面默认或推荐配置（水杉 MSIME <code>rerank-v2</code> ONNX <code>6x256/8x448</code>、青简词图+含章·通变重排 / 知意 1.4V2-L12、Rime 白霜+万象 LTS、Lime <code>dict-llm-v1</code> <code>n=400</code> 抽样）。图中 Otoha-1202y 曲线按音节序列推理（Beam-5）；不带隔音符的裸连全拼端到端 <code>compose</code> 实测为第三方 OpenIME PD <b>81.1%</b>（6.2 ms）、OtohaBench Natural <b>83.5%</b>、Challenge <b>79.8%</b>。</sub>
+<sub>评测口径：零上下文全拼整句冷启动、关闭个人学习与模糊音、AMD Ryzen 7 H 255 单核单线程（<code>taskset -c 0</code>）。外部开源引擎均采用各自现行桌面默认或推荐配置（水杉 MSIME <code>rerank-v2</code> ONNX <code>6x256/8x448</code>、青简词图+含章·通变重排 / 知意 1.4V2-L12、Rime 白霜+万象 LTS、Lime <code>dict-llm-v1</code> <code>n=400</code> 抽样）。图中 Otoha-1205h 曲线按音节序列推理（默认推荐 Beam-3，PD 84.0% / TP 63.9% / Natural 87.0% / Challenge 84.5%）；不带隔音符的裸连全拼端到端 <code>compose</code> 实测为第三方 OpenIME PD <b>80.3%</b>（8.4 ms）、OtohaBench Natural <b>84.7%</b>、Challenge <b>81.5%</b>（5,054 次真实逐键总 P50 <b>4.83 ms</b>）。</sub>
 
 ## 功能概览
 
@@ -60,8 +60,8 @@ curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
 - 如需手动导入本地 `.omp` 模型包或切换版本，可在 Otoha Studio「模型管理」操作，或通过命令行：
 
 ```bash
-otohactl model import path/to/otoha-20261202y.omp
-otohactl model switch otoha-20261202y
+otohactl model import path/to/otoha-20261205h.omp
+otohactl model switch otoha-20261205h
 ```
 
 ## 开源许可证
@@ -72,7 +72,7 @@ otohactl model switch otoha-20261202y
 | :--- | :---: | :--- |
 | 神经网络模型权重（`encoder.onnx`、`decoder.onnx`、`lm_head.bin` 及训练检查点） | `Apache-2.0` | 允许开源或闭源商业项目独立集成与再分发，不受 GPL 约束（[全文](packaging/licenses/LICENSE-APACHE-2.0.txt)） |
 | 输入法产品源代码（前后端、运行时、控制面板、工具链与打包脚本） | `GPL-3.0-or-later` | 本仓库主体代码（[全文](LICENSE)） |
-| 官方一体化 `.omp` 模型包（如 `otoha-20261202y.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包包含 `Apache-2.0` 神经权重和衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
+| 官方一体化 `.omp` 模型包（如 `otoha-20261205h.omp`） | `Apache-2.0 AND GPL-3.0-or-later` | 同包包含 `Apache-2.0` 神经权重和衍生自 `rime-ice`（`GPL-3.0`）的经典词库 `lexicon.olex` |
 
 如果下游项目只想按 `Apache-2.0` 集成神经权重，可直接提取 `encoder.onnx`、`decoder.onnx`、`lm_head.bin` 并搭配自有非 GPL 词库，或等待后续同步发布的不含词库纯 `Apache-2.0` 权重归档。完整第三方归属见 [NOTICE](NOTICE)。
 
