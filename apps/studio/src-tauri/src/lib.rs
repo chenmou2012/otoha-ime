@@ -93,6 +93,18 @@ pub fn run() {
             commands::save_share_card_file,
             commands::open_share_card_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Otoha Studio 桌面应用失败");
+        .build(tauri::generate_context!())
+        .expect("构建 Otoha Studio 桌面应用失败")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                crate::tray::show_main_window(app_handle);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }

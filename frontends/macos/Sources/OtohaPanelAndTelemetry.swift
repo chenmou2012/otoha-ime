@@ -307,7 +307,7 @@ extension OtohaInputController {
             )
         }
 
-        clearSession(client: client, sendClear: !notifiedBackend)
+        clearSession(client: client, sendClear: !notifiedBackend, clearMarked: finalCommit.isEmpty)
         insertCommitted(finalCommit, client: client)
     }
 
@@ -421,8 +421,9 @@ extension OtohaInputController {
                 caretLoc = (confirmed as NSString).length
                     + OtohaText.utf16LengthForUtf8Prefix(tail, byteLimit: preeditMapped.cursorUtf8)
             } else {
-                // 在非行内模式下向宿主同步最小标记文本以保持 IMKit 活跃组合态，完整音节切分在悬浮窗顶栏固定展示。
-                markedStr = confirmed.isEmpty ? " " : confirmed
+                // 非行内模式写入零宽空格 U+200B 作为非空标记文本：既避免可见空格导致光标抖动，
+                // 又能确保微信（Qt6）/ Electron / 终端等宿主维持活跃组合态，不漏出原始拼音字母。
+                markedStr = confirmed.isEmpty ? "\u{200B}" : confirmed
                 caretLoc = (markedStr as NSString).length
             }
             let attr = NSAttributedString(

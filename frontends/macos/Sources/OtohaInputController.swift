@@ -339,7 +339,7 @@ final class OtohaInputController: IMKInputController {
         sawHintShown = false
     }
 
-    func clearSession(client: (any IMKTextInput)?, sendClear: Bool) {
+    func clearSession(client: (any IMKTextInput)?, sendClear: Bool, clearMarked: Bool = true) {
         let hadRaw = !raw.isEmpty
         clearCompositionState()
         lastKeyWasDigit = false
@@ -349,7 +349,9 @@ final class OtohaInputController: IMKInputController {
                 shared.onDisconnect()
             }
         }
-        clearMarkedText(client: client)
+        if clearMarked {
+            clearMarkedText(client: client)
+        }
         if shared.activeController === self || shared.activeController == nil {
             shared.panel.hide()
         }

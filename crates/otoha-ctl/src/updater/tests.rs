@@ -272,11 +272,13 @@ async fn opt_in_gate_ed25519_verification_mirror_fallback_and_pinning_work() {
     );
     assert_eq!(snap.active_announcements.len(), 1);
 
-    // 3. Linux 下硬禁止程序本体自动更新下载
+    // 3. 非 Windows 环境下，仅当本机未命中托管便携安装时禁止程序本体自动更新下载
     #[cfg(not(windows))]
-    {
+    if !crate::updater::platform::can_auto_update_app() {
         assert!(!snap.can_auto_update_app);
         assert!(svc.download_app_installer("0.4.1", |_| {}).await.is_err());
+    } else {
+        assert!(snap.can_auto_update_app);
     }
 
     // 4. 多镜像自动回退（BadMirror 503 -> GoodMirror 200 + SHA-256 校验通过）

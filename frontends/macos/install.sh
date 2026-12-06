@@ -42,7 +42,7 @@ if [[ -x "$LSREG" ]]; then
   "$LSREG" -f "$TARGET_APP" >/dev/null 2>&1 || true
 fi
 if command -v swift >/dev/null 2>&1; then
-  swift -e "import Carbon, Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$TARGET_APP\") as CFURL)" >/dev/null 2>&1 || true
+  swift -e "import Carbon; import Foundation; TISRegisterInputSource(URL(fileURLWithPath: \"$TARGET_APP\") as CFURL)" >/dev/null 2>&1 || true
 fi
 killall TextInputMenuAgent 2>/dev/null || true
 killall TextInputSwitcher 2>/dev/null || true

@@ -47,6 +47,10 @@ cp "$ROOT/target/release/otoha-runtime" "$MACOS_BIN_DIR/otoha-runtime"
 cp "$ROOT/target/release/otohactl" "$MACOS_BIN_DIR/otohactl"
 chmod 755 "$MACOS_BIN_DIR/otoha-runtime" "$MACOS_BIN_DIR/otohactl"
 
+if [[ -d "$MACOS_DIR/Resources" ]]; then
+  cp -R "$MACOS_DIR/Resources/"* "$RESOURCES_DIR/"
+fi
+
 ICON_SRC="$ROOT/apps/studio/src-tauri/icons/icon.png"
 if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then
   # 生成 16x16pt 标准 Retina 菜单栏多分辨率 TIFF（16px@1x + 32px@2x），

@@ -8,8 +8,10 @@ use tauri::{
     App, AppHandle, Emitter, Manager,
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
 };
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 
 const TRAY_ID: &str = "otoha-tray";
 const MODEL_PREFIX: &str = "model:";
@@ -38,6 +40,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         if win.is_visible().unwrap_or(false) {
@@ -353,24 +356,22 @@ pub(crate) fn setup_tray(app: &App) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     let (menu, tooltip) = build_tray_menu(app.handle())?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip(&tooltip)
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"));
     #[cfg(not(target_os = "macos"))]
-    {
-        builder = builder.on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                toggle_main_window(tray.app_handle());
-            }
-        });
-    }
+    let builder = builder.on_tray_icon_event(|tray, event| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            toggle_main_window(tray.app_handle());
+        }
+    });
     builder
         .on_menu_event(|app, event| {
             handle_tray_menu_event(app, event.id().as_ref());
