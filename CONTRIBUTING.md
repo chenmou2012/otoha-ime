@@ -6,7 +6,7 @@
 
 - 提交问题或建议前请先搜索已有 Issue，避免重复；建议使用 `.github/ISSUE_TEMPLATE/` 里的表单附上复现步骤和环境信息。
 - 代码改动可覆盖 `crates/`（`otoha-protocol`、`otoha-runtime`、`otoha-ctl`）、`frontends/`（`common`、`fcitx5`、`windows-weasel`、`macos`）、`apps/studio/` 和 `services/update-server/`，包括缺陷修复、跨平台适配与单元测试。
-- 打包维护包括 Arch Linux AUR（`packaging/aur/`）、其他 Linux 发行版构建脚本以及 Windows 安装包（`packaging/windows/`）。
+- 打包维护包括 Arch Linux AUR（`packaging/aur/`）、其他 Linux 发行版构建脚本、macOS 原生包构建脚本（`frontends/macos/`）以及 Windows 安装包（`packaging/windows/`）。
 - 模型与词库工具链位于 `tools/`，需符合 [docs/MODEL_STANDARD.md](docs/MODEL_STANDARD.md) 与 [schema/otoha-model-manifest.schema.json](schema/otoha-model-manifest.schema.json)。
 
 如果涉及较大的结构改动或新增 IPC 协议字段，建议先开 Issue 讨论方案再动手写代码。
@@ -16,6 +16,7 @@
 - Rust 工作区（`crates/otoha-protocol`、`crates/otoha-runtime`、`crates/otoha-ctl`、`apps/studio/src-tauri`）：Rust 稳定版工具链（Cargo 2024 edition）和 `clippy`。
 - Otoha Studio 前端（`apps/studio/`）：Node.js 22+、`pnpm` 12+；Linux 下编译 Tauri 还需要 `webkit2gtk-4.1`、`gtk3`、`libayatana-appindicator`、`librsvg` 开发包。
 - Linux 原生 Fcitx5 插件（`frontends/fcitx5/`）：C++20 编译器、`cmake`、`ninja`、`fcitx5` 开发头文件与 `nlohmann-json`。
+- macOS 原生 InputMethodKit 前端（`frontends/macos/`）：Xcode Command Line Tools（`swiftc`、`codesign`）与 `onnxruntime`（`brew install onnxruntime`），详见 [frontends/macos/README.md](frontends/macos/README.md)。
 - Windows 安装包与小狼毫前端（`frontends/windows-weasel/`、`packaging/windows/`）：Visual Studio 2022 Build Tools（含 C++ ATL）和 Inno Setup 6，详见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
 
 ## 代码约定与边界
@@ -62,7 +63,10 @@ cmake -S frontends/fcitx5 -B frontends/fcitx5/build -G Ninja \
 cmake --build frontends/fcitx5/build
 ctest --test-dir frontends/fcitx5/build --output-on-failure
 
-# 4. 改动 Windows 打包脚本后，校验 UTF-8 BOM 未丢失
+# 4. macOS 原生 InputMethodKit 前端编译（在 macOS 上）
+bash frontends/macos/build.sh
+
+# 5. 改动 Windows 打包脚本后，校验 UTF-8 BOM 未丢失
 python3 -c '
 for p in [
     "packaging/windows/build-installer.ps1",

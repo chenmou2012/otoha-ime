@@ -11,11 +11,11 @@
 [![Code License: GPL-3.0-or-later](https://img.shields.io/badge/Code-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Model License: Apache-2.0](https://img.shields.io/badge/Models-Apache--2.0-green.svg)](packaging/licenses/LICENSE-APACHE-2.0.txt)
 [![OMP Spec: v1.0](https://img.shields.io/badge/OMP%20Spec-v1.0-informational.svg)](docs/MODEL_STANDARD.md)
-[![Platforms: Linux | Windows](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-lightgrey.svg)](#快速开始)
+[![Platforms: Linux | macOS | Windows](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](#快速开始)
 
 </div>
 
-Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，Windows 端提供独立命名空间的 Rime + Weasel 前端，由统一控制面 `otohactl` 负责进程生命周期、模型管理与可选定时更新，并配合按需启动的图形控制面板 Otoha Studio 管理设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
+Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端提供原生 Fcitx5 5.1+ 插件，macOS 端提供原生 Swift InputMethodKit 输入法，Windows 端提供独立命名空间的 Rime + Weasel 前端；由统一控制面 `otohactl` 负责进程生命周期、模型管理与可选定时更新，并配合按需启动的图形控制面板 Otoha Studio 管理设置。完整使用手册见 [otoha.xyber-nova.space](https://otoha.xyber-nova.space)。
 
 <p align="center">
   <img src="docs/assets/screenshots/fcitx5-tab-light.png" alt="Fcitx5 下使用 Otoha 输入并按 Tab 原地切换同音整句的实拍截图" width="820" />
@@ -40,8 +40,9 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 - 本地单核 CPU 整句推理，支持全拼、7 套主流双拼（小鹤、自然码、微软、搜狗、紫光、智能 ABC、拼音加加）与自定义双拼，支持 11 组模糊音、简全混拼与未完音节续写。
 - 遇到同音整句歧义时，停手后会在第 1 候选末尾显示 `⇥` 轻提示；按 `Tab` 可在 5 路（多路径切分时更多）整句候选中原地切换，并在末尾标出 `{k}/{n} · 旧→新` 差异注释。
 - 神经权重与经典词库打包为单个 `.omp` 模型文件，在 Otoha Studio 的「模型管理」中可直接下载、导入、热切换与回滚。
-- Linux 端是独立的 Fcitx5 原生插件，不修改 `fcitx5-rime`；Windows 端使用独立的 COM GUID、服务名、注册表键与用户目录，可与官方小狼毫同时安装。Studio 默认按需启动，关闭窗口即退出释放内存（亦可在偏好设置中开启托盘驻留），不会中断打字或后台定时更新。
-- 推理守护进程 `otoha-runtime`、输入法前端以及图形面板 `otoha-studio` 均不含直接网络依赖，绝不上传任何键入内容。日常本地习惯学习（含纠错驱动造词、候选栏 `Ctrl+Delete` / `Shift+Delete` 原地遗忘与按应用初始中英文记忆）独立隔离于本机私有库 `user_learning.db`（`0600`），日志与 `stats.sqlite3` 保持零明文；开启**隐私模式（严格无痕 ZDR）**后中文输入正常但完全不读不写习惯库与统计并绕过缓存，且随时可通过 Studio 或 `otohactl learning clear` 物理清除全部个人学习记录。联网更新检测、公告拉取、模型下载与可选匿名统计仅在独立的控制面二进制 `otohactl` 中按需运行，且首次使用前必须经用户明确同意。细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)。
+- 三端零冲突共存：Linux 端是独立的 Fcitx5 原生插件，不修改 `fcitx5-rime`；macOS 端为独立的 `~/Library/Input Methods/Otoha.app` 原生输入法包，不干扰系统输入法或鼠须管；Windows 端使用独立的 COM GUID、服务名、注册表键与用户目录，可与官方小狼毫同时安装。Studio 默认按需启动，关闭窗口即退出释放内存（亦可在偏好设置中开启托盘驻留），不会中断打字或后台定时更新。
+- 物理零网络隔离：推理守护进程 `otoha-runtime`、三端输入法前端以及图形面板 `otoha-studio` 均不含直接网络依赖，绝不上传任何键入内容；联网更新检测、公告拉取、模型下载与可选匿名统计仅在独立的控制面二进制 `otohactl` 中按需运行，且首次使用前必须经用户明确同意（细节见 [SECURITY.md](SECURITY.md) 与 [docs/UPDATE_PROTOCOL.md](docs/UPDATE_PROTOCOL.md)）。
+- 本地习惯学习与严格无痕（ZDR）：日常本地习惯学习（含纠错驱动造词、候选栏 `Ctrl+Delete` / `Shift+Delete` 原地遗忘与按应用初始中英文记忆）独立隔离于本机私有库 `user_learning.db`（`0600`），日志与 `stats.sqlite3` 保持零明文；开启**隐私模式（严格无痕 ZDR）**后中文输入正常但完全不读不写习惯库与统计并绕过缓存，且随时可通过 Studio 或 `otohactl learning clear` 物理清除全部个人学习记录。
 
 <p align="center">
   <img src="docs/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理界面实拍" width="820" />
@@ -55,7 +56,7 @@ Otoha 在本机 CPU 上直接运行神经拼音转汉字整句模型。Linux 端
 curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
 ```
 
-  Linux 端装完后在 Fcitx5 配置中添加「Otoha（音羽）」即可打字（无 root / 不可变发行版可加 `-s -- --no-sudo`，纯离线可加 `-s -- --offline`，卸载加 `-s -- --uninstall`）。详见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)。
+  Linux 端装完后在 Fcitx5 配置中添加「Otoha（音羽）」即可打字（无 root / 不可变发行版可加 `-s -- --no-sudo`，纯离线可加 `-s -- --offline`，卸载加 `-s -- --uninstall`），详见 [Linux 安装指南](https://otoha.xyber-nova.space/guide/install-linux)；macOS 端装完后在「系统设置 → 键盘 → 输入法」中添加「Otoha（音羽）」即可使用，本地源码构建说明见 [frontends/macos/README.md](frontends/macos/README.md)。
 - **Windows 10 / 11**：从 [GitHub Releases](https://github.com/sakura-madoromi/otoha-ime/releases) 或 [下载中心](https://otoha.xyber-nova.space/download) 下载自包含安装包 `Otoha-Setup-0.4.2-rc.1-x64.exe`（已内置基础模型与 ONNX Runtime），安装后按 `Win + Space` 切换即可直接打字，后台会自动检查并热更新最新签名模型。构建说明见 [frontends/windows-weasel/README-windows.md](frontends/windows-weasel/README-windows.md)。
 - 如需手动导入本地 `.omp` 模型包或切换版本，可在 Otoha Studio「模型管理」操作，或通过命令行：
 

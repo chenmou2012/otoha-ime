@@ -30,7 +30,7 @@ brew install onnxruntime
 ## 构建与安装
 
 ```bash
-# 一键编译 Otoha.app（内嵌 otoha-runtime）并安装至 ~/Library/Input Methods/
+# 一键编译 Otoha.app（内嵌 otoha-runtime 与 otohactl）并安装至 ~/Library/Input Methods/
 bash frontends/macos/install.sh
 ```
 

@@ -9,14 +9,14 @@ Windows 版基于独立编译的 Rime + Weasel 0.17.4 前端，所有 COM 标识
 
 ## 1. 下载与安装
 
-1. 在 [下载中心](/download) 下载 `Otoha-Setup-0.4.1-x64.exe`（默认优先提供 Cloudflare R2 镜像，也提供 GitHub Releases 备用链接）。
+1. 在 [下载中心](/download) 下载自包含安装包 `Otoha-Setup-0.4.2-rc.1-x64.exe`（默认优先提供 Cloudflare R2 镜像，也提供 GitHub Releases 备用链接）。
 2. 双击运行安装向导，并在系统弹出 UAC 提示时点击确认。如果 Windows Defender SmartScreen 提示未知发布者，建议先按 [独立核验 SHA-256 与 GPG 签名](/security/verification) 核对哈希，确认一致后再选择「更多信息 -> 仍要运行」。
 3. 安装程序会部署四部分组件：
    - 独立 TSF 输入法前端（系统输入法列表中显示为 `Otoha 音羽输入法 (Rime + Weasel)`）
-   - 本地推理守护进程 `otoha-runtime.exe` 及随附的 `onnxruntime.dll`
+   - 本地推理守护进程 `otoha-runtime.exe`、随附的 `onnxruntime.dll` 与内置只读基础 `.omp` 模型包（预解包至 `{app}\models\`，离线装完即可打字）
    - 统一控制面 `otohactl.exe`、无黑窗启动器 `otoha-launch.exe` 以及用于周期性更新检测的 Windows 计划任务（`\OtohaUpdater`，每 6 小时唤醒一次，仅在用户同意联网后才会发起请求）
    - 按需启动的图形控制面板 `otoha-studio.exe` 及开始菜单快捷方式（安装向导中默认不勾选开机驻留托盘，可按需勾选或在 Studio 偏好设置中切换）
-4. 安装完成后，按 `Win + Space` 切换到 **Otoha 音羽输入法**，打开 **Otoha Studio -> 模型管理** 下载并启用首个 `.omp` 模型（或在终端使用 `otohactl model install`）。
+4. 安装完成后，按 `Win + Space` 切换到 **Otoha 音羽输入法**即可直接打字；后台默认会检查并热更新最新签名模型。如需手动切换或离线导入其他 `.omp` 模型，可打开 **Otoha Studio -> 模型管理**（或在终端使用 `otohactl model install` / `otohactl model import`）。
 
 ## 2. 与官方小狼毫共存
 
