@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     engine::{
-        lexicon::Lexicon,
+        lexicon::LexiconQueryEngine,
         pinyin::ParsedSyllable,
         tools::{ToolCandidate, lookup_builtin_symbols},
     },
@@ -30,7 +30,7 @@ fn append_abbr_phrase_candidates(
     parsed_raw_tokens: &[String],
     seg_start: usize,
     target_end: usize,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     learning: Option<&LearningIndex>,
 ) {
@@ -133,7 +133,7 @@ pub(super) fn finalize_composed_outcome(
     decode: &DecodeResult,
     user_head: Vec<ComposedCandidate>,
     mut tool_cands: Vec<ToolCandidate>,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
     learning: Option<&LearningIndex>,
@@ -159,19 +159,22 @@ pub(super) fn finalize_composed_outcome(
     let can_inject_abbr =
         parsed_restored && (2..=4).contains(&parsed_raw_tokens.len()) && !decode.fallback_partial;
 
+    let mut active_display_path_idx_override: Option<usize> = None;
     if !decode.hypotheses.is_empty() {
-        let (neural_items, scount, hint_ok, margin) = rank_neural_candidates(
-            &decode.hypotheses,
-            &decode.final_paths,
-            lex,
-            req.seg_start,
-            decode.final_end,
-            decode.fallback_partial,
-            cfg,
-            second_sentence_margin,
-            req.cycle_index,
-            req.allow_hint,
-        );
+        let (neural_items, scount, hint_ok, margin, ranked_active_path_idx) =
+            rank_neural_candidates(
+                &decode.hypotheses,
+                &decode.final_paths,
+                lex,
+                req.seg_start,
+                decode.final_end,
+                decode.fallback_partial,
+                cfg,
+                second_sentence_margin,
+                req.cycle_index,
+                req.allow_hint,
+            );
+        active_display_path_idx_override = ranked_active_path_idx;
         out.sentence_count = scount;
         out.hint_eligible = hint_ok;
         out.top1_margin = margin;
@@ -186,15 +189,15 @@ pub(super) fn finalize_composed_outcome(
             && let Some(first) = neural_items.first()
             && first.text.chars().count() <= 4
         {
-            let mut em_seen: HashSet<&str> = HashSet::new();
+            let mut em_seen: HashSet<String> = HashSet::new();
             for em in lex
                 .lookup_emoji(&first.text)
                 .into_iter()
-                .chain(lookup_builtin_symbols(&first.text).iter().copied())
+                .chain(lookup_builtin_symbols(&first.text).iter().map(|s| (*s).to_owned()))
             {
-                if em_seen.insert(em) {
+                if em_seen.insert(em.clone()) {
                     emoji_cands.push(ComposedCandidate {
-                        text: em.to_owned(),
+                        text: em,
                         comment: first.text.clone(),
                         preedit: first.preedit.clone(),
                         start: first.start,
@@ -346,12 +349,16 @@ pub(super) fn finalize_composed_outcome(
         });
     }
 
-    // 按当前活跃路径格式化编码行主预编辑与双拼全拼对照（整句轮换时跟随活跃整句所在路径）
-    let active_display_path_idx = resolve_active_display_path_index(
-        &decode.hypotheses,
-        &decode.final_paths,
-        req.cycle_index,
-    );
+    // 按当前活跃路径格式化编码行主预编辑与双拼全拼对照（优先与过滤排序后的实际活跃整句路径一致）
+    let active_display_path_idx = active_display_path_idx_override
+        .filter(|&pi| pi < decode.final_paths.len())
+        .unwrap_or_else(|| {
+            resolve_active_display_path_index(
+                &decode.hypotheses,
+                &decode.final_paths,
+                req.cycle_index,
+            )
+        });
     let tail_slice = if decode.fallback_partial && decode.final_end < target_end {
         let mut rel = decode
             .final_end

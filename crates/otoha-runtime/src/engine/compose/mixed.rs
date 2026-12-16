@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     engine::{
-        lexicon::Lexicon,
+        lexicon::LexiconQueryEngine,
         neural::Model,
         pinyin::{ParsedSyllable, PinyinEngine},
         tools::ToolCandidate,
@@ -198,7 +198,7 @@ fn split_mixed_segments(
     base: usize,
     allow_auto_en: bool,
     pinyin: &PinyinEngine,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
 ) -> Option<MixedPlan> {
     let bytes = raw.as_bytes();
     let n = bytes.len();
@@ -258,7 +258,7 @@ fn dp_split_mixed(
     base: usize,
     allow_auto_en: bool,
     pinyin: &PinyinEngine,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
 ) -> Option<Vec<MixedSeg>> {
     let bytes = raw.as_bytes();
     let n = bytes.len();
@@ -283,7 +283,7 @@ fn dp_split_mixed(
             let closed = j < n && bytes[j] == b'\'';
             let next_pos = if closed { j + 1 } else { j };
             if (2..=24).contains(&word.len())
-                && (closed || (next_pos == n && cur_zh && pinyin.parse_paths("full_pinyin", word, 0, 1, lex).is_empty()))
+                && (closed || (next_pos == n && cur_zh && pinyin.parse_paths_with_query("full_pinyin", word, 0, 1, lex).0.is_empty()))
             {
                 let display = lookup_builtin_english(word).unwrap_or(word).to_owned();
                 let mut next_segs = cur_segs.clone();
@@ -308,7 +308,7 @@ fn dp_split_mixed(
                 }
                 let word = &raw[i..end];
                 if let Some(display) = lookup_builtin_english(word)
-                    && pinyin.parse_paths("full_pinyin", word, 0, 1, lex).is_empty()
+                    && pinyin.parse_paths_with_query("full_pinyin", word, 0, 1, lex).0.is_empty()
                 {
                     let mut next_segs = cur_segs.clone();
                     next_segs.push(MixedSeg::En {
@@ -338,7 +338,7 @@ fn dp_split_mixed(
                     continue;
                 }
                 let chunk = &raw[i..end];
-                let paths = pinyin.parse_paths("full_pinyin", chunk, base + i, 1, lex);
+                let paths = pinyin.parse_paths_with_query("full_pinyin", chunk, base + i, 1, lex).0;
                 if let Some(primary) = paths.into_iter().next()
                     && !primary.is_empty()
                 {
@@ -388,7 +388,7 @@ pub(super) fn try_compose_mixed_zh_en(
     is_double_pinyin: bool,
     private: bool,
     model: &mut Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     pinyin: &PinyinEngine,
     rules: &LexiconRulesOverlay,
     learning: Option<&crate::storage::learning::LearningIndex>,
@@ -541,18 +541,18 @@ pub(super) fn try_compose_mixed_zh_en(
 
 fn decode_zh_segment_single_chars(
     syls: &[ParsedSyllable],
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
 ) -> String {
     let mut out = String::new();
     for item in syls {
         let py = [item.pinyin.clone()];
         if let Some(ch) = lex
-            .single_chars(item.lex_id, 6)
+            .query_single_chars(item.lex_id, 6)
             .into_iter()
-            .find(|e| !rules.is_blocked(&py, e.text))
+            .find(|e| !rules.is_blocked(&py, &e.text))
         {
-            out.push_str(ch.text);
+            out.push_str(&ch.text);
         }
     }
     out
@@ -560,18 +560,18 @@ fn decode_zh_segment_single_chars(
 
 fn decode_zh_segment_lexicon_fallback(
     syls: &[ParsedSyllable],
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
 ) -> String {
     let ids: Vec<u16> = syls.iter().map(|s| s.lex_id).collect();
     let full_py: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
-    if (2..=4).contains(&ids.len())
+    if ids.len() >= 2
         && let Some(p) = lex
-            .query_phrases(&ids, 6)
+            .query_words_by_ids(&ids, 6)
             .into_iter()
-            .find(|e| !rules.is_blocked(&full_py, e.text))
+            .find(|e| !rules.is_blocked(&full_py, &e.text))
     {
-        return p.text.to_owned();
+        return p.text;
     }
     decode_zh_segment_single_chars(syls, lex, rules)
 }
@@ -584,7 +584,7 @@ fn decode_zh_segment(
     private: bool,
     no_cache: bool,
     model: &mut Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
@@ -759,7 +759,8 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let olex_path = tmp.join("mixed-test.olex");
         std::fs::write(&olex_path, &raw).unwrap();
-        let lex = Lexicon::open(&olex_path).expect("加载测试词库失败");
+        let lex = crate::engine::lexicon::Lexicon::open(&olex_path).expect("加载测试词库失败");
+        let lq = LexiconQueryEngine::from_lexicon(&lex);
 
         let xie_id = lex.syllable_id("xie").unwrap();
         let wo_id = lex.syllable_id("wo").unwrap();
@@ -774,7 +775,7 @@ mod tests {
         let empty_rules = LexiconRulesOverlay::default();
         // 单音节必须经 single_chars 命中而非返回空串
         assert_eq!(
-            decode_zh_segment_lexicon_fallback(&one_syl, &lex, &empty_rules),
+            decode_zh_segment_lexicon_fallback(&one_syl, lq, &empty_rules),
             "写"
         );
 
@@ -804,7 +805,7 @@ mod tests {
         };
         let blocked_rules = LexiconRulesOverlay::load_and_verify(&tmp, &spec).unwrap();
         assert_eq!(
-            decode_zh_segment_lexicon_fallback(&one_syl, &lex, &blocked_rules),
+            decode_zh_segment_lexicon_fallback(&one_syl, lq, &blocked_rules),
             "谢"
         );
 
@@ -823,11 +824,11 @@ mod tests {
             },
         ];
         assert_eq!(
-            decode_zh_segment_lexicon_fallback(&two_syls, &lex, &empty_rules),
+            decode_zh_segment_lexicon_fallback(&two_syls, lq, &empty_rules),
             "我用"
         );
         assert_eq!(
-            decode_zh_segment_lexicon_fallback(&two_syls, &lex, &blocked_rules),
+            decode_zh_segment_lexicon_fallback(&two_syls, lq, &blocked_rules),
             "握拥"
         );
         let _ = std::fs::remove_dir_all(&tmp);

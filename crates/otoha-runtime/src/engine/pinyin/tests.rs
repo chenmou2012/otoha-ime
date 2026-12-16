@@ -22,11 +22,19 @@ fn all_8_schemes_work() {
     let custom = load_custom_double_pinyin(Path::new("/nonexistent-custom-keymap.json"));
     let engine = PinyinEngine::build(&lex, custom);
 
-    // 全拼多路径：woquxianwan -> wo qu xian wan + wo qu xi an wan
+    // 全拼加权词图多路径：woquxianwan 应同时产出 wo'qu'xi'an'wan 与 wo'qu'xian'wan 进入 Top-3
     let fp = engine.parse_paths("full_pinyin", "woquxianwan", 0, 3, &lex);
     assert!(!fp.is_empty());
-    assert_eq!(path_signature(&fp[0]), "wo'qu'xian'wan");
-    assert!(fp.iter().any(|p| path_signature(p) == "wo'qu'xi'an'wan"));
+    assert!(
+        fp.iter().any(|p| path_signature(p) == "wo'qu'xian'wan"),
+        "woquxianwan Top-3 应包含 wo'qu'xian'wan，实际：{:?}",
+        fp.iter().map(|p| path_signature(p)).collect::<Vec<_>>()
+    );
+    assert!(
+        fp.iter().any(|p| path_signature(p) == "wo'qu'xi'an'wan"),
+        "woquxianwan Top-3 应包含 wo'qu'xi'an'wan，实际：{:?}",
+        fp.iter().map(|p| path_signature(p)).collect::<Vec<_>>()
+    );
 
     // 小鹤双拼：jbtm -> jin'tian；vsgorf -> zhong'guo'ren
     let fly = engine.parse_paths("flypy", "jbtm", 0, 3, &lex);
@@ -371,15 +379,16 @@ fn typo_1edit_guards_work() {
     );
 
     // 1-edit 笔误容错：相邻换位（zhognwen -> zhong'wen）与重复键去重（zhonngwen / jintiann）
+    let lq = LexiconQueryEngine::from_lexicon(&lex);
     let swap_paths = engine
-        .try_typo_1edit_paths("zhognwen", 2, 3, &lex)
+        .try_typo_1edit_paths("zhognwen", 2, 3, lq)
         .expect("相邻换位应命中 中文");
     assert_eq!(path_signature(&swap_paths[0]), "zhong'wen");
     assert_eq!(swap_paths[0][0].start, 2);
     assert_eq!(swap_paths[0][1].end, 10);
 
     let dedup_paths = engine
-        .try_typo_1edit_paths("zhonngwen", 0, 3, &lex)
+        .try_typo_1edit_paths("zhonngwen", 0, 3, lq)
         .expect("误连击去重应命中 中文");
     assert_eq!(path_signature(&dedup_paths[0]), "zhong'wen");
     assert_eq!(dedup_paths[0][0].start, 0);
@@ -388,11 +397,341 @@ fn typo_1edit_guards_work() {
     assert_eq!(dedup_paths[0][1].end, 9);
 
     let dedup_tail = engine
-        .try_typo_1edit_paths("jintiann", 0, 3, &lex)
+        .try_typo_1edit_paths("jintiann", 0, 3, lq)
         .expect("尾字母重击应命中 今天");
     assert_eq!(path_signature(&dedup_tail[0]), "jin'tian");
     assert_eq!(dedup_tail[0][1].end, 8);
 
     // 未命中词库词组的 1-edit（bmaa -> ba'ma 无二字词条）必须拒绝，避免误改
-    assert!(engine.try_typo_1edit_paths("bmaa", 0, 3, &lex).is_none());
+    assert!(engine.try_typo_1edit_paths("bmaa", 0, 3, lq).is_none());
+}
+
+#[test]
+fn full_lattice_handles_multi_ambiguity_long_sentence_over_14_syllables() {
+    // 构造 16+ 音节长句，包含三处同时存在的歧义点：`xian/xi'an`、`ping'an/pin'gan`、`fang'an/fan'gan`
+    let lex = build_test_olex_v1(
+        &[
+            ("wo", "我", 600_000),
+            ("xian", "先", 300_000),
+            ("zai", "在", 500_000),
+            ("qu", "去", 400_000),
+            ("xi", "西", 300_000),
+            ("an", "安", 350_000),
+            ("kan", "看", 400_000),
+            ("yi", "一", 800_000),
+            ("xia", "下", 400_000),
+            ("ping", "平", 300_000),
+            ("pin", "品", 200_000),
+            ("gan", "感", 300_000),
+            ("yin", "银", 250_000),
+            ("hang", "行", 350_000),
+            ("de", "的", 1_000_000),
+            ("fang", "方", 500_000),
+            ("fan", "反", 300_000),
+        ],
+        &[
+            (&["xian", "zai"], "现在", 800_000),
+            (&["wo", "qu"], "我去", 200_000),
+            (&["xi", "an"], "西安", 400_000),
+            (&["yi", "xia"], "一下", 700_000),
+            (&["ping", "an"], "平安", 600_000),
+            (&["pin", "gan"], "品感", 50_000),
+            (&["yin", "hang"], "银行", 700_000),
+            (&["fang", "an"], "方案", 750_000),
+            (&["fan", "gan"], "反感", 120_000),
+            (&["ping", "an", "yin", "hang"], "平安银行", 500_000),
+        ],
+    );
+    let engine = PinyinEngine::build(
+        &lex,
+        load_custom_double_pinyin(Path::new("/nonexistent-custom-keymap.json")),
+    );
+    let lq = LexiconQueryEngine::from_lexicon(&lex);
+    let raw = "woxianzaiquxiankanyixiapinganyinhangdefangan";
+    let (paths, deltas) = engine.parse_paths_with_query("full_pinyin", raw, 0, 3, lq);
+    assert!(paths.len() >= 2, "长句多歧义应产出多条候选切分，实际：{:?}", paths);
+    assert_eq!(paths.len(), deltas.len());
+    assert_eq!(deltas[0], 0.0);
+    let expected = "wo'xian'zai'qu'xi'an'kan'yi'xia'ping'an'yin'hang'de'fang'an";
+    assert_eq!(paths[0].len(), 16, "验证路径音节数严格大于旧版 14 上限");
+    assert_eq!(
+        path_signature(&paths[0]),
+        expected,
+        "16 音节三歧义长句最优切分应一步命中，实际：{:?}",
+        paths.iter().map(|p| path_signature(p)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn full_lattice_anti_oversplitting_and_explicit_apostrophe() {
+    let lex = build_test_olex_v1(
+        &[
+            // 背景占位音节，使合成词库的单字/词组配分函数接近真实全量词库量级
+            ("ba", "把", 1_800_000_000),
+            ("zhong", "中", 7_000_000),
+            ("guo", "过", 7_000_000),
+            ("gu", "古", 600_000),
+            ("o", "哦", 3_500_000),
+            ("jin", "进", 2_700_000),
+            ("tian", "天", 6_700_000),
+            ("ti", "提", 1_000_000),
+            ("an", "按", 3_800_000),
+            ("xi", "洗", 2_200_000),
+            ("xian", "先", 1_600_000),
+            ("fang", "放", 7_700_000),
+            ("fan", "翻", 1_300_000),
+            ("gan", "感", 2_500_000),
+        ],
+        &[
+            (&["ba", "ba"], "爸爸", 2_000_000_000),
+            (&["ba", "ba", "ba"], "爸爸爸", 2_000_000_000),
+            (&["ba", "ba", "ba", "ba"], "爸爸爸爸", 1_500_000_000),
+            (&["zhong", "guo"], "中国", 500_000),
+            (&["zhong", "gu"], "中古", 5_000),
+            (&["jin", "tian"], "今天", 500_000),
+            (&["ti", "an"], "提案", 180_000),
+            (&["xi", "an"], "西安", 60_000),
+            (&["fang", "an"], "方案", 500_000),
+            (&["fan", "gan"], "反感", 75_000),
+        ],
+    );
+    let engine = PinyinEngine::build(
+        &lex,
+        load_custom_double_pinyin(Path::new("/nonexistent-custom-keymap.json")),
+    );
+    let lq = LexiconQueryEngine::from_lexicon(&lex);
+
+    // 高频词防过度拆分：zhongguo 与 jintian 仅输出常规切分，过滤低先验伪拆
+    let (zg, _) = engine.parse_paths_with_query("full_pinyin", "zhongguo", 0, 3, lq);
+    assert_eq!(zg.len(), 1);
+    assert_eq!(path_signature(&zg[0]), "zhong'guo");
+
+    let (jt, _) = engine.parse_paths_with_query("full_pinyin", "jintian", 0, 3, lq);
+    assert_eq!(jt.len(), 1);
+    assert_eq!(path_signature(&jt[0]), "jin'tian");
+
+    // 真实歧义词自然竞争并保留备选
+    let (fa, fa_deltas) = engine.parse_paths_with_query("full_pinyin", "fangan", 0, 3, lq);
+    assert_eq!(path_signature(&fa[0]), "fang'an");
+    assert!(fa.iter().any(|p| path_signature(p) == "fan'gan"));
+    assert!(fa_deltas[1] < 0.0);
+
+    // 显式隔音符严格约束边界
+    let (xa, _) = engine.parse_paths_with_query("full_pinyin", "xi'an", 0, 3, lq);
+    assert_eq!(xa.len(), 1);
+    assert_eq!(path_signature(&xa[0]), "xi'an");
+    assert_eq!(xa[0][0].start, 0);
+    assert_eq!(xa[0][0].end, 2);
+    assert_eq!(xa[0][1].start, 3);
+    assert_eq!(xa[0][1].end, 5);
+}
+
+#[test]
+fn lexicon_query_engine_multi_olp_stacking_long_phrases_relative_boost_and_tombstones() {
+    use crate::engine::lexicon::{
+        olex_v2::{BuilderPhraseEntry, BuilderSingleEntry, BuilderTombstoneEntry, OlexV2Builder},
+        stack::LexiconStack,
+    };
+    use crate::package::olp::OlpLoadMode;
+    use sha2::{Digest, Sha256};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "otoha-lq-engine-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 基础 OLEX v1：只有单字与旧词 `fan'gan`（反感），尚无 `fang'an` 与 5 字领域长词
+    let base_lex = build_test_olex_v1(
+        &[
+            ("fang", "方", 300_000),
+            ("fan", "反", 300_000),
+            ("gan", "感", 300_000),
+            ("an", "安", 300_000),
+            ("wo", "我", 500_000),
+            ("xi", "西", 300_000),
+            ("xian", "先", 300_000),
+            ("gong", "工", 300_000),
+            ("cheng", "程", 300_000),
+            ("shi", "师", 300_000),
+        ],
+        &[
+            (&["fan", "gan"], "反感", 500_000),
+            (&["xi", "an"], "西安", 40_000),
+        ],
+    );
+    let engine = PinyinEngine::build(
+        &base_lex,
+        load_custom_double_pinyin(Path::new("/nonexistent-custom-keymap.json")),
+    );
+
+    let write_pack = |dir: &Path, id: &str, role: &str, prio: i32, norm: &str, boost: f64, caps: &[&str], bytes: &[u8], secs: &[u32]| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lexicon.olex"), bytes).unwrap();
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        let manifest = serde_json::json!({
+            "spec_version": "olp/1.0",
+            "lexicon_id": id,
+            "version": "1.0.0",
+            "role": role,
+            "required_capabilities": caps,
+            "compatibility": { "min_runtime_version": "0.4.2-rc.1", "syllable_normalization": "otoha_pinyin_v1" },
+            "storage": {
+                "file": "lexicon.olex", "olex_version": 2, "size_bytes": bytes.len(),
+                "sha256": sha, "page_align": 4096, "recommended_load_mode": "resident",
+                "present_sections": secs
+            },
+            "weight_scale": {
+                "norm_mode": norm, "default_priority": prio, "log_bias": 0.0,
+                "max_boost": boost, "domain_tags": ["test"]
+            },
+            "policy": null,
+            "metadata": { "name": id, "license": "MIT" }
+        });
+        let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let m_sha = format!("{:x}", Sha256::digest(&m_bytes));
+        std::fs::write(dir.join("manifest.json"), &m_bytes).unwrap();
+        std::fs::write(dir.join("COMPLETE"), format!("spec=olp/1.0\nmanifest_sha256={m_sha}\n")).unwrap();
+    };
+
+    // 外部领域包 1（LogProb）：注入 5 字长词 `xi'an'gong'cheng'shi`（西安工程师）
+    let mut dom = OlexV2Builder::new();
+    dom.singles.push(BuilderSingleEntry {
+        syllable: "xi".into(),
+        text: "西".into(),
+        weight: 100,
+        entry_flags: 0,
+        tags: vec![],
+    });
+    dom.long_phrases.push(BuilderPhraseEntry {
+        syllables: vec!["xi".into(), "an".into(), "gong".into(), "cheng".into(), "shi".into()],
+        text: "西安工程师".into(),
+        weight: 900_000,
+        entry_flags: 0,
+        tags: vec!["tech".into()],
+    });
+    let dom_bytes = dom.build_bytes().unwrap();
+    let dom_dir = tmp.join("dom");
+    write_pack(
+        &dom_dir,
+        "dom-long",
+        "domain",
+        200,
+        "log_prob",
+        0.0,
+        &["olex_v2", "long_phrases", "entry_tags"],
+        &dom_bytes,
+        &[1, 2, 3, 4, 7, 10, 12],
+    );
+
+    // 外部补丁包 2（RelativeBoost + 墓碑）：提权 `fang'an`（方案）并墓碑屏蔽旧词 `fan'gan`（反感）
+    let mut patch = OlexV2Builder::new();
+    patch.phrases_2_4.push(BuilderPhraseEntry {
+        syllables: vec!["fang".into(), "an".into()],
+        text: "方案".into(),
+        weight: 800_000,
+        entry_flags: 0,
+        tags: vec!["patch".into()],
+    });
+    patch.tombstones.push(BuilderTombstoneEntry {
+        text: "反感".into(),
+        syllables: Some(vec!["fan".into(), "gan".into()]),
+    });
+    let patch_bytes = patch.build_bytes().unwrap();
+    let patch_dir = tmp.join("patch");
+    write_pack(
+        &patch_dir,
+        "patch-boost",
+        "patch",
+        300,
+        "relative_boost",
+        3.0,
+        &["olex_v2", "tombstones", "entry_tags"],
+        &patch_bytes,
+        &[1, 4, 7, 11, 12],
+    );
+
+    let base_arc = std::sync::Arc::new(base_lex);
+    let mut stack = LexiconStack::from_embedded_v1(base_arc.clone());
+    stack
+        .mount_olp_dir(&dom_dir, Some(OlpLoadMode::Resident), None, 0.0, false, true)
+        .unwrap();
+    stack
+        .mount_olp_dir(&patch_dir, Some(OlpLoadMode::Resident), None, 0.0, false, true)
+        .unwrap();
+    let lq = LexiconQueryEngine::new(&base_arc, Some(&stack));
+
+    // 1. 验证 RelativeBoost 锚定在负对数概率空间，不出现正值量纲爆炸
+    let fang = base_arc.syllable_id("fang").unwrap();
+    let an = base_arc.syllable_id("an").unwrap();
+    let fan = base_arc.syllable_id("fan").unwrap();
+    let gan = base_arc.syllable_id("gan").unwrap();
+    let fang_an_lp = lq.top_phrase_log_prob(&[fang, an]).expect("补丁包方案应可查");
+    assert!(
+        fang_an_lp < 0.0,
+        "RelativeBoost 必须锚定在负对数概率空间，实际：{fang_an_lp}"
+    );
+
+    // 2. 验证高优墓碑在查询与词图切分两端同时屏蔽 `fan'gan`
+    assert!(!lq.has_phrase(&[fan, gan], "反感"));
+    assert!(lq.top_phrase_log_prob(&[fan, gan]).is_none());
+    let (fa_paths, _) = engine.parse_paths_with_query("full_pinyin", "fangan", 0, 3, lq);
+    assert_eq!(path_signature(&fa_paths[0]), "fang'an");
+
+    // 3. 验证 5 字 OLEX v2 长词引导加权词图切分 `xiangongchengshi -> xi'an'gong'cheng'shi`
+    let (long_paths, _) =
+        engine.parse_paths_with_query("full_pinyin", "xiangongchengshi", 0, 3, lq);
+    assert_eq!(
+        path_signature(&long_paths[0]),
+        "xi'an'gong'cheng'shi",
+        "外部 OLP 5 字长词应直接引导切分为 xi'an'gong'cheng'shi，实际：{:?}",
+        long_paths.iter().map(|p| path_signature(p)).collect::<Vec<_>>()
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn full_lattice_adversarial_vowel_chain_stays_within_budget() {
+    let lex = build_test_olex_v1(
+        &[
+            ("a", "啊", 200_000),
+            ("e", "额", 200_000),
+            ("o", "哦", 200_000),
+            ("ai", "爱", 500_000),
+            ("ao", "奥", 300_000),
+            ("ou", "欧", 200_000),
+            ("an", "安", 400_000),
+        ],
+        &[
+            (&["a", "a"], "啊啊", 50_000),
+            (&["e", "e"], "额额", 50_000),
+            (&["o", "o"], "哦哦", 50_000),
+            (&["ai", "a"], "爱啊", 60_000),
+        ],
+    );
+    let engine = PinyinEngine::build(
+        &lex,
+        load_custom_double_pinyin(Path::new("/nonexistent-custom-keymap.json")),
+    );
+    let lq = LexiconQueryEngine::from_lexicon(&lex);
+
+    for raw in [
+        "a".repeat(64),
+        "e".repeat(64),
+        "o".repeat(64),
+        "aoe".repeat(21),
+    ] {
+        let t0 = std::time::Instant::now();
+        let (paths, deltas) = engine.parse_paths_with_query("full_pinyin", &raw, 0, 3, lq);
+        let elapsed = t0.elapsed();
+        assert!(!paths.is_empty(), "病态输入 {raw} 不应返回空路径");
+        assert_eq!(paths.len(), deltas.len());
+        assert!(paths.len() <= 3);
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "病态输入切分耗时超预算：{elapsed:?}"
+        );
+    }
 }

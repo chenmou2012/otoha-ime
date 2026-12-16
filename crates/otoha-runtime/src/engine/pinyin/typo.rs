@@ -6,7 +6,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{ParsedSyllable, PinyinEngine};
-use crate::engine::lexicon::Lexicon;
+use crate::engine::lexicon::LexiconQueryEngine;
 
 /// 触发 1-edit 笔误容错的最小与最大编码字节长度。
 const MIN_TYPO_RAW_LEN: usize = 4;
@@ -22,7 +22,7 @@ impl PinyinEngine {
         raw: &str,
         base: usize,
         max_paths: usize,
-        lex: &Lexicon,
+        query: LexiconQueryEngine<'_>,
     ) -> Option<Vec<Vec<ParsedSyllable>>> {
         let bytes = raw.as_bytes();
         let n = bytes.len();
@@ -42,8 +42,8 @@ impl PinyinEngine {
             }
             buf.swap(i, i + 1);
             if let Ok(edited) = std::str::from_utf8(&buf) {
-                let paths = self.parse_full_pinyin_paths(edited, base, max_paths, lex);
-                if let Some(score) = score_typo_candidate(&paths, base + i, base + i + 2, lex) {
+                let paths = self.parse_full_pinyin_paths(edited, base, max_paths, query);
+                if let Some(score) = score_typo_candidate(&paths, base + i, base + i + 2, query) {
                     let syl_len = paths[0].len();
                     let better = match &best {
                         None => true,
@@ -73,7 +73,7 @@ impl PinyinEngine {
             dedup_buf.extend_from_slice(&bytes[..i + 1]);
             dedup_buf.extend_from_slice(&bytes[i + 2..]);
             if let Ok(edited) = std::str::from_utf8(&dedup_buf) {
-                let mut paths = self.parse_full_pinyin_paths(edited, 0, max_paths, lex);
+                let mut paths = self.parse_full_pinyin_paths(edited, 0, max_paths, query);
                 if !paths.is_empty() {
                     // 将删去索引 `i + 1` 后的字节偏移精确还原到原始 `raw` 字节区间
                     let removed_idx = i + 1;
@@ -94,7 +94,7 @@ impl PinyinEngine {
                         }
                     }
                     if let Some(score) =
-                        score_typo_candidate(&paths, base + i, base + i + 2, lex)
+                        score_typo_candidate(&paths, base + i, base + i + 2, query)
                     {
                         // 去重相比换位给予轻微先验折损，同音节数时优先相邻换位
                         let adjusted = score - 0.25;
@@ -118,12 +118,12 @@ impl PinyinEngine {
     }
 }
 
-/// 校验并打分 1-edit 容错候选：必须至少 2 音节、不超上限，且被编辑音节至少与相邻音节组成一条 OLEX 词库词组。
+/// 校验并打分 1-edit 容错候选：必须至少 2 音节、不超上限，且被编辑音节至少与相邻音节组成一条活跃词库词组。
 fn score_typo_candidate(
     paths: &[Vec<ParsedSyllable>],
     edit_start: usize,
     edit_end: usize,
-    lex: &Lexicon,
+    query: LexiconQueryEngine<'_>,
 ) -> Option<f64> {
     let primary = paths.first()?;
     let n = primary.len();
@@ -131,18 +131,18 @@ fn score_typo_candidate(
         return None;
     }
 
-    // 找到与编辑区间重叠的音节索引范围，要求其中至少一个音节与邻接音节命中 OLEX 词组
+    // 找到与编辑区间重叠的音节索引范围，要求其中至少一个音节与邻接音节命中活跃词库词组
     let mut touched_grounded = false;
     let mut score = 0.0f64;
     for (idx, syl) in primary.iter().enumerate() {
-        let w = lex.top_single_weight(syl.lex_id).max(1) as f64;
-        score += w.ln();
+        let lp = query.top_single_log_prob(syl.lex_id).unwrap_or(-14.0);
+        score += lp;
         let overlaps = syl.start < edit_end && syl.end > edit_start;
         if overlaps {
-            if idx > 0 && lex.has_any_phrase_2(primary[idx - 1].lex_id, syl.lex_id) {
+            if idx > 0 && query.has_any_phrase_2(primary[idx - 1].lex_id, syl.lex_id) {
                 touched_grounded = true;
             }
-            if idx + 1 < n && lex.has_any_phrase_2(syl.lex_id, primary[idx + 1].lex_id) {
+            if idx + 1 < n && query.has_any_phrase_2(syl.lex_id, primary[idx + 1].lex_id) {
                 touched_grounded = true;
             }
         }
@@ -153,9 +153,8 @@ fn score_typo_candidate(
 
     // 累加 2 音节词组对数频次，优先选择自然成词的纠错结果
     for pair in primary.windows(2) {
-        let ids = [pair[0].lex_id, pair[1].lex_id];
-        if let Some(top) = lex.query_phrases(&ids, 1).first() {
-            score += (top.weight.max(1) as f64).ln() * 1.5;
+        if let Some(lp) = query.top_phrase_log_prob(&[pair[0].lex_id, pair[1].lex_id]) {
+            score += (lp + 16.0).max(0.5) * 1.5;
         }
     }
     Some(score)

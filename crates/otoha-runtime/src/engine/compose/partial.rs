@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     engine::{
-        lexicon::Lexicon,
+        lexicon::LexiconQueryEngine,
         neural::Model,
         pinyin::{ParseResult, ParsedSyllable, PinyinEngine},
         tools::ToolCandidate,
@@ -32,7 +32,7 @@ use std::{
 fn collect_double_pinyin_learned_tail(
     prefix_syls: &[String],
     tail_ids: &[u16],
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     idx: &LearningIndex,
     limit: usize,
@@ -83,7 +83,7 @@ pub(super) fn compose_empty_paths(
     req: &ComposeRequest,
     cfg: &RuntimeConfig,
     active_scheme: &str,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     pinyin: &PinyinEngine,
     user_head: Vec<ComposedCandidate>,
     mut tool_cands: Vec<ToolCandidate>,
@@ -115,10 +115,10 @@ pub(super) fn compose_empty_paths(
         let tail_ids = pinyin.collect_tail_syllable_ids(active_scheme, &req.raw);
         if !tail_ids.is_empty() {
             for sid in tail_ids.into_iter().take(12) {
-                for e in lex.single_chars(sid, 4) {
-                    if seen.insert(e.text.to_owned()) {
+                for e in lex.query_single_chars(sid, 4) {
+                    if seen.insert(e.text.clone()) {
                         out.candidates.push(ComposedCandidate {
-                            text: e.text.to_owned(),
+                            text: e.text,
                             comment: String::new(),
                             preedit: req.raw.clone(),
                             start: req.seg_start,
@@ -145,10 +145,10 @@ pub(super) fn compose_empty_paths(
                 let pref_str = &req.raw[..pref_len];
                 let pref_ids = pinyin.collect_tail_syllable_ids(active_scheme, pref_str);
                 for sid in pref_ids.into_iter().take(10) {
-                    for e in lex.single_chars(sid, 4) {
-                        if seen.insert(e.text.to_owned()) {
+                    for e in lex.query_single_chars(sid, 4) {
+                        if seen.insert(e.text.clone()) {
                             out.candidates.push(ComposedCandidate {
-                                text: e.text.to_owned(),
+                                text: e.text,
                                 comment: String::new(),
                                 preedit: pref_str.to_owned(),
                                 start: req.seg_start,
@@ -174,10 +174,10 @@ pub(super) fn compose_empty_paths(
             let first_key = &req.raw[..1];
             let first_ids = pinyin.collect_tail_syllable_ids(active_scheme, first_key);
             for sid in first_ids.into_iter().take(10) {
-                for e in lex.single_chars(sid, 4) {
-                    if seen.insert(e.text.to_owned()) {
+                for e in lex.query_single_chars(sid, 4) {
+                    if seen.insert(e.text.clone()) {
                         out.candidates.push(ComposedCandidate {
-                            text: e.text.to_owned(),
+                            text: e.text,
                             comment: String::new(),
                             preedit: first_key.to_owned(),
                             start: req.seg_start,
@@ -227,7 +227,7 @@ pub(super) fn compose_single_syllable_classic(
     parsed: &ParseResult,
     target_end: usize,
     model: &mut Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
     lru: &mut ComposeLruCache,
@@ -366,7 +366,7 @@ pub(super) fn compose_partial_tail(
     target_end: usize,
     partial_tail_enabled: bool,
     model: &Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     pinyin: &PinyinEngine,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
@@ -463,11 +463,11 @@ pub(super) fn compose_partial_tail(
                     let mut pair_hits: Vec<(u32, String)> = Vec::new();
                     for &tid in tail_ids.iter().take(24) {
                         let syls_vec = [syl0.pinyin.clone(), lex.syllable_str(tid).to_owned()];
-                        for pe in lex.query_phrases(&[syl0.lex_id, tid], 6) {
-                            if rules.is_blocked(&syls_vec, pe.text) {
+                        for (pe, weight) in lex.query_phrases_with_weight(&[syl0.lex_id, tid], 6) {
+                            if rules.is_blocked(&syls_vec, &pe.text) {
                                 continue;
                             }
-                            pair_hits.push((pe.weight, pe.text.to_owned()));
+                            pair_hits.push((weight, pe.text));
                         }
                     }
                     pair_hits.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -586,7 +586,7 @@ pub(super) fn compose_partial_tail(
             let mut cached_items: Vec<ComposedCandidate> = Vec::new();
             if let Some((hyps, paths, end_pos, exact_prefix)) = neural_cached {
                 let second_margin = model.resolve_second_sentence_margin(cfg);
-                let (mut items, _, _, _) = rank_neural_candidates(
+                let (mut items, _, _, _, _) = rank_neural_candidates(
                     &hyps,
                     &paths,
                     lex,

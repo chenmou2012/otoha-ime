@@ -4,7 +4,7 @@
 
 use crate::{
     engine::{
-        lexicon::Lexicon,
+        lexicon::LexiconQueryEngine,
         pinyin::{ParsedSyllable, find_single_split_index},
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
@@ -59,7 +59,7 @@ fn format_sentence_diff_summary(
     alt_text: &str,
     base_path: Option<&[ParsedSyllable]>,
     alt_path: Option<&[ParsedSyllable]>,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
 ) -> String {
     if base_text.is_empty() || alt_text.is_empty() || base_text == alt_text {
         return String::new();
@@ -190,7 +190,7 @@ fn build_path_preedits(paths: &[Vec<ParsedSyllable>]) -> Vec<Vec<String>> {
 pub(super) fn rank_neural_candidates(
     raw_hyps: &[Hypothesis],
     paths: &[Vec<ParsedSyllable>],
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     seg_start: usize,
     target_end: usize,
     is_partial: bool,
@@ -198,7 +198,7 @@ pub(super) fn rank_neural_candidates(
     second_sentence_margin: f32,
     active_sentence_idx: usize,
     allow_hint_display: bool,
-) -> (Vec<ComposedCandidate>, usize, bool, Option<f32>) {
+) -> (Vec<ComposedCandidate>, usize, bool, Option<f32>, Option<usize>) {
     let split_indices: Vec<Option<usize>> = (0..paths.len())
         .map(|pi| {
             if pi == 0 {
@@ -236,7 +236,7 @@ pub(super) fn rank_neural_candidates(
         });
     }
     if hyps.is_empty() {
-        return (Vec::new(), 0, false, None);
+        return (Vec::new(), 0, false, None, None);
     }
 
     let path_preedits = build_path_preedits(paths);
@@ -276,7 +276,7 @@ pub(super) fn rank_neural_candidates(
         });
     }
     if sentences.is_empty() {
-        return (Vec::new(), 0, false, None);
+        return (Vec::new(), 0, false, None, None);
     }
 
     let sentence_count = sentences.len();
@@ -463,7 +463,13 @@ pub(super) fn rank_neural_candidates(
         }
     }
 
-    (items, sentence_count, hint_eligible, top1_margin)
+    (
+        items,
+        sentence_count,
+        hint_eligible,
+        top1_margin,
+        Some(primary.path_index),
+    )
 }
 
 type RankedHomophone = (String, Option<(String, String)>);
@@ -611,7 +617,7 @@ pub(super) fn append_classic_candidates(
     seen: &mut HashSet<String>,
     path: &[ParsedSyllable],
     seg_start: usize,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
     learning: Option<&LearningIndex>,
@@ -623,16 +629,55 @@ pub(super) fn append_classic_candidates(
     let pre = &preedits[0];
     let full_syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
     let now_ts = unix_now_secs();
+    let mut olp_pinned: Vec<ComposedCandidate> = Vec::new();
+    let mut olp_external: Vec<ComposedCandidate> = Vec::new();
 
-    // 1. 精确匹配词条：2..=4 音节融合 OLEX 与已学词条；5..=6 音节补充已学与观察态新词
+    // 1. 精确匹配词条：2..=4 音节融合统一词库栈（含多 OLP 与墓碑屏蔽）与已学词条；5..=32 音节覆盖 OLP 长词与已学新词
     if (2..=4).contains(&path.len()) {
         let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
-        let static_rows: Vec<(String, u32)> = lex
-            .query_phrases(&ids, 20)
-            .into_iter()
-            .filter(|e| !rules.is_blocked(&full_syls, e.text))
-            .map(|e| (e.text.to_owned(), e.weight))
-            .collect();
+        let pre_full = pre.last().cloned().unwrap_or_default();
+        let end_full = path.last().unwrap().end;
+        let mut static_rows: Vec<(String, u32)> = Vec::new();
+        for (entry, weight) in lex.query_phrases_with_weight(&ids, 20) {
+            if rules.is_blocked(&full_syls, &entry.text) {
+                continue;
+            }
+            if entry.pin_top_hint && entry.source_pack_id != "_embedded_base" {
+                if seen.insert(entry.text.clone()) {
+                    olp_pinned.push(ComposedCandidate {
+                        text: entry.text,
+                        comment: String::new(),
+                        preedit: pre_full.clone(),
+                        start: seg_start,
+                        end: end_full,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    });
+                }
+                continue;
+            }
+            if entry.source_pack_id != "_embedded_base" && lex.has_external_olp() {
+                if seen.insert(entry.text.clone()) {
+                    olp_external.push(ComposedCandidate {
+                        text: entry.text,
+                        comment: String::new(),
+                        preedit: pre_full.clone(),
+                        start: seg_start,
+                        end: end_full,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    });
+                }
+                continue;
+            }
+            static_rows.push((entry.text, weight));
+        }
         let ordered = merge_and_rerank_homophones(
             static_rows,
             learning,
@@ -640,8 +685,6 @@ pub(super) fn append_classic_candidates(
             &full_syls,
             true,
         );
-        let pre_full = pre.last().cloned().unwrap_or_default();
-        let end_full = path.last().unwrap().end;
         for (text, learned_meta) in ordered {
             if seen.insert(text.clone()) {
                 let (lpy, lword) = match learned_meta {
@@ -662,33 +705,64 @@ pub(super) fn append_classic_candidates(
                 });
             }
         }
-    } else if (5..=6).contains(&path.len())
-        && let Some(idx) = learning
-    {
+    } else if path.len() >= 5 {
         let pre_full = pre.last().cloned().unwrap_or_default();
         let end_full = path.last().unwrap().end;
-        let full_key = full_syls.join(" ");
-        for rec in idx
-            .lookup_exact_active(&full_key, now_ts)
-            .into_iter()
-            .chain(idx.lookup_exact_observing(&full_key, now_ts))
-        {
-            if rules.is_blocked(&full_syls, &rec.word) {
-                continue;
+        if lex.has_external_olp() && path.len() <= 32 {
+            let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
+            for entry in lex.query_words_by_ids(&ids, 8) {
+                if entry.source_pack_id == "_embedded_base"
+                    || rules.is_blocked(&full_syls, &entry.text)
+                {
+                    continue;
+                }
+                if seen.insert(entry.text.clone()) {
+                    let cand = ComposedCandidate {
+                        text: entry.text,
+                        comment: String::new(),
+                        preedit: pre_full.clone(),
+                        start: seg_start,
+                        end: end_full,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: None,
+                        learned_word: None,
+                    };
+                    if entry.pin_top_hint {
+                        olp_pinned.push(cand);
+                    } else {
+                        olp_external.push(cand);
+                    }
+                }
             }
-            if seen.insert(rec.word.clone()) {
-                out.push(ComposedCandidate {
-                    text: rec.word.clone(),
-                    comment: String::new(),
-                    preedit: pre_full.clone(),
-                    start: seg_start,
-                    end: end_full,
-                    source: "otoha_lex".into(),
-                    underline_bytes: 0,
-                    canonical_text: None,
-                    learned_pinyin_key: Some(rec.pinyin_key.clone()),
-                    learned_word: Some(rec.word.clone()),
-                });
+        }
+        if (5..=6).contains(&path.len())
+            && let Some(idx) = learning
+        {
+            let full_key = full_syls.join(" ");
+            for rec in idx
+                .lookup_exact_active(&full_key, now_ts)
+                .into_iter()
+                .chain(idx.lookup_exact_observing(&full_key, now_ts))
+            {
+                if rules.is_blocked(&full_syls, &rec.word) {
+                    continue;
+                }
+                if seen.insert(rec.word.clone()) {
+                    out.push(ComposedCandidate {
+                        text: rec.word.clone(),
+                        comment: String::new(),
+                        preedit: pre_full.clone(),
+                        start: seg_start,
+                        end: end_full,
+                        source: "otoha_lex".into(),
+                        underline_bytes: 0,
+                        canonical_text: None,
+                        learned_pinyin_key: Some(rec.pinyin_key.clone()),
+                        learned_word: Some(rec.word.clone()),
+                    });
+                }
             }
         }
     }
@@ -703,10 +777,10 @@ pub(super) fn append_classic_candidates(
             let ids: Vec<u16> = path[..len].iter().map(|s| s.lex_id).collect();
             let sub_syls = &full_syls[..len];
             let static_rows: Vec<(String, u32)> = lex
-                .query_phrases(&ids, prefix_limit)
+                .query_phrases_with_weight(&ids, prefix_limit)
                 .into_iter()
-                .filter(|e| !rules.is_blocked(sub_syls, e.text))
-                .map(|e| (e.text.to_owned(), e.weight))
+                .filter(|(e, _)| !rules.is_blocked(sub_syls, &e.text))
+                .map(|(e, w)| (e.text, w))
                 .collect();
             let ordered = merge_and_rerank_homophones(
                 static_rows,
@@ -738,17 +812,17 @@ pub(super) fn append_classic_candidates(
         }
     }
 
-    // 3. 首音节全量单字表（单字完全不参与用户习惯重排，始终保持纯 OLEX 字频顺序）
+    // 3. 首音节全量单字表（统一经 LexiconQueryEngine 查询以兼容多 OLP 与墓碑屏蔽）
     let first_syl = &path[0];
     let first_syl_slice = &full_syls[..1];
     let cap = if path.len() == 1 { 80 } else { 40 };
-    for e in lex.single_chars(first_syl.lex_id, cap) {
-        if rules.is_blocked(first_syl_slice, e.text) {
+    for e in lex.query_single_chars(first_syl.lex_id, cap) {
+        if rules.is_blocked(first_syl_slice, &e.text) {
             continue;
         }
-        if seen.insert(e.text.to_owned()) {
-            out.push(ComposedCandidate {
-                text: e.text.to_owned(),
+        if seen.insert(e.text.clone()) {
+            let cand = ComposedCandidate {
+                text: e.text,
                 comment: String::new(),
                 preedit: pre[0].clone(),
                 start: seg_start,
@@ -758,7 +832,28 @@ pub(super) fn append_classic_candidates(
                 canonical_text: None,
                 learned_pinyin_key: None,
                 learned_word: None,
-            });
+            };
+            if path.len() == 1 && e.pin_top_hint && e.source_pack_id != "_embedded_base" {
+                olp_pinned.push(cand);
+            } else {
+                out.push(cand);
+            }
+        }
+    }
+
+    // 将 OLP 置顶提示词插在用户自定义短语之后、神经首选之前；其余 OLP 精确词条插在神经首选之后第 2 位起
+    if !olp_pinned.is_empty() || !olp_external.is_empty() {
+        let user_prefix_len = out
+            .iter()
+            .take_while(|c| c.source == "otoha_user")
+            .count();
+        let pinned_len = olp_pinned.len();
+        if pinned_len > 0 {
+            out.splice(user_prefix_len..user_prefix_len, olp_pinned);
+        }
+        if !olp_external.is_empty() {
+            let insert_at = (user_prefix_len + pinned_len + 1).min(out.len());
+            out.splice(insert_at..insert_at, olp_external);
         }
     }
 }
@@ -799,11 +894,11 @@ pub(super) fn append_rule_boost_candidates(
     }
 }
 
-/// 当开启繁体中文输出时，将候选文本与下划线字节数按字符长度安全映射为繁体，并保留简体原文供习惯学习归一。
+/// 当开启繁体中文输出时，经统一词库查询引擎（优先活跃 OLP 栈）执行简繁转换并保留简体原文供习惯学习归一。
 pub(super) fn apply_s2t_if_enabled(
     candidates: &mut [ComposedCandidate],
     cfg: &RuntimeConfig,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
 ) {
     if !cfg.traditional_chinese {
         return;
@@ -823,7 +918,7 @@ pub(super) fn apply_s2t_if_enabled(
             }
             c.text[..ul_end].chars().count()
         };
-        let trad = lex.convert_s2t(&c.text);
+        let trad = lex.convert_s2t(&c.text, 0);
         if trad != c.text {
             c.canonical_text = Some(c.text.clone());
         }
@@ -839,7 +934,7 @@ pub(super) fn apply_s2t_if_enabled(
         };
         c.text = trad;
         if !c.comment.is_empty() && c.comment.contains('→') {
-            c.comment = lex.convert_s2t(&c.comment);
+            c.comment = lex.convert_s2t(&c.comment, 0);
         }
     }
 }

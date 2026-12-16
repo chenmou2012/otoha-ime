@@ -18,15 +18,15 @@ pub use cache::{ComposeLruCache, SessionComposeState};
 use assemble::finalize_composed_outcome;
 use decode::{prepare_decode_plan, run_neural_decoding};
 use extensions::{
-    apply_olp_emoji_and_s2t, apply_orp_candidates_hook, apply_orp_decode_bias_to_hypotheses,
-    build_orp_runtime_env, overlay_olp_lexicon_candidates,
+    apply_olp_emoji_overlay, apply_orp_candidates_hook, apply_orp_decode_bias_to_hypotheses,
+    build_orp_runtime_env,
 };
 use partial::{compose_empty_paths, compose_partial_tail, compose_single_syllable_classic};
 use preedit::format_preedit_display;
 
 use crate::{
     engine::{
-        lexicon::{Lexicon, stack::LexiconStack},
+        lexicon::{Lexicon, LexiconQueryEngine, stack::LexiconStack},
         neural::Model,
         pinyin::PinyinEngine,
         rules::{OrpRuleStack, OrpSegmentInput, OrpSegmentOutput},
@@ -212,15 +212,16 @@ pub fn run_compose_with_extensions(
         }
     }
 
-    // 3. 拼音/双拼切分（含未完尾段识别、全拼简码/混拼词图还音与最长前缀恢复）
-    let parsed = pinyin.parse_with_tail(
+    // 3. 统一词库查询引擎（透明管理单层 OLEX v1 与多层 OLP 词库栈）+ 拼音/双拼切分
+    let lex_query = LexiconQueryEngine::new(lex, lexicon_stack.map(Arc::as_ref));
+    let parsed = pinyin.parse_with_tail_with_query(
         &active_scheme,
         &req.raw,
         req.seg_start,
         cfg.max_segmentation_paths,
         1,
         abbr_enabled,
-        lex,
+        lex_query,
     );
     let is_double_pinyin = pinyin.is_double_pinyin(&active_scheme);
 
@@ -287,7 +288,7 @@ pub fn run_compose_with_extensions(
             is_double_pinyin,
             private,
             model,
-            lex,
+            lex_query,
             pinyin,
             rules,
             learning,
@@ -309,7 +310,7 @@ pub fn run_compose_with_extensions(
             req,
             cfg,
             &active_scheme,
-            lex,
+            lex_query,
             pinyin,
             user_head,
             tool_cands,
@@ -340,7 +341,7 @@ pub fn run_compose_with_extensions(
             &parsed,
             target_end,
             model,
-            lex,
+            lex_query,
             rules,
             policy,
             lru,
@@ -351,21 +352,8 @@ pub fn run_compose_with_extensions(
             start,
             &mut out,
         );
-        if let Some(ls) = lexicon_stack {
-            let mut seen: HashSet<String> =
-                out.candidates.iter().map(|c| c.text.clone()).collect();
-            let syl_refs: Vec<&str> = orp_seg_syllables.iter().map(String::as_str).collect();
-            let preedit = orp_seg_syllables.join(" ");
-            overlay_olp_lexicon_candidates(
-                &mut out.candidates,
-                &mut seen,
-                &syl_refs,
-                &preedit,
-                req.seg_start,
-                target_end,
-                ls,
-            );
-            apply_olp_emoji_and_s2t(&mut out.candidates, cfg, ls);
+        if lex_query.has_external_olp() {
+            apply_olp_emoji_overlay(&mut out.candidates, cfg, lex_query);
         }
         if !orp_direct_cands.is_empty() {
             let mut seen: HashSet<String> =
@@ -429,7 +417,7 @@ pub fn run_compose_with_extensions(
             target_end,
             partial_tail_enabled,
             model,
-            lex,
+            lex_query,
             pinyin,
             rules,
             policy,
@@ -463,7 +451,7 @@ pub fn run_compose_with_extensions(
         cfg,
         private,
         model,
-        lex,
+        lex_query,
         pinyin,
         learning,
         session,
@@ -505,31 +493,14 @@ pub fn run_compose_with_extensions(
         &decode,
         user_head,
         tool_cands,
-        lex,
+        lex_query,
         rules,
         policy,
         learning,
         &mut out,
     );
-    if let Some(ls) = lexicon_stack
-        && !decode.final_paths.is_empty()
-    {
-        let mut seen: HashSet<String> = out.candidates.iter().map(|c| c.text.clone()).collect();
-        let syl_strs: Vec<&str> = decode.final_paths[0]
-            .iter()
-            .map(|s| s.pinyin.as_str())
-            .collect();
-        let preedit = syl_strs.join(" ");
-        overlay_olp_lexicon_candidates(
-            &mut out.candidates,
-            &mut seen,
-            &syl_strs,
-            &preedit,
-            req.seg_start,
-            decode.final_end,
-            ls,
-        );
-        apply_olp_emoji_and_s2t(&mut out.candidates, cfg, ls);
+    if lex_query.has_external_olp() && !decode.final_paths.is_empty() {
+        apply_olp_emoji_overlay(&mut out.candidates, cfg, lex_query);
     }
     if !orp_direct_cands.is_empty() {
         let mut seen: HashSet<String> = out.candidates.iter().map(|c| c.text.clone()).collect();

@@ -3,7 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{ParsedSyllable, PinyinEngine};
-use crate::engine::lexicon::Lexicon;
+use crate::engine::lexicon::LexiconQueryEngine;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -170,13 +170,13 @@ impl PinyinEngine {
             .collect()
     }
 
-    /// 基于 OLEX 声母倒排索引与归一化负对数概率 Viterbi 将简码/混拼还原为 Top-K 完整音节路径。
+    /// 基于统一词库查询引擎与归一化负对数概率 Viterbi 将简码/混拼还原为 Top-K 完整音节路径。
     pub(super) fn restore_full_pinyin_paths(
         &self,
         raw: &str,
         base: usize,
         max_paths: usize,
-        lex: &Lexicon,
+        query: LexiconQueryEngine<'_>,
     ) -> Option<RestoredPaths> {
         let token_seqs = self.tokenize_abbr_dag(raw, base, 4);
         if token_seqs.is_empty() {
@@ -184,8 +184,7 @@ impl PinyinEngine {
         }
 
         const NODE_BEAM: usize = 8;
-        let log_z_single = lex.log_z_single();
-        let log_z_phrase = lex.log_z_phrase();
+        let log_z_phrase = query.log_z_phrase();
 
         struct RestoredCand {
             score: f64,
@@ -218,16 +217,17 @@ impl PinyinEngine {
                         sub[k] = (tokens[i + k].text.as_str(), tokens[i + k].is_full);
                     }
                     let allow_last_expand = i + span == l;
-                    let groups = lex.query_abbr_syllable_groups(&sub[..span], allow_last_expand, 8);
+                    let groups = query.query_abbr_syllable_groups(&sub[..span], allow_last_expand, 8);
                     for g in groups {
-                        let edge_score = (g.max_weight.max(1) as f64).ln()
-                            - log_z_phrase
-                            - 2.5 * (g.full_expanded_count as f64);
+                        let base_lp = query
+                            .top_phrase_log_prob(&g.syl_ids)
+                            .unwrap_or_else(|| (g.max_weight.max(1) as f64).ln() - log_z_phrase);
+                        let edge_score = base_lp - 2.5 * (g.full_expanded_count as f64);
                         let mut seg_syls = Vec::with_capacity(span);
                         for k in 0..span {
                             let lex_id = g.syl_ids[k];
                             seg_syls.push(ParsedSyllable {
-                                pinyin: lex.syllable_str(lex_id).to_owned(),
+                                pinyin: query.syllable_str(lex_id).to_owned(),
                                 lex_id,
                                 start: tokens[i + k].start,
                                 end: tokens[i + k].end,
@@ -246,10 +246,10 @@ impl PinyinEngine {
                 let tok = &tokens[i];
                 if tok.is_full && tok.text.len() >= 2 {
                     if let Some(&lex_id) = self.full_syl_to_id.get(&tok.text) {
-                        let w = lex.top_single_weight(lex_id).max(1) as f64;
-                        let edge_score = w.ln() - log_z_single - 2.0;
+                        let lp = query.top_single_log_prob(lex_id).unwrap_or(-14.0);
+                        let edge_score = lp - 2.0;
                         let syl = ParsedSyllable {
-                            pinyin: lex.syllable_str(lex_id).to_owned(),
+                            pinyin: query.syllable_str(lex_id).to_owned(),
                             lex_id,
                             start: tok.start,
                             end: tok.end,
@@ -263,10 +263,10 @@ impl PinyinEngine {
                     }
                 } else if let Some(cands) = self.full_prefix_completions.get(&tok.text) {
                     for &lex_id in cands.iter().take(3) {
-                        let w = lex.top_single_weight(lex_id).max(1) as f64;
-                        let edge_score = w.ln() - log_z_single - 5.5;
+                        let lp = query.top_single_log_prob(lex_id).unwrap_or(-14.0);
+                        let edge_score = lp - 5.5;
                         let syl = ParsedSyllable {
-                            pinyin: lex.syllable_str(lex_id).to_owned(),
+                            pinyin: query.syllable_str(lex_id).to_owned(),
                             lex_id,
                             start: tok.start,
                             end: tok.end,

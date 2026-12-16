@@ -3,6 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 //! 双拼方案在加载或热切换时编译为 27×27 查找表，同时为 Studio 键位速查图提供单一事实来源。
 
+mod full_lattice;
 mod lattice;
 mod schemes;
 mod typo;
@@ -15,10 +16,10 @@ pub use schemes::{
     default_custom_keymap_path, load_custom_double_pinyin, save_custom_double_pinyin,
 };
 
-use crate::engine::lexicon::Lexicon;
+use crate::engine::lexicon::{Lexicon, LexiconQueryEngine};
 use lattice::EmptyHelper;
 use schemes::key_to_slot;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// 切分出的单个音节片段。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,7 +343,7 @@ impl PinyinEngine {
             .unwrap_or_default()
     }
 
-    /// 对原始编码串执行完整多路径切分（支持全拼与全部 7+1 双拼方案）。
+    /// 对原始编码串执行完整多路径切分（单层 `OLEX v1` 兼容包装，内部委派至 `LexiconQueryEngine`）。
     pub fn parse_paths(
         &self,
         scheme: &str,
@@ -351,14 +352,34 @@ impl PinyinEngine {
         max_paths: usize,
         lex: &Lexicon,
     ) -> Vec<Vec<ParsedSyllable>> {
+        self.parse_paths_with_query(
+            scheme,
+            raw,
+            base,
+            max_paths,
+            LexiconQueryEngine::from_lexicon(lex),
+        )
+        .0
+    }
+
+    /// 经由统一词库查询引擎执行完整多路径切分，同时返回各路径相对首路径的词图对数先验差（`<= 0.0`）。
+    pub fn parse_paths_with_query(
+        &self,
+        scheme: &str,
+        raw: &str,
+        base: usize,
+        max_paths: usize,
+        query: LexiconQueryEngine<'_>,
+    ) -> (Vec<Vec<ParsedSyllable>>, Vec<f32>) {
         let max_paths = max_paths.clamp(1, 4);
         if raw.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         if let Some(dp) = self.double_tables.get(scheme) {
-            return self.parse_double_pinyin_paths(dp, raw, base, max_paths, lex);
+            let paths = self.parse_double_pinyin_paths(dp, raw, base, max_paths, query.base());
+            return (paths, Vec::new());
         }
-        self.parse_full_pinyin_paths(raw, base, max_paths, lex)
+        self.segment_full_pinyin_top_k(raw, base, max_paths, query)
     }
 
     /// 双拼切分：每两键严格对应一个音节（允许 `'` 显式分隔），重码音节自动展开为备选路径。
@@ -431,139 +452,18 @@ impl PinyinEngine {
         out
     }
 
-    /// 全拼逆向动态规划多路径切分（支持 `'` 隔音符与二字词防误拆守卫）。
-    fn parse_full_pinyin_paths(
+    /// 全拼加权词图多路径切分包装（供内部 1-edit 笔误容错复用）。
+    pub(super) fn parse_full_pinyin_paths(
         &self,
         raw: &str,
         base: usize,
         max_paths: usize,
-        lex: &Lexicon,
+        query: LexiconQueryEngine<'_>,
     ) -> Vec<Vec<ParsedSyllable>> {
-        let bytes = raw.as_bytes();
-        let n = bytes.len();
-        if n == 0 || n > 256 || !bytes.iter().all(|&b| b.is_ascii_lowercase() || b == b'\'') {
-            return Vec::new();
-        }
-        let mut dp: Vec<Vec<Vec<ParsedSyllable>>> = vec![Vec::new(); n + 1];
-        dp[n] = vec![Vec::new()];
-
-        let dp_cap = (max_paths * 3).max(6);
-        for pos in (0..n).rev() {
-            if bytes[pos] == b'\'' {
-                dp[pos] = dp[pos + 1].clone();
-                continue;
-            }
-            struct Cand {
-                len: usize,
-                edge_order: usize,
-                suf_order: usize,
-                path: Vec<ParsedSyllable>,
-            }
-            let mut cands: Vec<Cand> = Vec::new();
-            let max_end = (pos + 6).min(n);
-            let mut edge_order = 0usize;
-            // 逆序优先匹配最长合法音节，减少短音节拆分歧义。
-            for end in (pos + 1..=max_end).rev() {
-                let seg = &raw[pos..end];
-                if seg.contains('\'') {
-                    continue;
-                }
-                let Some(&lex_id) = self.full_syl_to_id.get(seg) else {
-                    continue;
-                };
-                if dp[end].is_empty() {
-                    continue;
-                }
-                let head = ParsedSyllable {
-                    pinyin: lex.syllable_str(lex_id).to_owned(),
-                    lex_id,
-                    start: pos + base,
-                    end: end + base,
-                };
-                for (si, suf) in dp[end].iter().enumerate() {
-                    if suf.len() + 1 > 64 {
-                        continue;
-                    }
-                    let mut path = Vec::with_capacity(suf.len() + 1);
-                    path.push(head.clone());
-                    path.extend_from_slice(suf);
-                    cands.push(Cand {
-                        len: path.len(),
-                        edge_order,
-                        suf_order: si,
-                        path,
-                    });
-                }
-                edge_order += 1;
-            }
-            if cands.is_empty() {
-                continue;
-            }
-            cands.sort_by(|a, b| {
-                (a.len, a.edge_order, a.suf_order).cmp(&(b.len, b.edge_order, b.suf_order))
-            });
-            let min_len = cands[0].len;
-            let mut kept = Vec::new();
-            let mut seen: HashSet<String> = HashSet::new();
-            for c in cands {
-                if c.len > min_len + 1 {
-                    break;
-                }
-                let sig = path_signature(&c.path);
-                if seen.insert(sig) {
-                    kept.push(c.path);
-                    if kept.len() >= dp_cap {
-                        break;
-                    }
-                }
-            }
-            dp[pos] = kept;
-        }
-
-        if dp[0].is_empty() {
-            return Vec::new();
-        }
-        let raw_paths = &dp[0];
-        let base_path = &raw_paths[0];
-        let base_len = base_path.len();
-        let mut result = vec![base_path.clone()];
-
-        for cand in raw_paths.iter().skip(1) {
-            if result.len() >= max_paths {
-                break;
-            }
-            if cand.len() == base_len {
-                result.push(cand.clone());
-                continue;
-            }
-            if base_len > 14 || cand.len() != base_len + 1 {
-                continue;
-            }
-            // 保护合法二字词（如 `jintian` -> 「今天」）不被误拆成 3 音节（`jin ti an`）
-            if base_len == 2 && lex.has_any_phrase_2(base_path[0].lex_id, base_path[1].lex_id) {
-                continue;
-            }
-            let Some(split_idx) = find_single_split_index(base_path, cand) else {
-                continue;
-            };
-            let s2 = cand[split_idx + 1].pinyin.as_str();
-            if s2 == "o" || s2 == "a" {
-                continue;
-            }
-            if !lex.has_any_phrase_2(cand[split_idx].lex_id, cand[split_idx + 1].lex_id) {
-                continue;
-            }
-            result.push(cand.clone());
-        }
-        result
+        self.segment_full_pinyin_top_k(raw, base, max_paths, query).0
     }
 
-
-    /// 四级优先级切分（含未完尾段检测、全拼简码/混拼词图还音与最长前缀恢复）：
-    /// 1. 优先标准完整切分（纯全拼 / 双拼，零改动）；
-    /// 2. 其次分离末尾单个合法未完声母/半音节（日常全拼输入中途走零推理快路径）；
-    /// 3. 仅在全拼且启用 `abbr_enabled` 时尝试词图还音（整串及末尾误敲回退）；
-    /// 4. 最后回退保留最长有效前缀，避免候选栏闪烁消失。
+    /// 四级优先级切分（单层 `OLEX v1` 兼容包装，内部委派至 `parse_with_tail_with_query`）。
     #[allow(clippy::too_many_arguments)]
     pub fn parse_with_tail(
         &self,
@@ -575,8 +475,36 @@ impl PinyinEngine {
         abbr_enabled: bool,
         lex: &Lexicon,
     ) -> ParseResult {
+        self.parse_with_tail_with_query(
+            scheme,
+            raw,
+            base,
+            max_paths,
+            min_partial_syllables,
+            abbr_enabled,
+            LexiconQueryEngine::from_lexicon(lex),
+        )
+    }
+
+    /// 四级优先级切分（含加权词图全拼切分、未完尾段检测、全拼简码/混拼词图还音与最长前缀恢复）：
+    /// 1. 优先标准完整切分（全拼走加权词图 A* Top-K，双拼保持精确双键查表）；
+    /// 2. 其次分离末尾单个合法未完声母/半音节（日常全拼输入中途走零推理快路径）；
+    /// 3. 仅在全拼且启用 `abbr_enabled` 时尝试词图还音（整串及末尾误敲回退）；
+    /// 4. 最后回退保留最长有效前缀，避免候选栏闪烁消失。
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_with_tail_with_query(
+        &self,
+        scheme: &str,
+        raw: &str,
+        base: usize,
+        max_paths: usize,
+        min_partial_syllables: usize,
+        abbr_enabled: bool,
+        query: LexiconQueryEngine<'_>,
+    ) -> ParseResult {
         // 优先级 1：标准完整切分
-        let full = self.parse_paths(scheme, raw, base, max_paths, lex);
+        let (full, full_priors) =
+            self.parse_paths_with_query(scheme, raw, base, max_paths, query);
         if !full.empty_or_none() {
             return ParseResult {
                 paths: full,
@@ -584,7 +512,7 @@ impl PinyinEngine {
                 partial_end: base + raw.len(),
                 restored: false,
                 raw_tokens: Vec::new(),
-                path_prior_deltas: Vec::new(),
+                path_prior_deltas: full_priors,
             };
         }
 
@@ -606,7 +534,8 @@ impl PinyinEngine {
             if self.collect_tail_syllable_ids(scheme, tail).is_empty() {
                 continue;
             }
-            let prefix_paths = self.parse_paths(scheme, &raw[..split], base, max_paths, lex);
+            let (prefix_paths, prefix_priors) =
+                self.parse_paths_with_query(scheme, &raw[..split], base, max_paths, query);
             if let Some(first) = prefix_paths.first()
                 && first.len() >= min_partial_syllables
             {
@@ -616,21 +545,19 @@ impl PinyinEngine {
                     partial_end: base + split,
                     restored: false,
                     raw_tokens: Vec::new(),
-                    path_prior_deltas: Vec::new(),
+                    path_prior_deltas: prefix_priors,
                 };
             }
         }
 
         // 优先级 3：全拼简码与简全混拼两级词图还音 + 全拼高频笔误 1-edit 容错回退（严格不影响双拼方案）
-        // 规则：先试词图还音，若失败或 1-edit 笔误容错产出严格更少的完整音节数（如 `zhognwen` 4段->2音节），
-        // 则采用 1-edit 纠错；同音节数时优先保留合法简拼（如 `jtian` -> `jin tian` 不被 `ji tan` 抢占）。
         if !self.is_double_pinyin(scheme) {
             let restored = if abbr_enabled {
-                self.restore_full_pinyin_paths(raw, base, max_paths, lex)
+                self.restore_full_pinyin_paths(raw, base, max_paths, query)
             } else {
                 None
             };
-            let typo_paths = self.try_typo_1edit_paths(raw, base, max_paths, lex);
+            let typo_paths = self.try_typo_1edit_paths(raw, base, max_paths, query);
             if let Some(tp) = typo_paths {
                 let typo_beats_restored = match &restored {
                     None => true,
@@ -665,7 +592,7 @@ impl PinyinEngine {
                         continue;
                     }
                     if let Some((paths, raw_tokens, path_prior_deltas)) =
-                        self.restore_full_pinyin_paths(&raw[..split], base, max_paths, lex)
+                        self.restore_full_pinyin_paths(&raw[..split], base, max_paths, query)
                     {
                         return ParseResult {
                             paths,
@@ -688,7 +615,8 @@ impl PinyinEngine {
             if self.is_double_pinyin(scheme) && split % 2 != 0 && !raw[..split].contains('\'') {
                 continue;
             }
-            let prefix_paths = self.parse_paths(scheme, &raw[..split], base, max_paths, lex);
+            let (prefix_paths, prefix_priors) =
+                self.parse_paths_with_query(scheme, &raw[..split], base, max_paths, query);
             if let Some(first) = prefix_paths.first()
                 && first.len() >= min_partial_syllables
             {
@@ -698,7 +626,7 @@ impl PinyinEngine {
                     partial_end: base + split,
                     restored: false,
                     raw_tokens: Vec::new(),
-                    path_prior_deltas: Vec::new(),
+                    path_prior_deltas: prefix_priors,
                 };
             }
         }

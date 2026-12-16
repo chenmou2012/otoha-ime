@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     engine::{
-        lexicon::Lexicon,
+        lexicon::LexiconQueryEngine,
         neural::{Model, merge_multi_path_hypotheses_with_penalty},
         pinyin::{ParsedSyllable, PinyinEngine},
     },
@@ -100,7 +100,7 @@ fn decode_continuing_suffix(
     cfg: &RuntimeConfig,
     no_cache: bool,
     model: &mut Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     pinyin: &PinyinEngine,
     learning: Option<&LearningIndex>,
     session: &mut SessionComposeState,
@@ -123,7 +123,7 @@ fn decode_continuing_suffix(
         return rem;
     }
 
-    let all_parsed = pinyin.parse_with_tail(
+    let all_parsed = pinyin.parse_with_tail_with_query(
         active_scheme,
         &req.full_raw,
         0,
@@ -252,8 +252,18 @@ fn decode_full_multipath(
         Duration::from_millis(35)
     };
 
+    /// 标准全拼中，当备选切分相对主路径的词图对数先验差达到该阈值及以上时，
+    /// 认为两条切分势均力敌，放行旧版 `mp_threshold` 早停剪枝，交由 V2 神经主模型结合上下文定音。
+    const NEAR_TIE_PRIOR_DELTA: f32 = -1.5;
+
     for (idx, alt) in plan.active_paths.iter().skip(1).take(max_extra).enumerate() {
-        if alt.len() > primary_len && primary_score >= mp_threshold {
+        let alt_prior_delta = plan
+            .prior_deltas
+            .get(idx + 1)
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY);
+        let near_tie_split = !plan.use_prior_fusion && alt_prior_delta >= NEAR_TIE_PRIOR_DELTA;
+        if alt.len() > primary_len && primary_score >= mp_threshold && !near_tie_split {
             continue;
         }
         let alt_budget = if idx == 0 {
@@ -321,7 +331,7 @@ pub(super) fn run_neural_decoding(
     cfg: &RuntimeConfig,
     private: bool,
     model: &mut Model,
-    lex: &Lexicon,
+    lex: LexiconQueryEngine<'_>,
     pinyin: &PinyinEngine,
     learning: Option<&LearningIndex>,
     session: &mut SessionComposeState,

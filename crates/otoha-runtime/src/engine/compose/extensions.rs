@@ -6,7 +6,7 @@
 
 use crate::{
     engine::{
-        lexicon::stack::LexiconStack,
+        lexicon::{LexiconQueryEngine, stack::LexiconStack},
         rules::{
             OrpCandidateFlags, OrpCandidateSnapshot, OrpDecodeBiasPlan, OrpRuleStack,
             OrpRuntimeEnv,
@@ -216,6 +216,49 @@ pub fn overlay_olp_lexicon_candidates(
     if !normal.is_empty() {
         let insert_at = (user_prefix_len + pinned_len + 1).min(candidates.len());
         candidates.splice(insert_at..insert_at, normal);
+    }
+}
+
+/// 当启用 Emoji 联想时，经由统一词库查询引擎（优先活跃 OLP 栈）为首候选叠加 Emoji 候选。
+///
+/// 注：经典词条融合（含置顶与长词）与简繁转换均已由 `LexiconQueryEngine` 在 `ranker` 阶段单次完成，
+/// 此处仅补充 OLP Emoji 联想，避免重复查栈。
+pub fn apply_olp_emoji_overlay(
+    candidates: &mut Vec<ComposedCandidate>,
+    cfg: &RuntimeConfig,
+    lex: LexiconQueryEngine<'_>,
+) {
+    if cfg.tools_enabled.emoji
+        && let Some(first) = candidates.first().cloned()
+        && first.text.chars().count() <= 4
+    {
+        let existing: HashSet<String> = candidates.iter().map(|c| c.text.clone()).collect();
+        let mut to_add = Vec::new();
+        for em in lex.lookup_emoji(&first.text) {
+            if !existing.contains(&em) {
+                to_add.push(ComposedCandidate {
+                    text: em,
+                    comment: first.text.clone(),
+                    preedit: first.preedit.clone(),
+                    start: first.start,
+                    end: first.end,
+                    source: "otoha_emoji".into(),
+                    underline_bytes: 0,
+                    canonical_text: None,
+                    learned_pinyin_key: None,
+                    learned_word: None,
+                });
+                if to_add.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        if !to_add.is_empty() {
+            let insert_at = 1.min(candidates.len());
+            for (i, item) in to_add.into_iter().enumerate() {
+                candidates.insert(insert_at + i, item);
+            }
+        }
     }
 }
 
