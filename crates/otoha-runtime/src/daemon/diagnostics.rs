@@ -286,9 +286,8 @@ pub fn build_diagnostics(shared: &RuntimeState) -> Value {
             "title": "输入方案与切分器",
             "status": "ok",
             "detail": format!(
-                "当前方案：{} · 模糊音：{} · 繁体输出：{}",
+                "当前方案：{} · 繁体输出：{}",
                 cfg.input_scheme,
-                if cfg.fuzzy_pinyin.is_active() { "已开启" } else { "关闭" },
                 if cfg.traditional_chinese { "开启" } else { "关闭" }
             ),
             "hint": ""

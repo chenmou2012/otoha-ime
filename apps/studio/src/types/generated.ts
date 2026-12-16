@@ -5,8 +5,6 @@ export const TRACE_CONSENT_MANIFEST_VERSION = 1;
 
 export type BracePunctMode = "corner" | "double_corner" | "halfwidth";
 
-export type FuzzyPinyinConfig = { enabled: boolean, z_zh: boolean, c_ch: boolean, s_sh: boolean, n_l: boolean, r_l: boolean, f_h: boolean, an_ang: boolean, en_eng: boolean, in_ing: boolean, ian_iang: boolean, uan_uang: boolean, };
-
 export type ToolsConfig = { datetime: boolean, uuid: boolean, calculator: boolean, unicode: boolean, emoji: boolean, lunar: boolean, converter: boolean, random: boolean, symbols: boolean, };
 
 export type UpdaterConfig = { 
@@ -117,7 +115,7 @@ effective_inference_backend: string,
 /**
  * 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
  */
-input_scheme: string, fuzzy_pinyin: FuzzyPinyinConfig, 
+input_scheme: string, 
 /**
  * 束搜索宽度：`0` 表示自动跟随当前模型清单推荐值（清单缺省时回落 `5`），`1..=16` 为用户手动覆写。
  */
@@ -259,7 +257,7 @@ rule_pack_settings: Record<string, Record<string, unknown>>,
  */
 updater: UpdaterConfig, };
 
-export type ConfigPatch = { enabled?: boolean, inference_backend?: string, input_scheme?: string, fuzzy_pinyin?: FuzzyPinyinConfig, beam_width?: number, beam_prune_gap?: number, beam_prune_gap_auto?: boolean, max_segmentation_paths?: number, second_sentence_margin?: number, second_sentence_margin_auto?: boolean, max_word_candidates?: number, partial_completion_enabled?: boolean, abbr_pinyin_enabled?: boolean, sentence_cycle_key?: "tab" | "grave" | "off", sentence_cycle_diff_badge?: boolean, sentence_cycle_hint_margin?: number, sentence_cycle_hint_delay_ms?: number, traditional_chinese?: boolean, punct_auto_commit?: boolean, punct_auto_commit_keys?: Array<string>, smart_number_punct?: boolean, comma_period_paging?: boolean, select_char_brackets?: boolean, brace_punct_mode?: BracePunctMode, candidate_nav_mode?: "horizontal" | "vertical", candidate_page_size?: number, inline_preedit?: boolean, candidate_underline?: boolean, tools_enabled?: ToolsConfig, stats_enabled?: boolean, learning_enabled?: boolean, context_disambiguation_enabled?: boolean, privacy_mode?: boolean, auto_app_mode_enabled?: boolean, app_mode_overrides?: Record<string, "zh" | "en">, excluded_apps?: Array<string>, stats_excluded_apps?: Array<string>, trace_capture?: TraceCaptureConfigPatch, enabled_lexicon_packs?: Array<string>, enabled_rule_packs?: Array<string>, rule_pack_settings?: Record<string, Record<string, unknown>>, updater?: UpdaterConfigPatch, };
+export type ConfigPatch = { enabled?: boolean, inference_backend?: string, input_scheme?: string, beam_width?: number, beam_prune_gap?: number, beam_prune_gap_auto?: boolean, max_segmentation_paths?: number, second_sentence_margin?: number, second_sentence_margin_auto?: boolean, max_word_candidates?: number, partial_completion_enabled?: boolean, abbr_pinyin_enabled?: boolean, sentence_cycle_key?: "tab" | "grave" | "off", sentence_cycle_diff_badge?: boolean, sentence_cycle_hint_margin?: number, sentence_cycle_hint_delay_ms?: number, traditional_chinese?: boolean, punct_auto_commit?: boolean, punct_auto_commit_keys?: Array<string>, smart_number_punct?: boolean, comma_period_paging?: boolean, select_char_brackets?: boolean, brace_punct_mode?: BracePunctMode, candidate_nav_mode?: "horizontal" | "vertical", candidate_page_size?: number, inline_preedit?: boolean, candidate_underline?: boolean, tools_enabled?: ToolsConfig, stats_enabled?: boolean, learning_enabled?: boolean, context_disambiguation_enabled?: boolean, privacy_mode?: boolean, auto_app_mode_enabled?: boolean, app_mode_overrides?: Record<string, "zh" | "en">, excluded_apps?: Array<string>, stats_excluded_apps?: Array<string>, trace_capture?: TraceCaptureConfigPatch, enabled_lexicon_packs?: Array<string>, enabled_rule_packs?: Array<string>, rule_pack_settings?: Record<string, Record<string, unknown>>, updater?: UpdaterConfigPatch, };
 
 export type LearnedEntry = { pinyin_key: string, word: string, abbr_key: string, explicit_count: number, default_count: number, required_count: number, reject_count: number, consecutive_rejects: number, 
 /**

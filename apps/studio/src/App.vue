@@ -510,7 +510,6 @@ onBeforeUnmount(() => {
             :saving="saving"
             :online="runtime.online.value"
             @select-scheme="runtime.handleSelectScheme"
-            @update-fuzzy="runtime.handleUpdateFuzzy"
             @toggle-abbr-pinyin="
               (v) =>
                 runtime.patchConfig(

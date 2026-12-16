@@ -1,4 +1,4 @@
-//! 端到端 Compose IPC、热切方案、模糊音、简繁切换、自定义短语与自适应剪枝集成测试。
+//! 端到端 Compose IPC、热切方案、简繁切换、自定义短语与自适应剪枝集成测试。
 //!
 //! 许可证：GPL-3.0-or-later
 #![cfg(unix)]
@@ -23,7 +23,7 @@ fn repo_root() -> PathBuf {
 
 #[test]
 #[cfg(unix)]
-fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
+fn compose_schemes_s2t_tools_and_pruning_e2e() {
     let root = repo_root();
     let model = std::env::var_os("OTOHA_TEST_OMP_MODEL")
         .filter(|v| !v.is_empty())
@@ -274,21 +274,20 @@ fn compose_schemes_fuzzy_s2t_tools_and_pruning_e2e() {
     }));
     assert_eq!(r3["candidates"][0]["text"], "明天");
 
-    // 4. 切回全拼 + 开启模糊音 z/zh：zongguo -> 中国
+    // 4. 切回全拼：zhongguo -> 中国
     let _ = call(json!({
         "type": "update_config",
         "patch": {
-            "input_scheme": "full_pinyin",
-            "fuzzy_pinyin": { "enabled": true, "z_zh": true }
+            "input_scheme": "full_pinyin"
         }
     }));
     let r4 = call(json!({
         "type": "compose", "version": 1, "session": 1, "request": 4,
-        "raw": "zongguo", "seg_start": 0, "confirmed": "", "full_raw": "zongguo",
+        "raw": "zhongguo", "seg_start": 0, "confirmed": "", "full_raw": "zhongguo",
         "cycle_index": 0, "allow_hint": false, "client_config_version": 0
     }));
     assert_eq!(r4["candidates"][0]["text"], "中国");
-    assert_eq!(r4["display_preedit"], "zong'guo");
+    assert_eq!(r4["display_preedit"], "zhong'guo");
 
     // 5. 繁体中文实时输出
     let _ = call(json!({"type": "update_config", "patch": {"traditional_chinese": true}}));

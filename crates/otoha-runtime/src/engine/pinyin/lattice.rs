@@ -3,7 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{ParsedSyllable, PinyinEngine};
-use crate::{engine::lexicon::Lexicon, storage::config::FuzzyPinyinConfig};
+use crate::engine::lexicon::Lexicon;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -176,7 +176,6 @@ impl PinyinEngine {
         raw: &str,
         base: usize,
         max_paths: usize,
-        fuzzy: Option<&FuzzyPinyinConfig>,
         lex: &Lexicon,
     ) -> Option<RestoredPaths> {
         let token_seqs = self.tokenize_abbr_dag(raw, base, 4);
@@ -219,12 +218,7 @@ impl PinyinEngine {
                         sub[k] = (tokens[i + k].text.as_str(), tokens[i + k].is_full);
                     }
                     let allow_last_expand = i + span == l;
-                    let groups = lex.query_abbr_syllable_groups(
-                        &sub[..span],
-                        allow_last_expand,
-                        fuzzy,
-                        8,
-                    );
+                    let groups = lex.query_abbr_syllable_groups(&sub[..span], allow_last_expand, 8);
                     for g in groups {
                         let edge_score = (g.max_weight.max(1) as f64).ln()
                             - log_z_phrase

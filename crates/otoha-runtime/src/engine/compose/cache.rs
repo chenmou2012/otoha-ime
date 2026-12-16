@@ -1,11 +1,10 @@
-//! 组句会话级缓存、推理 LRU 缓存与模糊音配置指纹掩码。
+//! 组句会话级缓存与推理 LRU 缓存。
 //!
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
     engine::pinyin::ParsedSyllable,
     protocol::Hypothesis,
-    storage::config::RuntimeConfig,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -157,8 +156,8 @@ impl SessionComposeState {
     }
 }
 
-/// 跨会话推理 LRU 缓存键（包含模糊音指纹、习惯势能指纹、前文规范指纹、音节序列与可选前缀）。
-pub type PredictCacheKey = (u64, u64, u64, Vec<String>, Option<String>);
+/// 跨会话推理 LRU 缓存键（包含习惯势能指纹、前文规范指纹、音节序列与可选前缀）。
+pub type PredictCacheKey = (u64, u64, Vec<String>, Option<String>);
 
 struct LruSlot {
     key: PredictCacheKey,
@@ -168,14 +167,12 @@ struct LruSlot {
 
 /// 计算缓存键 64 位摘要，支持查表阶段零堆分配直查。
 fn hash_predict_key(
-    fuzzy_mask: u64,
     bias_fingerprint: u64,
     ctx_hash: u64,
     pinyin: &[String],
     prefix: Option<&str>,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    fuzzy_mask.hash(&mut h);
     bias_fingerprint.hash(&mut h);
     ctx_hash.hash(&mut h);
     pinyin.len().hash(&mut h);
@@ -202,10 +199,10 @@ impl ComposeLruCache {
     }
 
     fn zeroize_slot(mut slot: LruSlot) {
-        for s in &mut slot.key.3 {
+        for s in &mut slot.key.2 {
             s.zeroize();
         }
-        if let Some(p) = &mut slot.key.4 {
+        if let Some(p) = &mut slot.key.3 {
             p.zeroize();
         }
         for h in &mut slot.value {
@@ -215,19 +212,17 @@ impl ComposeLruCache {
 
     pub fn get(
         &mut self,
-        fuzzy_mask: u64,
         bias_fingerprint: u64,
         ctx_hash: u64,
         pinyin: &[String],
         prefix: Option<&str>,
     ) -> Option<Vec<Hypothesis>> {
-        let key_hash = hash_predict_key(fuzzy_mask, bias_fingerprint, ctx_hash, pinyin, prefix);
+        let key_hash = hash_predict_key(bias_fingerprint, ctx_hash, pinyin, prefix);
         let slot = self.entries.get_mut(&key_hash)?;
-        if slot.key.0 != fuzzy_mask
-            || slot.key.1 != bias_fingerprint
-            || slot.key.2 != ctx_hash
-            || slot.key.3.as_slice() != pinyin
-            || slot.key.4.as_deref() != prefix
+        if slot.key.0 != bias_fingerprint
+            || slot.key.1 != ctx_hash
+            || slot.key.2.as_slice() != pinyin
+            || slot.key.3.as_deref() != prefix
         {
             return None;
         }
@@ -240,7 +235,7 @@ impl ComposeLruCache {
         if self.cap == 0 {
             return;
         }
-        let key_hash = hash_predict_key(key.0, key.1, key.2, &key.3, key.4.as_deref());
+        let key_hash = hash_predict_key(key.0, key.1, &key.2, key.3.as_deref());
         if let Some(old) = self.entries.remove(&key_hash) {
             Self::zeroize_slot(old);
         }
@@ -275,25 +270,6 @@ impl Drop for ComposeLruCache {
     fn drop(&mut self) {
         self.clear_zeroize();
     }
-}
-
-/// 计算模糊音配置位掩码（作为缓存键区分不同模糊音状态）。
-pub fn fuzzy_config_mask(cfg: &RuntimeConfig) -> u64 {
-    let f = &cfg.fuzzy_pinyin;
-    if !f.is_active() {
-        return 0;
-    }
-    let mut m = 1u64;
-    let flags = [
-        f.z_zh, f.c_ch, f.s_sh, f.n_l, f.r_l, f.f_h, f.an_ang, f.en_eng, f.in_ing, f.ian_iang,
-        f.uan_uang,
-    ];
-    for (i, &on) in flags.iter().enumerate() {
-        if on {
-            m |= 1u64 << (i + 1);
-        }
-    }
-    m
 }
 
 #[cfg(test)]

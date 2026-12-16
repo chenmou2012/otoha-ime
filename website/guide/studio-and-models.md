@@ -1,6 +1,6 @@
 ---
 title: Studio 与日常输入体验
-description: 指导你在 Otoha Studio 与终端中配置输入方案、模糊音、Tab 整句轮换、离线工具箱与 .omp / .olp / .orp 扩展包。
+description: 指导你在 Otoha Studio 与终端中配置输入方案、Tab 整句轮换、离线工具箱与 .omp / .olp / .orp 扩展包。
 ---
 
 # Studio 与日常输入体验
@@ -16,17 +16,16 @@ Otoha Studio 是按需启动的图形控制面板，全部操作通过本机 `ot
   - 日期与金额：输入 `date`、`time`、`rmb12345` 展开 ISO 日期、中文日期与规范人民币大写；
   - 成对排版符号：支持 `Shift+[` 等快捷输出直角引号（`「」` / `『』`）。
 
-## 2. 切换拼音方案与模糊音
+## 2. 切换拼音方案
 
 在 **输入方案** 页中，单击卡片即可切换全拼、7 套内置双拼（小鹤、自然码、微软、搜狗、紫光、智能 ABC、拼音加加）或自定义双拼键位。
 
 - 全拼支持裸连整句、声母简拼与简全混拼（例如 `wshizgr` 切出「我是中国人」），也支持未敲完末音节的前缀续写。
 - 使用双拼时，候选窗首行自动把按键展开为 `'` 分隔的全拼音节，方便核对。
-- 页面底部支持按需勾选 11 组软模糊音（`z/zh`、`c/ch`、`s/sh`、`l/n`、`f/h`、`r/l`、`an/ang`、`en/eng`、`in/ing`、`ian/iang`、`uan/uang`）。
 
 <figure class="otoha-doc-figure">
-  <img src="/assets/screenshots/studio-schemes.png" alt="Otoha Studio 输入方案页面：小鹤双拼键位图与模糊音开关" />
-  <figcaption>「输入方案」页：全拼、7 套主流双拼、自定义键位编辑器与 11 组软模糊音</figcaption>
+  <img src="/assets/screenshots/studio-schemes.png" alt="Otoha Studio 输入方案页面：全拼与小鹤双拼键位图" />
+  <figcaption>「输入方案」页：全拼、7 套主流双拼与自定义键位编辑器</figcaption>
 </figure>
 
 ## 3. 用 `Tab` 原地轮换同音整句

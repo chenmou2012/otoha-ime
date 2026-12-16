@@ -1,26 +1,21 @@
-//! 全拼 + 7 套标准双拼 + 用户自定义双拼编解码、多路径切分与 11 组模糊音引擎。
+//! 全拼 + 7 套标准双拼 + 用户自定义双拼编解码与多路径切分引擎。
 //!
 //! 许可证：GPL-3.0-or-later
 //! 双拼方案在加载或热切换时编译为 27×27 查找表，同时为 Studio 键位速查图提供单一事实来源。
 
-mod fuzzy;
 mod lattice;
 mod schemes;
 mod typo;
 #[cfg(test)]
 mod tests;
 
-pub use fuzzy::{
-    canonicalize_fuzzy_path, canonicalize_fuzzy_path_with_learning, exact_active_learned_mask,
-    expand_fuzzy_syllables,
-};
 pub use lattice::{find_single_split_index, path_signature};
 pub use schemes::{
     DoublePinyinDef, KeyCapMeta, SchemeMeta, ZeroInitialMode, builtin_double_pinyin_defs,
     default_custom_keymap_path, load_custom_double_pinyin, save_custom_double_pinyin,
 };
 
-use crate::{engine::lexicon::Lexicon, storage::config::FuzzyPinyinConfig};
+use crate::engine::lexicon::Lexicon;
 use lattice::EmptyHelper;
 use schemes::key_to_slot;
 use std::collections::{HashMap, HashSet};
@@ -205,7 +200,7 @@ impl CompiledDoublePinyin {
     }
 }
 
-/// 统一拼音/双拼切分器与模糊音扩展器。
+/// 统一拼音/双拼切分器。
 pub struct PinyinEngine {
     /// 全拼精准音节映射与前缀补全表
     full_syl_to_id: HashMap<String, u16>,
@@ -578,7 +573,6 @@ impl PinyinEngine {
         max_paths: usize,
         min_partial_syllables: usize,
         abbr_enabled: bool,
-        fuzzy: Option<&FuzzyPinyinConfig>,
         lex: &Lexicon,
     ) -> ParseResult {
         // 优先级 1：标准完整切分
@@ -632,7 +626,7 @@ impl PinyinEngine {
         // 则采用 1-edit 纠错；同音节数时优先保留合法简拼（如 `jtian` -> `jin tian` 不被 `ji tan` 抢占）。
         if !self.is_double_pinyin(scheme) {
             let restored = if abbr_enabled {
-                self.restore_full_pinyin_paths(raw, base, max_paths, fuzzy, lex)
+                self.restore_full_pinyin_paths(raw, base, max_paths, lex)
             } else {
                 None
             };
@@ -671,7 +665,7 @@ impl PinyinEngine {
                         continue;
                     }
                     if let Some((paths, raw_tokens, path_prior_deltas)) =
-                        self.restore_full_pinyin_paths(&raw[..split], base, max_paths, fuzzy, lex)
+                        self.restore_full_pinyin_paths(&raw[..split], base, max_paths, lex)
                     {
                         return ParseResult {
                             paths,

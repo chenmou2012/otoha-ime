@@ -19,10 +19,7 @@ use crate::{
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
-    storage::{
-        config::{FuzzyPinyinConfig, RuntimeConfig},
-        learning::LearningIndex,
-    },
+    storage::{config::RuntimeConfig, learning::LearningIndex},
 };
 use std::collections::HashSet;
 
@@ -33,14 +30,13 @@ fn append_abbr_phrase_candidates(
     parsed_raw_tokens: &[String],
     seg_start: usize,
     target_end: usize,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     learning: Option<&LearningIndex>,
 ) {
     let tok_refs: Vec<&str> = parsed_raw_tokens.iter().map(String::as_str).collect();
     // 严格先输出内置 OLEX 高频简拼，再追加已毕业学习词的简拼，绝不顶掉 wm→我们、js→就是 等基础简拼
-    for m in lex.query_abbr_phrases(&tok_refs, fuzzy_opt, 10) {
+    for m in lex.query_abbr_phrases(&tok_refs, 10) {
         let m_syls: Vec<String> = m.syl_ids[..m.syl_len]
             .iter()
             .map(|&sid| lex.syllable_str(sid).to_owned())
@@ -134,7 +130,6 @@ pub(super) fn finalize_composed_outcome(
     parsed_restored: bool,
     parsed_raw_tokens: &[String],
     target_end: usize,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     decode: &DecodeResult,
     user_head: Vec<ComposedCandidate>,
     mut tool_cands: Vec<ToolCandidate>,
@@ -218,7 +213,7 @@ pub(super) fn finalize_composed_outcome(
         }
 
         let mut deferred_words: Vec<ComposedCandidate> = Vec::new();
-        // 精确输入 2..=6 字完整拼音时（含模糊音展开），若命中处于观察态的新词，温和排在神经首选之后（第 2 位）供用户确认毕业
+        // 精确输入 2..=6 字完整拼音时，若命中处于观察态的新词，温和排在神经首选之后（第 2 位）供用户确认毕业
         let mut exact_observing: Vec<ComposedCandidate> = Vec::new();
         if !decode.fallback_partial
             && !parsed_restored
@@ -233,7 +228,7 @@ pub(super) fn finalize_composed_outcome(
                 .collect();
             let full_key = syls.join(" ");
             for rec in idx
-                .lookup_exact_observing_fuzzy(&syls, fuzzy_opt, Some(lex), now_ts)
+                .lookup_exact_observing(&full_key, now_ts)
                 .into_iter()
                 .take(2)
             {
@@ -282,7 +277,6 @@ pub(super) fn finalize_composed_outcome(
                 parsed_raw_tokens,
                 req.seg_start,
                 target_end,
-                fuzzy_opt,
                 lex,
                 rules,
                 learning,
@@ -301,7 +295,6 @@ pub(super) fn finalize_composed_outcome(
             parsed_raw_tokens,
             req.seg_start,
             target_end,
-            fuzzy_opt,
             lex,
             rules,
             learning,
@@ -332,7 +325,6 @@ pub(super) fn finalize_composed_outcome(
         &mut seen,
         &decode.final_paths[0],
         req.seg_start,
-        cfg,
         lex,
         rules,
         policy,
@@ -383,6 +375,6 @@ pub(super) fn finalize_composed_outcome(
     out.prev_syllable_cut = Some(prev_cut);
 
     // 在简繁转换前为包含已生效学习词的神经候选标注可遗忘元信息，确保繁体模式下仍携带规范简体词条键
-    annotate_neural_learned_candidates(&mut out.candidates, learning, lex, fuzzy_opt);
+    annotate_neural_learned_candidates(&mut out.candidates, learning);
     apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
 }

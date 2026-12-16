@@ -621,51 +621,41 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
     assert_eq!(tab_learned["entries"][0]["pinyin_key"], "yin yu");
     assert_eq!(tab_learned["entries"][0]["stage"], "observing");
 
-    // 7. 模糊音（in/ing）+ 2 字短词神经预测 + 双拼（flypy）尾段续写 + 候选栏原地遗忘标记全验证
-    let _ = cli.call(json!({
-        "type": "update_config",
-        "patch": {
-            "fuzzy_pinyin": {
-                "enabled": true,
-                "in_ing": true
-            }
-        }
-    }));
-
-    // 7a. 观察态「音羽」(yin yu) 在输入模糊音 yingyu 时应温和露出并携带原存储键 yin yu
-    let fuzzy_obs = cli.compose(7, 60, "yingyu");
-    let obs_cand = fuzzy_obs["candidates"]
+    // 7. 2 字短词神经预测 + 双拼（flypy）尾段续写 + 改选降权 + 候选栏原地遗忘标记全验证
+    // 7a. 观察态「音羽」(yin yu) 在输入 yinyu 时应温和露出并携带原存储键 yin yu
+    let exact_obs = cli.compose(7, 60, "yinyu");
+    let obs_cand = exact_obs["candidates"]
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["text"] == "音羽")
-        .expect("开启 in/ing 模糊音时，短词直出应露出观察态「音羽」");
+        .expect("短词直出应露出观察态「音羽」");
     assert_eq!(obs_cand["learned_pinyin_key"], "yin yu");
     assert_eq!(obs_cand["learned_word"], "音羽");
 
-    // 7b. 通过模糊音 ying yu 再次确认「音羽」→ 应复用并毕业原 yin yu 记录，绝不拆成两条重复词条
+    // 7b. 再次确认「音羽」→ 应复用并毕业原 yin yu 记录，绝不拆成两条重复词条
     cli.send_oneway(json!({
         "type": "commit_learn",
         "event": {
             "session": 7,
             "pieces": [{
-                "preedit": "ying yu",
+                "preedit": "yin yu",
                 "text": "音羽",
                 "candidate_index": 1,
                 "source": "otoha_lex"
             }]
         }
     }));
-    let after_fuzzy_grad = cli.call(json!({"type": "list_learned_entries", "query": "音羽"}));
-    assert_eq!(after_fuzzy_grad["total"], 1, "跨模糊音毕业不应产生重复记录");
-    assert_eq!(after_fuzzy_grad["entries"][0]["pinyin_key"], "yin yu");
-    assert_eq!(after_fuzzy_grad["entries"][0]["stage"], "active");
+    let after_grad = cli.call(json!({"type": "list_learned_entries", "query": "音羽"}));
+    assert_eq!(after_grad["total"], 1, "二次确认毕业不应产生重复记录");
+    assert_eq!(after_grad["entries"][0]["pinyin_key"], "yin yu");
+    assert_eq!(after_grad["entries"][0]["stage"], "active");
 
-    // 7c. 毕业后输入模糊音 yingyu（2 字短词直出）首位应命中「音羽」且携带原存储遗忘键
-    let fuzzy_act = cli.compose(7, 61, "yingyu");
-    assert_eq!(fuzzy_act["candidates"][0]["text"], "音羽");
-    assert_eq!(fuzzy_act["candidates"][0]["learned_pinyin_key"], "yin yu");
-    assert_eq!(fuzzy_act["candidates"][0]["learned_word"], "音羽");
+    // 7c. 毕业后输入 yinyu（2 字短词直出）首位应命中「音羽」且携带原存储遗忘键
+    let exact_act = cli.compose(7, 61, "yinyu");
+    assert_eq!(exact_act["candidates"][0]["text"], "音羽");
+    assert_eq!(exact_act["candidates"][0]["learned_pinyin_key"], "yin yu");
+    assert_eq!(exact_act["candidates"][0]["learned_word"], "音羽");
 
     // 7d. 神经整句包含已生效学习词时，首选整句同样携带可遗忘词条元信息
     let neural_tagged = cli.compose(7, 62, "woxihuanyinyushurufa");
@@ -674,36 +664,12 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
             .as_str()
             .unwrap()
             .contains("音羽"),
-        "模糊音开启下 woxihuanyinyushurufa 首位应包含「音羽」，实际={:?}，词条={:?}",
+        "woxihuanyinyushurufa 首位应包含「音羽」，实际={:?}，词条={:?}",
         neural_tagged["candidates"][0],
-        after_fuzzy_grad
+        after_grad
     );
     assert_eq!(neural_tagged["candidates"][0]["learned_pinyin_key"], "yin yu");
     assert_eq!(neural_tagged["candidates"][0]["learned_word"], "音羽");
-
-    // 7d-2. 软模糊音先验校验：即使已学精确词「音羽」，强语境 `woxueyinyu` 下「我学英语」仍不被解码端硬锁死，可在首位或 Tab 备选出现
-    let strong_fuzzy_ctx = cli.compose(7, 63, "woxueyinyu");
-    let strong_fuzzy_alt = cli.call(json!({
-        "type": "compose",
-        "version": 1,
-        "session": 7,
-        "request": 64,
-        "raw": "woxueyinyu",
-        "full_raw": "woxueyinyu",
-        "seg_start": 0,
-        "confirmed": "",
-        "cycle_index": 1
-    }));
-    let strong_top1 = strong_fuzzy_ctx["candidates"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    let strong_alt1 = strong_fuzzy_alt["candidates"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        strong_top1 == "我学英语" || strong_alt1 == "我学英语",
-        "软模糊音先验下 woxueyinyu 应允许「我学英语」出现（首位={strong_top1}, Tab备选={strong_alt1}）"
-    );
 
     // 7e. 切换小鹤双拼（flypy）：3 键未完尾段 `yby`（yin + y 声母）应提前续写出已毕业「音羽」
     let _ = cli.call(json!({
@@ -721,27 +687,27 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
     assert_eq!(dp_cand["learned_pinyin_key"], "yin yu");
     assert_eq!(dp_cand["learned_word"], "音羽");
 
-    // 7f. 切回全拼，在模糊音 yingyu 首选为「音羽」时改选他词，应准确命中原 yin yu 记录并累计犯错
+    // 7f. 切回全拼，在 yinyu 首选为「音羽」时改选他词，应准确命中原 yin yu 记录并累计犯错
     let _ = cli.call(json!({
         "type": "update_config",
         "patch": { "input_scheme": "full_pinyin" }
     }));
-    let _ = cli.compose(9, 80, "yingyu");
+    let _ = cli.compose(9, 80, "yinyu");
     cli.send_oneway(json!({
         "type": "commit_learn",
         "event": {
             "session": 9,
             "pieces": [{
-                "preedit": "ying yu",
-                "text": "英语",
+                "preedit": "yin yu",
+                "text": "音律",
                 "candidate_index": 1,
                 "source": "otoha_lex"
             }]
         }
     }));
-    let after_fuzzy_reject = cli.call(json!({"type": "list_learned_entries", "query": "音羽"}));
-    assert_eq!(after_fuzzy_reject["entries"][0]["reject_count"], 1);
-    assert_eq!(after_fuzzy_reject["entries"][0]["consecutive_rejects"], 1);
+    let after_reject = cli.call(json!({"type": "list_learned_entries", "query": "音羽"}));
+    assert_eq!(after_reject["entries"][0]["reject_count"], 1);
+    assert_eq!(after_reject["entries"][0]["consecutive_rejects"], 1);
 
     // 7g. 模拟候选栏原地快捷键遗忘：按候选携带的 (yin yu, 音羽) 发 forget_learned_entry 后即刻重刷清除「音羽」
     let fg = cli.call(json!({
@@ -765,14 +731,8 @@ fn learning_beam_fusion_and_zdr_with_real_omp_model() {
             .is_none(),
         "普通基线候选绝不能携带自学习遗忘标记"
     );
-    // 关闭模糊音后应完全恢复初始基线输出
-    let _ = cli.call(json!({
-        "type": "update_config",
-        "patch": { "fuzzy_pinyin": { "enabled": false } }
-    }));
-    let after_reset_fuzzy = cli.compose(9, 82, "woxihuanyinyushurufa");
     assert_eq!(
-        after_reset_fuzzy["candidates"][0]["text"].as_str().unwrap(),
+        after_hotkey_forget["candidates"][0]["text"].as_str().unwrap(),
         base_top1
     );
 

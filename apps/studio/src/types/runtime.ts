@@ -10,7 +10,6 @@ export {
   type BracePunctMode,
   type ConfigPatch,
   type DoublePinyinDef,
-  type FuzzyPinyinConfig,
   type KeyCapMeta,
   type LearnedEntry,
   type LearningStatus,

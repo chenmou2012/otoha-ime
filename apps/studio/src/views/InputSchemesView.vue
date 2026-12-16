@@ -1,14 +1,12 @@
 <script setup lang="ts">
-/** 输入方案与模糊音页：单击即时热切换方案，仅在选中双拼时展开键位图谱，降低全拼首屏干扰。 */
+/** 输入方案页：单击即时热切换方案，仅在选中双拼时展开键位图谱，降低全拼首屏干扰。 */
 import { computed, ref, watch } from "vue";
 import { Check, Pencil } from "lucide-vue-next";
 import DoublePinyinKeyboard from "../components/schemes/DoublePinyinKeyboard.vue";
 import CustomKeymapModal from "../components/schemes/CustomKeymapModal.vue";
-import FuzzyPinyinMatrix from "../components/schemes/FuzzyPinyinMatrix.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import type {
   DoublePinyinDef,
-  FuzzyPinyinConfig,
   RuntimeConfig,
   SchemeMeta,
 } from "../types/runtime";
@@ -23,7 +21,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "select-scheme", schemeId: string): void;
-  (e: "update-fuzzy", fuzzy: FuzzyPinyinConfig): void;
   (e: "toggle-abbr-pinyin", enabled: boolean): void;
   (e: "open-custom-editor"): void;
   (e: "save-custom-keymap", keymap: DoublePinyinDef): void;
@@ -172,13 +169,6 @@ function handleSaveCustom(def: DoublePinyinDef) {
         @update:model-value="(v) => emit('toggle-abbr-pinyin', v)"
       />
     </section>
-
-    <FuzzyPinyinMatrix
-      v-if="config"
-      :model-value="config.fuzzy_pinyin"
-      :disabled="!online || saving"
-      @update="(f) => emit('update-fuzzy', f)"
-    />
 
     <CustomKeymapModal
       :open="customModalOpen"

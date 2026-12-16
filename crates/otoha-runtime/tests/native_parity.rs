@@ -75,10 +75,10 @@ fn native_matches_ort_across_all_v2_scenarios() {
         }
         let py = split_py(py_str);
         let ort_out = ort_model
-            .predict_with_context(*sid, *ctx, &py, None, None, None, None, || false)
+            .predict_with_context(*sid, *ctx, &py, None, None, || false)
             .expect("ORT 推理失败");
         let nat_out = native_model
-            .predict_with_context(*sid, *ctx, &py, None, None, None, None, || false)
+            .predict_with_context(*sid, *ctx, &py, None, None, || false)
             .expect("Native 推理失败");
         let o0 = &ort_out.hypotheses[0];
         let n0 = &nat_out.hypotheses[0];
@@ -123,7 +123,7 @@ fn native_matches_ort_across_all_v2_scenarios() {
         for _ in 0..10 {
             o_res = Some(
                 ort_model
-                    .predict_with_context(99, ctx, &py, None, None, None, None, || false)
+                    .predict_with_context(99, ctx, &py, None, None, || false)
                     .unwrap(),
             );
         }
@@ -134,7 +134,7 @@ fn native_matches_ort_across_all_v2_scenarios() {
         for _ in 0..10 {
             n_res = Some(
                 native_model
-                    .predict_with_context(99, ctx, &py, None, None, None, None, || false)
+                    .predict_with_context(99, ctx, &py, None, None, || false)
                     .unwrap(),
             );
         }
@@ -161,10 +161,10 @@ fn native_matches_ort_across_all_v2_scenarios() {
     native_model.clear_all_context_caches();
     let py_after = split_py("ni hao shi jie");
     let ort_after_0 = ort_model
-        .predict_with_context(10, None, &py_after, None, None, None, None, || false)
+        .predict_with_context(10, None, &py_after, None, None, || false)
         .expect("清零后 ORT 0-ctx 推理失败");
     let nat_after_0 = native_model
-        .predict_with_context(10, None, &py_after, None, None, None, None, || false)
+        .predict_with_context(10, None, &py_after, None, None, || false)
         .expect("清零后 Native 0-ctx 推理失败");
     assert_eq!(
         ort_after_0.hypotheses[0].text, nat_after_0.hypotheses[0].text,
@@ -173,10 +173,10 @@ fn native_matches_ort_across_all_v2_scenarios() {
     let ctx_after = Some("我们在化学实验室里做");
     let py_ctx_after = split_py("shi yan");
     let ort_after_ctx = ort_model
-        .predict_with_context(11, ctx_after, &py_ctx_after, None, None, None, None, || false)
+        .predict_with_context(11, ctx_after, &py_ctx_after, None, None, || false)
         .expect("清零后 ORT C>0 推理失败");
     let nat_after_ctx = native_model
-        .predict_with_context(11, ctx_after, &py_ctx_after, None, None, None, None, || false)
+        .predict_with_context(11, ctx_after, &py_ctx_after, None, None, || false)
         .expect("清零后 Native C>0 推理失败");
     assert_eq!(
         ort_after_ctx.hypotheses[0].text, nat_after_ctx.hypotheses[0].text,

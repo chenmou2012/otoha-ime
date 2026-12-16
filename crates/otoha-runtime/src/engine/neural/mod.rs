@@ -18,7 +18,7 @@ pub use backend::{
     env_backend_override, loaded_ort_info, ort_dylib_candidates, probe_ort_info,
     resolve_backend_mode,
 };
-pub use beam::{BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY, Model};
+pub use beam::Model;
 pub use engram::{
     ALT_EQUAL_LEN_TIEBREAK, EXTRA_SYLLABLE_PENALTY, MULTIPATH_PRIMARY_SCORE_THRESHOLD, hashes,
     merge_multi_path_hypotheses, merge_multi_path_hypotheses_with_penalty,

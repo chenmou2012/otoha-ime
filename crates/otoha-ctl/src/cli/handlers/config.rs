@@ -49,7 +49,6 @@ pub(super) fn handle_config(
             const VALID_CONFIG_PATCH_KEYS: &[&str] = &[
                 "enabled",
                 "input_scheme",
-                "fuzzy_pinyin",
                 "beam_width",
                 "beam_prune_gap",
                 "beam_prune_gap_auto",

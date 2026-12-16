@@ -242,10 +242,7 @@ pub(super) fn handle_commit_learn(
     }
     let pack_guard = shared.active_pack.read().unwrap();
     let lex_ref = pack_guard.as_ref().map(|p| p.lexicon.as_ref());
-    let fuzzy_ref = cfg.fuzzy_pinyin.is_active().then_some(&cfg.fuzzy_pinyin);
-    shared
-        .learning_store
-        .record_commit(&event, lex_ref, fuzzy_ref);
+    shared.learning_store.record_commit(&event, lex_ref);
     drop(pack_guard);
 
     // 非隐私上屏后若挂载了订阅 `on_commit` 的 ORP 规则包，安全触发一次钩子

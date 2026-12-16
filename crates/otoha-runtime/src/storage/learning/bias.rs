@@ -24,8 +24,6 @@ const PHRASE_STRENGTH_K: f32 = 1.4;
 const ACTIVE_OOV_INTENT_BOOST: f32 = 1.5;
 /// 部分前缀匹配阶段的前瞻势能系数（完成跨度时自动伸缩归并，中途分叉自动归零）。
 const LOOKAHEAD_GAMMA: f32 = 0.75;
-/// 单跨度模糊音组合展开上限，避免长串模糊音导致组合爆炸。
-const MAX_FUZZY_SPAN_COMBOS: usize = 16;
 
 /// 单个可匹配跨度偏置条目。
 #[derive(Debug, Clone)]
@@ -46,11 +44,9 @@ pub struct BeamBiasPlan {
 
 impl BeamBiasPlan {
     /// 构建针对本次解码的势能浅融合计划；若无任何已生效词条命中则返回 `None`。
-    #[allow(clippy::too_many_arguments)]
     pub fn build(
         index: &LearningIndex,
         py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
         token_ids: &HashMap<String, usize>,
         syllables: &HashMap<String, i64>,
         legal_by_id: &[Vec<usize>],
@@ -81,47 +77,10 @@ impl BeamBiasPlan {
                     candidates_records.push(rec);
                 }
 
-                // 模糊音启用时，按小预算补充等价音节组合的已生效词条
-                if let Some(alts) = fuzzy_alts {
-                    let slice = &alts[start..start + len];
-                    if slice.iter().any(|g| g.len() > 1) {
-                        let mut combos: Vec<Vec<&str>> = vec![Vec::with_capacity(len)];
-                        for group in slice {
-                            let mut next = Vec::new();
-                            for prefix in &combos {
-                                for s in group {
-                                    if next.len() >= MAX_FUZZY_SPAN_COMBOS {
-                                        break;
-                                    }
-                                    let mut item = prefix.clone();
-                                    item.push(s.as_str());
-                                    next.push(item);
-                                }
-                                if next.len() >= MAX_FUZZY_SPAN_COMBOS {
-                                    break;
-                                }
-                            }
-                            combos = next;
-                        }
-                        for combo in combos {
-                            let fk = combo.join(" ");
-                            if fk == key_buf {
-                                continue;
-                            }
-                            for rec in index.lookup_exact_active(&fk, now_ts) {
-                                if !candidates_records.iter().any(|r| r.word == rec.word) {
-                                    candidates_records.push(rec);
-                                }
-                            }
-                        }
-                    }
-                }
-
                 for rec in candidates_records {
                     let Some(toks) = word_to_legal_tokens(
                         &rec.word,
                         &py[start..start + len],
-                        fuzzy_alts.map(|a| &a[start..start + len]),
                         token_ids,
                         syllables,
                         legal_by_id,
@@ -264,7 +223,6 @@ fn phrase_beam_bonus(rec: &LearnedPhraseRecord, len: usize, now_ts: i64) -> f32 
 fn word_to_legal_tokens(
     word: &str,
     py_slice: &[String],
-    fuzzy_slice: Option<&[Vec<String>]>,
     token_ids: &HashMap<String, usize>,
     syllables: &HashMap<String, i64>,
     legal_by_id: &[Vec<usize>],
@@ -278,26 +236,10 @@ fn word_to_legal_tokens(
     for (step, &ch) in chars.iter().enumerate() {
         let s = ch.encode_utf8(&mut buf);
         let tid = *token_ids.get(s)?;
-        let mut legal = false;
-        if let Some(fslice) = fuzzy_slice
-            && let Some(group) = fslice.get(step)
-            && group.len() > 1
-        {
-            for alt_syl in group {
-                if let Some(&sid) = syllables.get(alt_syl)
-                    && let Some(legals) = legal_by_id.get(sid as usize)
-                    && legals.contains(&tid)
-                {
-                    legal = true;
-                    break;
-                }
-            }
-        } else if let Some(&sid) = syllables.get(&py_slice[step])
-            && let Some(legals) = legal_by_id.get(sid as usize)
-            && legals.contains(&tid)
-        {
-            legal = true;
-        }
+        let legal = syllables
+            .get(&py_slice[step])
+            .and_then(|&sid| legal_by_id.get(sid as usize))
+            .is_some_and(|legals| legals.contains(&tid));
         if !legal {
             return None;
         }
@@ -367,11 +309,11 @@ mod tests {
         // 仅确认 1 次（观察态）：绝不注入 Beam-5
         idx.confirm_phrase("yin yu", "音羽", 2, "oov_segment", now, false);
         let py: Vec<String> = ["yin", "yu"].iter().map(|s| (*s).into()).collect();
-        assert!(BeamBiasPlan::build(&idx, &py, None, &tok, &syl, &legal).is_none());
+        assert!(BeamBiasPlan::build(&idx, &py, &tok, &syl, &legal).is_none());
 
         // 第 2 次确认毕业为正式态：立即激活 Beam-5
         idx.confirm_phrase("yin yu", "音羽", 2, "oov_segment", now, false);
-        assert!(BeamBiasPlan::build(&idx, &py, None, &tok, &syl, &legal).is_some());
+        assert!(BeamBiasPlan::build(&idx, &py, &tok, &syl, &legal).is_some());
     }
 
     #[test]
@@ -384,7 +326,7 @@ mod tests {
             .iter()
             .map(|s| (*s).into())
             .collect();
-        let plan = BeamBiasPlan::build(&idx, &py, None, &tok, &syl, &legal).unwrap();
+        let plan = BeamBiasPlan::build(&idx, &py, &tok, &syl, &legal).unwrap();
         let target_bonus = plan.spans[0].bonus;
         assert!(target_bonus > 4.0 && target_bonus <= OOV_CAP_2);
 
@@ -417,7 +359,7 @@ mod tests {
         idx.confirm_phrase("zhong guo", "中国", 2, "oov_segment", now, true);
         idx.confirm_phrase("guo ren", "国人", 2, "oov_segment", now, true);
         let py: Vec<String> = ["zhong", "guo", "ren"].iter().map(|s| (*s).into()).collect();
-        let plan = BeamBiasPlan::build(&idx, &py, None, &tok, &syl, &legal).unwrap();
+        let plan = BeamBiasPlan::build(&idx, &py, &tok, &syl, &legal).unwrap();
         let max_single = plan.spans.iter().map(|s| s.bonus).fold(0.0f32, f32::max);
         let seq = [tok["中"], tok["国"], tok["人"]];
         assert!((plan.potential(&seq) - max_single).abs() < 1e-4);
@@ -425,7 +367,7 @@ mod tests {
         // 模拟首选犯错 1 次：偏置立即大幅退让
         let before = max_single;
         let _ = idx.penalize_rejected_active("zhong guo", "中国", now);
-        let plan2 = BeamBiasPlan::build(&idx, &py, None, &tok, &syl, &legal).unwrap();
+        let plan2 = BeamBiasPlan::build(&idx, &py, &tok, &syl, &legal).unwrap();
         let zhongguo_after = plan2
             .spans
             .iter()

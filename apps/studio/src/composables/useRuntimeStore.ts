@@ -7,7 +7,6 @@ import type {
   AppModeEntry,
   DiagnosticsReport,
   DoublePinyinDef,
-  FuzzyPinyinConfig,
   InstalledLexiconPack,
   InstalledRulePack,
   LearnedEntry,
@@ -670,10 +669,6 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     await refreshSchemes();
   }
 
-  async function handleUpdateFuzzy(fuzzy: FuzzyPinyinConfig) {
-    await patchConfig({ fuzzy_pinyin: fuzzy }, "已更新模糊音设置");
-  }
-
   async function handleSaveCustomKeymap(keymap: DoublePinyinDef) {
     saving.value = true;
     try {
@@ -892,7 +887,6 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     refreshAll,
     patchConfig,
     handleSelectScheme,
-    handleUpdateFuzzy,
     handleSaveCustomKeymap,
     handleUpdateTools,
     handleSavePhrases,

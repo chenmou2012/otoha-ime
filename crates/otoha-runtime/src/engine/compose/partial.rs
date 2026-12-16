@@ -4,7 +4,6 @@
 
 use super::{
     ComposeLruCache, ComposeOutcome, SessionComposeState, decode::predict_cached_path,
-    fuzzy_config_mask,
     ranker::{
         annotate_neural_learned_candidates, append_classic_candidates,
         append_rule_boost_candidates, apply_s2t_if_enabled, rank_neural_candidates,
@@ -14,16 +13,13 @@ use crate::{
     engine::{
         lexicon::Lexicon,
         neural::Model,
-        pinyin::{
-            ParseResult, ParsedSyllable, PinyinEngine, exact_active_learned_mask,
-            expand_fuzzy_syllables,
-        },
+        pinyin::{ParseResult, ParsedSyllable, PinyinEngine},
         tools::ToolCandidate,
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
     storage::{
-        config::{FuzzyPinyinConfig, RuntimeConfig},
+        config::RuntimeConfig,
         learning::{LearnedPhraseRecord, LearningIndex, types::unix_now_secs},
     },
 };
@@ -32,11 +28,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 按完整前缀音节与未完尾音节候选 ID 集合查询已毕业自学习词条（支持模糊音展开，按偏好分降序去重）。
+/// 按完整前缀音节与未完尾音节候选 ID 集合查询已毕业自学习词条（按偏好分降序去重）。
 fn collect_double_pinyin_learned_tail(
     prefix_syls: &[String],
     tail_ids: &[u16],
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     idx: &LearningIndex,
@@ -48,17 +43,20 @@ fn collect_double_pinyin_learned_tail(
     let now_ts = unix_now_secs();
     let mut hits: Vec<LearnedPhraseRecord> = Vec::new();
     let mut seen_words: HashSet<String> = HashSet::new();
-    let mut probe = Vec::with_capacity(prefix_syls.len() + 1);
-    probe.extend(prefix_syls.iter().cloned());
-    probe.push(String::new());
+    let prefix_joined = prefix_syls.join(" ");
+    let mut key = String::with_capacity(prefix_joined.len() + 8);
     for &tid in tail_ids.iter().take(24) {
         let tail_syl = lex.syllable_str(tid);
         if tail_syl.is_empty() {
             continue;
         }
-        probe[prefix_syls.len()].clear();
-        probe[prefix_syls.len()].push_str(tail_syl);
-        for rec in idx.lookup_exact_active_fuzzy(&probe, fuzzy_opt, Some(lex), now_ts) {
+        key.clear();
+        key.push_str(&prefix_joined);
+        if !prefix_joined.is_empty() {
+            key.push(' ');
+        }
+        key.push_str(tail_syl);
+        for rec in idx.lookup_exact_active(&key, now_ts) {
             if !seen_words.insert(rec.word.clone()) {
                 continue;
             }
@@ -268,7 +266,6 @@ pub(super) fn compose_single_syllable_classic(
             && model.supports_context()
             && ctx_hash != 0
         {
-            let fuzzy_mask = fuzzy_config_mask(cfg);
             let preedit = parsed.paths[0][0].pinyin.clone();
             if let Ok(hyps) = predict_cached_path(
                 req.session,
@@ -277,11 +274,8 @@ pub(super) fn compose_single_syllable_classic(
                 &parsed.paths[0],
                 None,
                 Duration::from_millis(80),
-                cfg,
                 no_cache,
-                fuzzy_mask,
                 model,
-                lex,
                 None,
                 lru,
                 received_at,
@@ -322,7 +316,6 @@ pub(super) fn compose_single_syllable_classic(
             &mut seen,
             &parsed.paths[0],
             req.seg_start,
-            cfg,
             lex,
             rules,
             policy,
@@ -372,7 +365,6 @@ pub(super) fn compose_partial_tail(
     parsed: &ParseResult,
     target_end: usize,
     partial_tail_enabled: bool,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     model: &Model,
     lex: &Lexicon,
     pinyin: &PinyinEngine,
@@ -405,7 +397,6 @@ pub(super) fn compose_partial_tail(
             }
         }
 
-        let fuzzy_mask = fuzzy_config_mask(cfg);
         let tail_ids = if partial_tail_enabled && !tail_raw.is_empty() {
             pinyin.collect_tail_syllable_ids(active_scheme, tail_raw)
         } else {
@@ -413,13 +404,13 @@ pub(super) fn compose_partial_tail(
         };
 
         if parsed.paths[0].len() == 1 {
-            // 单音节 + 未完声母：全拼走 OLEX 倒排索引补全（支持模糊音），双拼走按尾音节高频二字词补全
+            // 单音节 + 未完声母：全拼走 OLEX 倒排索引补全，双拼走按尾音节高频二字词补全
             if !tail_ids.is_empty() {
                 let syl0 = &parsed.paths[0][0];
                 let pair_preedit = format!("{} {}", syl0.pinyin, tail_raw);
                 if !pinyin.is_double_pinyin(active_scheme) {
                     let toks = [syl0.pinyin.as_str(), tail_raw];
-                    for m in lex.query_abbr_phrases(&toks, fuzzy_opt, 8) {
+                    for m in lex.query_abbr_phrases(&toks, 8) {
                         let m_syls: Vec<String> = m.syl_ids[..m.syl_len]
                             .iter()
                             .map(|&sid| lex.syllable_str(sid).to_owned())
@@ -501,13 +492,12 @@ pub(super) fn compose_partial_tail(
                             }
                         }
                     }
-                    // 双拼 1 音节 + 未完声母尾段：在 OLEX 常见二字词之后补充已毕业自学习词条（支持模糊音）
+                    // 双拼 1 音节 + 未完声母尾段：在 OLEX 常见二字词之后补充已毕业自学习词条
                     if let Some(idx) = learning {
                         let prefix_syls = [syl0.pinyin.clone()];
                         for rec in collect_double_pinyin_learned_tail(
                             &prefix_syls,
                             &tail_ids,
-                            fuzzy_opt,
                             lex,
                             rules,
                             idx,
@@ -559,31 +549,11 @@ pub(super) fn compose_partial_tail(
                     } else if !no_cache {
                         let py_vec: Vec<String> =
                             parsed.paths[0].iter().map(|s| s.pinyin.clone()).collect();
-                        let mut lock_fp = 0u64;
-                        let fuzzy_alts: Option<Vec<Vec<String>>> = if cfg.fuzzy_pinyin.is_active() {
-                            let locked = exact_active_learned_mask(&py_vec, learning);
-                            for (i, &is_locked) in locked.iter().enumerate() {
-                                if is_locked && i < 64 {
-                                    lock_fp |= 1u64 << i;
-                                }
-                            }
-                            Some(
-                                py_vec
-                                    .iter()
-                                    .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
-                                    .collect(),
-                            )
-                        } else {
-                            None
-                        };
                         let bias_fp = learning
-                            .and_then(|idx| {
-                                model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref())
-                            })
+                            .and_then(|idx| model.build_beam_bias_plan(idx, &py_vec))
                             .map(|p| p.fingerprint)
-                            .unwrap_or(0)
-                            ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                        if let Some(hit) = lru.get(fuzzy_mask, bias_fp, ctx_hash, &py_vec, None) {
+                            .unwrap_or(0);
+                        if let Some(hit) = lru.get(bias_fp, ctx_hash, &py_vec, None) {
                             Some((hit, parsed.paths.clone(), parsed.partial_end, true))
                         } else if let Some(fb) = session.find_complete_longest_prefix(
                             req.seg_start,
@@ -659,7 +629,7 @@ pub(super) fn compose_partial_tail(
                 if base_pre.is_empty() {
                     base_pre = req.raw.clone();
                 }
-                for m in lex.query_abbr_phrases(&toks, fuzzy_opt, 8) {
+                for m in lex.query_abbr_phrases(&toks, 8) {
                     let m_syls: Vec<String> = m.syl_ids[..m.syl_len]
                         .iter()
                         .map(|&sid| lex.syllable_str(sid).to_owned())
@@ -717,7 +687,6 @@ pub(super) fn compose_partial_tail(
                 for rec in collect_double_pinyin_learned_tail(
                     &prefix_syls,
                     &tail_ids,
-                    fuzzy_opt,
                     lex,
                     rules,
                     idx,
@@ -774,7 +743,6 @@ pub(super) fn compose_partial_tail(
             &mut seen,
             &parsed.paths[0],
             req.seg_start,
-            cfg,
             lex,
             rules,
             policy,
@@ -794,7 +762,7 @@ pub(super) fn compose_partial_tail(
                 learned_word: None,
             });
         }
-        annotate_neural_learned_candidates(&mut out.candidates, learning, lex, fuzzy_opt);
+        annotate_neural_learned_candidates(&mut out.candidates, learning);
         apply_s2t_if_enabled(&mut out.candidates, cfg, lex);
         out.compute_ms = start.elapsed().as_secs_f64() * 1000.0;
 }

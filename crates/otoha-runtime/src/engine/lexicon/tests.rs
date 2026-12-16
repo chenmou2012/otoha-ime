@@ -3,7 +3,6 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::*;
-use crate::storage::config::FuzzyPinyinConfig;
 
 fn test_lexicon_path() -> PathBuf {
     if let Some(p) = std::env::var_os("OTOHA_TEST_LEXICON").filter(|v| !v.is_empty()) {
@@ -70,7 +69,7 @@ fn lexicon_queries_and_conversion_work() {
 }
 
 #[test]
-fn abbr_queries_respect_exact_segment_and_fuzzy_rules() {
+fn abbr_queries_respect_exact_segment_rules() {
     let path = test_lexicon_path();
     if !path.is_file() {
         return;
@@ -79,43 +78,24 @@ fn abbr_queries_respect_exact_segment_and_fuzzy_rules() {
     assert!(lex.log_z_single() > 0.0 && lex.log_z_phrase() > 0.0);
 
     // 纯声母与混拼短词直查
-    let wm = lex.query_abbr_phrases(&["w", "m"], None, 8);
+    let wm = lex.query_abbr_phrases(&["w", "m"], 8);
     assert!(wm.iter().any(|m| m.text == "我们"));
-    let wsm = lex.query_abbr_phrases(&["w", "s", "m"], None, 8);
+    let wsm = lex.query_abbr_phrases(&["w", "s", "m"], 8);
     assert_eq!(wsm.first().map(|m| m.text), Some("为什么"));
-    let bhys = lex.query_abbr_phrases(&["b", "h", "y", "s"], None, 8);
+    let bhys = lex.query_abbr_phrases(&["b", "h", "y", "s"], 8);
     assert_eq!(bhys.first().map(|m| m.text), Some("不好意思"));
-    let buhaoyis = lex.query_abbr_phrases(&["bu", "hao", "yi", "s"], None, 8);
+    let buhaoyis = lex.query_abbr_phrases(&["bu", "hao", "yi", "s"], 8);
     assert_eq!(buhaoyis.first().map(|m| m.text), Some("不好意思"));
-    let shj = lex.query_abbr_phrases(&["sh", "j"], None, 10);
+    let shj = lex.query_abbr_phrases(&["sh", "j"], 10);
     let shj_texts: Vec<&str> = shj.iter().map(|m| m.text).collect();
     assert!(shj_texts.contains(&"时间") && shj_texts.contains(&"世界"));
 
     // 非末尾完整全拼段禁止越界扩展：jin 不应扩成 jing
     let jt_groups =
-        lex.query_abbr_syllable_groups(&[("jin", true), ("tian", true)], false, None, 8);
+        lex.query_abbr_syllable_groups(&[("jin", true), ("tian", true)], false, 8);
     assert!(jt_groups.iter().all(|g| {
         lex.syllable_str(g.syl_ids[0]) == "jin" && lex.syllable_str(g.syl_ids[1]) == "tian"
     }));
-
-    // 模糊音前缀互认：开启 z/zh 时 `zh` 应能匹配 `z` 声母词条（如 `zai`）
-    let fuzzy = FuzzyPinyinConfig {
-        enabled: true,
-        z_zh: true,
-        ..Default::default()
-    };
-    let zh_groups = lex.query_abbr_syllable_groups(
-        &[("xian", true), ("zh", false)],
-        false,
-        Some(&fuzzy),
-        8,
-    );
-    assert!(
-        zh_groups
-            .iter()
-            .any(|g| lex.syllable_str(g.syl_ids[1]) == "zai"),
-        "开启 z/zh 模糊音时 xian+zh 应能匹配 xian+zai"
-    );
 
     // 段 8 倒排索引与无段 8 内存回退路径结果应完全一致
     let mut fallback_lex = Lexicon::open(&path).expect("二次加载词库失败");
@@ -147,12 +127,12 @@ fn abbr_queries_respect_exact_segment_and_fuzzy_rules() {
             &["bu", "hao", "yi", "s"][..],
         ] {
             let a: Vec<&str> = lex
-                .query_abbr_phrases(query, None, 8)
+                .query_abbr_phrases(query, 8)
                 .into_iter()
                 .map(|m| m.text)
                 .collect();
             let b: Vec<&str> = fallback_lex
-                .query_abbr_phrases(query, None, 8)
+                .query_abbr_phrases(query, 8)
                 .into_iter()
                 .map(|m| m.text)
                 .collect();

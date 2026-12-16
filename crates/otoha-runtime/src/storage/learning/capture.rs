@@ -12,10 +12,7 @@ use super::{
         is_non_learnable_source, join_pinyin_key, normalize_pinyin_syllables, unix_now_secs,
     },
 };
-use crate::{
-    engine::{lexicon::Lexicon, pinyin::expand_fuzzy_syllables},
-    storage::config::FuzzyPinyinConfig,
-};
+use crate::engine::lexicon::Lexicon;
 use otoha_protocol::messages::CommitLearnEvent;
 use std::{
     collections::HashSet,
@@ -49,12 +46,7 @@ impl LearningStore {
     /// 2. 纠错驱动正反馈：仅当 `最终上屏 != 展示首选`（含同长与跨切分长度的 Tab 换句，或离线显式造词）时提取差异新词；
     /// 3. 严格准入：禁单字、禁词库前 10 名常见词、禁首尾虚词；纯 OOV 2 次毕业，词库第 11 位及以后冷门词 3 次毕业；
     /// 4. 跨提交凑对：10 秒内连续 3 次分两笔输入同一 2–4 字 OOV/冷门词自动毕业。
-    pub fn record_commit(
-        &self,
-        event: &CommitLearnEvent,
-        lex: Option<&Lexicon>,
-        fuzzy: Option<&FuzzyPinyinConfig>,
-    ) {
+    pub fn record_commit(&self, event: &CommitLearnEvent, lex: Option<&Lexicon>) {
         if self.privacy_blocked.load(Ordering::Acquire) || event.pieces.is_empty() {
             return;
         }
@@ -120,7 +112,7 @@ impl LearningStore {
                     .shown_top1_at
                     .is_some_and(|t| t.elapsed() <= Duration::from_secs(120))
                     && !ctx.shown_top1_text.is_empty()
-                    && syllable_streams_compatible(&ctx.shown_top1_syls, &full_syls, fuzzy, lex)
+                    && syllable_streams_compatible(&ctx.shown_top1_syls, &full_syls)
                 {
                     Some((ctx.shown_top1_syls.clone(), ctx.shown_top1_text.clone()))
                 } else {
@@ -166,7 +158,7 @@ impl LearningStore {
         if let Some((ref shown_syls, ref shown_text)) = shown_top1 {
             let shown_chars: Vec<char> = shown_text.chars().collect();
             let active_in_shown =
-                find_active_spans_in_text(&idx, shown_syls, &shown_chars, lex, fuzzy, now_ts);
+                find_active_spans_in_text(&idx, shown_syls, &shown_chars, now_ts);
             if shown_chars.len() == full_chars.len() {
                 for (start, len, py_key, learned_word) in active_in_shown {
                     let committed_slice: String = full_chars[start..start + len].iter().collect();
@@ -193,14 +185,8 @@ impl LearningStore {
                     }
                 }
             } else if !active_in_shown.is_empty() {
-                let (pref, suf) = common_aligned_affixes(
-                    shown_syls,
-                    &shown_chars,
-                    &full_syls,
-                    &full_chars,
-                    fuzzy,
-                    lex,
-                );
+                let (pref, suf) =
+                    common_aligned_affixes(shown_syls, &shown_chars, &full_syls, &full_chars);
                 let shown_mid_end = shown_chars.len().saturating_sub(suf);
                 let full_mid_end = full_chars.len().saturating_sub(suf);
                 for (start, len, py_key, learned_word) in active_in_shown {
@@ -244,23 +230,16 @@ impl LearningStore {
                     &full_syls,
                     &cleaned,
                     lex,
-                    fuzzy,
                 );
                 for cand in cands {
                     let overlaps_penalized = penalized_ranges
                         .iter()
                         .any(|&(pl, pr)| cand.start < pr && cand.end > pl);
-                    let cand_syls = &full_syls[cand.start..cand.end];
-                    if overlaps_penalized
-                        || idx.is_tombstoned_fuzzy(cand_syls, &cand.word, fuzzy, lex)
-                    {
+                    if overlaps_penalized || idx.is_tombstoned(&cand.pinyin_key, &cand.word) {
                         continue;
                     }
-                    let target_py_key = idx
-                        .resolve_existing_fuzzy_key(cand_syls, &cand.word, fuzzy, lex, now_ts)
-                        .unwrap_or(cand.pinyin_key);
                     if let Some(rec) = idx.confirm_phrase(
-                        &target_py_key,
+                        &cand.pinyin_key,
                         &cand.word,
                         cand.required_count,
                         cand.origin,
@@ -279,9 +258,8 @@ impl LearningStore {
                     .any(|cp| cp.candidate_index > 0 || cp.source == "otoha_alt");
             if has_explicit_correction
                 && (MIN_LEARNED_WORD_CHARS..=MAX_LEARNED_WORD_CHARS).contains(&full_chars.len())
-                && let Some((req_cnt, kind)) =
-                    classify_eligibility(&full_syls, &full_word, lex, fuzzy)
-                && !idx.is_tombstoned_fuzzy(&full_syls, &full_word, fuzzy, lex)
+                && let Some((req_cnt, kind)) = classify_eligibility(&full_syls, &full_word, lex)
+                && !idx.is_tombstoned(&full_py_key, &full_word)
             {
                 let origin = if kind == "rare_lex" {
                     "rare_lex"
@@ -290,11 +268,8 @@ impl LearningStore {
                 } else {
                     "oov_correct"
                 };
-                let target_py_key = idx
-                    .resolve_existing_fuzzy_key(&full_syls, &full_word, fuzzy, lex, now_ts)
-                    .unwrap_or_else(|| full_py_key.clone());
                 if let Some(rec) =
-                    idx.confirm_phrase(&target_py_key, &full_word, req_cnt, origin, now_ts, false)
+                    idx.confirm_phrase(&full_py_key, &full_word, req_cnt, origin, now_ts, false)
                 {
                     deltas.push(PendingDelta::SyncPhrase(rec));
                     learned_this_commit = true;
@@ -312,9 +287,9 @@ impl LearningStore {
                 merged_syls.extend(full_syls.iter().cloned());
                 let merged_word = format!("{prev_word}{full_word}");
                 let merged_py = join_pinyin_key(&merged_syls);
-                if !idx.is_tombstoned_fuzzy(&merged_syls, &merged_word, fuzzy, lex)
+                if !idx.is_tombstoned(&merged_py, &merged_word)
                     && let Some((req_cnt, kind)) =
-                        classify_eligibility(&merged_syls, &merged_word, lex, fuzzy)
+                        classify_eligibility(&merged_syls, &merged_word, lex)
                 {
                     let pair_cnt =
                         idx.inc_pick_pair(&prev_py, &prev_word, &full_py_key, &full_word, now_ts);
@@ -325,17 +300,8 @@ impl LearningStore {
                         } else {
                             "oov_pair"
                         };
-                        let target_merged_py = idx
-                            .resolve_existing_fuzzy_key(
-                                &merged_syls,
-                                &merged_word,
-                                fuzzy,
-                                lex,
-                                now_ts,
-                            )
-                            .unwrap_or(merged_py);
                         if let Some(rec) = idx.confirm_phrase(
-                            &target_merged_py,
+                            &merged_py,
                             &merged_word,
                             req_cnt,
                             origin,
@@ -408,7 +374,6 @@ pub fn classify_eligibility(
     syls: &[String],
     word: &str,
     lex: Option<&Lexicon>,
-    fuzzy: Option<&FuzzyPinyinConfig>,
 ) -> Option<(u64, &'static str)> {
     let len = word.chars().count();
     if !(MIN_LEARNED_WORD_CHARS..=MAX_LEARNED_WORD_CHARS).contains(&len)
@@ -446,51 +411,6 @@ pub fn classify_eligibility(
             return None;
         }
 
-        if let Some(f) = fuzzy.filter(|f| f.is_active()) {
-            let groups: Vec<Vec<u16>> = syls
-                .iter()
-                .map(|s| {
-                    let mut ids = Vec::new();
-                    for cand in expand_fuzzy_syllables(s, f, lex).into_iter().take(4) {
-                        if let Some(id) = lex.syllable_id(&cand)
-                            && !ids.contains(&id)
-                        {
-                            ids.push(id);
-                        }
-                    }
-                    ids
-                })
-                .collect();
-            if groups.iter().all(|g| !g.is_empty()) && groups.iter().any(|g| g.len() > 1) {
-                let mut combos: Vec<Vec<u16>> = vec![Vec::with_capacity(len)];
-                for group in &groups {
-                    let mut next = Vec::new();
-                    for prefix in &combos {
-                        for &id in group {
-                            if next.len() >= 16 {
-                                break;
-                            }
-                            let mut item = prefix.clone();
-                            item.push(id);
-                            next.push(item);
-                        }
-                        if next.len() >= 16 {
-                            break;
-                        }
-                    }
-                    combos = next;
-                }
-                for ids in combos {
-                    if exact_ids.as_ref() == Some(&ids) {
-                        continue;
-                    }
-                    if check_ids(&ids, &mut found_rare) {
-                        return None;
-                    }
-                }
-            }
-        }
-
         if found_rare {
             return Some((RARE_LEX_REQUIRED_CONFIRMATIONS, "rare_lex"));
         }
@@ -498,80 +418,17 @@ pub fn classify_eligibility(
     Some((OOV_REQUIRED_CONFIRMATIONS, "oov"))
 }
 
-fn syllables_equiv(
-    a: &str,
-    b: &str,
-    fuzzy: Option<&FuzzyPinyinConfig>,
-    lex: Option<&Lexicon>,
-) -> bool {
-    if a == b {
-        return true;
-    }
-    let (Some(f), Some(lex)) = (fuzzy.filter(|f| f.is_active()), lex) else {
-        return false;
-    };
-    expand_fuzzy_syllables(b, f, lex)
-        .iter()
-        .any(|cand| cand == a)
-}
-
-fn syllable_streams_compatible(
-    shown: &[String],
-    committed: &[String],
-    fuzzy: Option<&FuzzyPinyinConfig>,
-    lex: Option<&Lexicon>,
-) -> bool {
+fn syllable_streams_compatible(shown: &[String], committed: &[String]) -> bool {
     if shown.is_empty() || committed.is_empty() {
         return false;
     }
     if shown == committed {
         return true;
     }
-    if shown.len() == committed.len()
-        && shown
-            .iter()
-            .zip(committed.iter())
-            .all(|(a, b)| syllables_equiv(a, b, fuzzy, lex))
-    {
-        return true;
-    }
-    if shown
+    shown
         .iter()
         .flat_map(|s| s.bytes())
         .eq(committed.iter().flat_map(|s| s.bytes()))
-    {
-        return true;
-    }
-    if fuzzy.is_some_and(FuzzyPinyinConfig::is_active) {
-        let min_len = shown.len().min(committed.len());
-        let mut pref = 0usize;
-        while pref < min_len && syllables_equiv(&shown[pref], &committed[pref], fuzzy, lex) {
-            pref += 1;
-        }
-        let mut suf = 0usize;
-        while pref + suf < min_len
-            && syllables_equiv(
-                &shown[shown.len() - 1 - suf],
-                &committed[committed.len() - 1 - suf],
-                fuzzy,
-                lex,
-            )
-        {
-            suf += 1;
-        }
-        let s_mid = &shown[pref..shown.len() - suf];
-        let c_mid = &committed[pref..committed.len() - suf];
-        if !s_mid.is_empty()
-            && !c_mid.is_empty()
-            && s_mid
-                .iter()
-                .flat_map(|s| s.bytes())
-                .eq(c_mid.iter().flat_map(|s| s.bytes()))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn common_aligned_affixes(
@@ -579,8 +436,6 @@ fn common_aligned_affixes(
     shown_chars: &[char],
     full_syls: &[String],
     full_chars: &[char],
-    fuzzy: Option<&FuzzyPinyinConfig>,
-    lex: Option<&Lexicon>,
 ) -> (usize, usize) {
     let m = shown_chars.len();
     let n = full_chars.len();
@@ -588,19 +443,14 @@ fn common_aligned_affixes(
     let mut pref = 0usize;
     while pref < min_len
         && shown_chars[pref] == full_chars[pref]
-        && syllables_equiv(&shown_syls[pref], &full_syls[pref], fuzzy, lex)
+        && shown_syls[pref] == full_syls[pref]
     {
         pref += 1;
     }
     let mut suf = 0usize;
     while pref + suf < min_len
         && shown_chars[m - 1 - suf] == full_chars[n - 1 - suf]
-        && syllables_equiv(
-            &shown_syls[shown_syls.len() - 1 - suf],
-            &full_syls[full_syls.len() - 1 - suf],
-            fuzzy,
-            lex,
-        )
+        && shown_syls[shown_syls.len() - 1 - suf] == full_syls[full_syls.len() - 1 - suf]
     {
         suf += 1;
     }
@@ -612,8 +462,6 @@ pub(crate) fn find_active_spans_in_text(
     idx: &LearningIndex,
     syls: &[String],
     text_chars: &[char],
-    lex: Option<&Lexicon>,
-    fuzzy: Option<&FuzzyPinyinConfig>,
     now_ts: i64,
 ) -> Vec<(usize, usize, String, String)> {
     let n = text_chars.len();
@@ -626,8 +474,8 @@ pub(crate) fn find_active_spans_in_text(
     for start in 0..n {
         let limit = (n - start).min(max_span);
         for len in MIN_LEARNED_WORD_CHARS..=limit {
-            let active =
-                idx.lookup_exact_active_fuzzy(&syls[start..start + len], fuzzy, lex, now_ts);
+            let py_key = join_pinyin_key(&syls[start..start + len]);
+            let active = idx.lookup_exact_active(&py_key, now_ts);
             if active.is_empty() {
                 continue;
             }
@@ -651,7 +499,6 @@ fn extract_error_driven_candidates(
     full_syls: &[String],
     cleaned: &[CleanPiece],
     lex: Option<&Lexicon>,
-    fuzzy: Option<&FuzzyPinyinConfig>,
 ) -> Vec<ExtractedCandidate> {
     let n = full_chars.len();
     if full_syls.len() != n || n < MIN_LEARNED_WORD_CHARS || shown_chars.is_empty() {
@@ -690,7 +537,7 @@ fn extract_error_driven_candidates(
         }
         let w: String = full_chars[l..r].iter().collect();
         let syl_slice = &full_syls[l..r];
-        let Some((req_cnt, kind)) = classify_eligibility(syl_slice, &w, lex, fuzzy) else {
+        let Some((req_cnt, kind)) = classify_eligibility(syl_slice, &w, lex) else {
             return false;
         };
         let py_key = join_pinyin_key(syl_slice);
@@ -735,7 +582,7 @@ fn extract_error_driven_candidates(
         }
     } else {
         let (pref, suf) =
-            common_aligned_affixes(shown_syls, shown_chars, full_syls, full_chars, fuzzy, lex);
+            common_aligned_affixes(shown_syls, shown_chars, full_syls, full_chars);
         let mid_l = pref;
         let mid_r = n.saturating_sub(suf);
         if mid_r > mid_l {

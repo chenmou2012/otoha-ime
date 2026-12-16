@@ -5,12 +5,12 @@
 use crate::{
     engine::{
         lexicon::Lexicon,
-        pinyin::{ParsedSyllable, expand_fuzzy_syllables, find_single_split_index},
+        pinyin::{ParsedSyllable, find_single_split_index},
     },
     package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
     protocol::{ComposedCandidate, Hypothesis},
     storage::{
-        config::{FuzzyPinyinConfig, RuntimeConfig},
+        config::RuntimeConfig,
         learning::{
             LearningIndex, find_active_spans_in_text,
             types::{normalize_pinyin_syllables, unix_now_secs},
@@ -468,26 +468,24 @@ pub(super) fn rank_neural_candidates(
 
 type RankedHomophone = (String, Option<(String, String)>);
 
-/// 合并词库与自动学习同音多字词候选（支持小预算模糊音展开，并透传原存储学习键供原地遗忘）：
+/// 合并词库与自动学习同音多字词候选，并透传原存储学习键供原地遗忘：
 /// - 仅已毕业（`active`）词条参与排序提升，未毕业观察态绝不抢占首位，仅在精确查词时温和插入第 2 位；
 /// - 内置 OLEX 前 10 名常见词不受额外静态加分干扰；无任何命中时严格原序返回。
-#[allow(clippy::too_many_arguments)]
 fn merge_and_rerank_homophones(
     static_rows: Vec<(String, u32)>,
     learning: Option<&LearningIndex>,
     rules: &LexiconRulesOverlay,
     syls: &[String],
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
-    lex: &Lexicon,
     include_observing: bool,
 ) -> Vec<RankedHomophone> {
     let Some(idx) = learning else {
         return static_rows.into_iter().map(|(w, _)| (w, None)).collect();
     };
     let now_ts = unix_now_secs();
-    let active = idx.lookup_exact_active_fuzzy(syls, fuzzy_opt, Some(lex), now_ts);
+    let py_key = syls.join(" ");
+    let active = idx.lookup_exact_active(&py_key, now_ts);
     let observing = if include_observing {
-        idx.lookup_exact_observing_fuzzy(syls, fuzzy_opt, Some(lex), now_ts)
+        idx.lookup_exact_observing(&py_key, now_ts)
     } else {
         Vec::new()
     };
@@ -571,8 +569,6 @@ fn merge_and_rerank_homophones(
 pub(super) fn annotate_neural_learned_candidates(
     candidates: &mut [ComposedCandidate],
     learning: Option<&LearningIndex>,
-    lex: &Lexicon,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
 ) {
     let Some(idx) = learning else {
         return;
@@ -597,7 +593,7 @@ pub(super) fn annotate_neural_learned_candidates(
         if syls.len() != chars.len() {
             continue;
         }
-        let spans = find_active_spans_in_text(idx, &syls, &chars, Some(lex), fuzzy_opt, now_ts);
+        let spans = find_active_spans_in_text(idx, &syls, &chars, now_ts);
         if let Some((_, _, py_key, word)) = spans
             .into_iter()
             .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
@@ -615,7 +611,6 @@ pub(super) fn append_classic_candidates(
     seen: &mut HashSet<String>,
     path: &[ParsedSyllable],
     seg_start: usize,
-    cfg: &RuntimeConfig,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
     policy: &LexiconPolicy,
@@ -627,10 +622,9 @@ pub(super) fn append_classic_candidates(
     let preedits = build_path_preedits(&[path.to_vec()]);
     let pre = &preedits[0];
     let full_syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
-    let fuzzy_opt = cfg.fuzzy_pinyin.is_active().then_some(&cfg.fuzzy_pinyin);
     let now_ts = unix_now_secs();
 
-    // 1. 精确匹配词条：2..=4 音节融合 OLEX 与已学词条（含模糊音展开）；5..=6 音节补充已学与观察态新词
+    // 1. 精确匹配词条：2..=4 音节融合 OLEX 与已学词条；5..=6 音节补充已学与观察态新词
     if (2..=4).contains(&path.len()) {
         let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
         let static_rows: Vec<(String, u32)> = lex
@@ -644,8 +638,6 @@ pub(super) fn append_classic_candidates(
             learning,
             rules,
             &full_syls,
-            fuzzy_opt,
-            lex,
             true,
         );
         let pre_full = pre.last().cloned().unwrap_or_default();
@@ -675,10 +667,11 @@ pub(super) fn append_classic_candidates(
     {
         let pre_full = pre.last().cloned().unwrap_or_default();
         let end_full = path.last().unwrap().end;
+        let full_key = full_syls.join(" ");
         for rec in idx
-            .lookup_exact_active_fuzzy(&full_syls, fuzzy_opt, Some(lex), now_ts)
+            .lookup_exact_active(&full_key, now_ts)
             .into_iter()
-            .chain(idx.lookup_exact_observing_fuzzy(&full_syls, fuzzy_opt, Some(lex), now_ts))
+            .chain(idx.lookup_exact_observing(&full_key, now_ts))
         {
             if rules.is_blocked(&full_syls, &rec.word) {
                 continue;
@@ -720,8 +713,6 @@ pub(super) fn append_classic_candidates(
                 learning,
                 rules,
                 sub_syls,
-                fuzzy_opt,
-                lex,
                 false,
             );
             for (text, learned_meta) in ordered.into_iter().take(prefix_limit + 4) {
@@ -747,39 +738,27 @@ pub(super) fn append_classic_candidates(
         }
     }
 
-    // 3. 首音节全量单字表（单字完全不参与用户习惯重排，始终保持纯 OLEX 字频与模糊音顺序）
+    // 3. 首音节全量单字表（单字完全不参与用户习惯重排，始终保持纯 OLEX 字频顺序）
     let first_syl = &path[0];
     let first_syl_slice = &full_syls[..1];
-    let mut syl_ids = vec![first_syl.lex_id];
-    if cfg.fuzzy_pinyin.is_active() {
-        for alt in expand_fuzzy_syllables(&first_syl.pinyin, &cfg.fuzzy_pinyin, lex) {
-            if let Some(aid) = lex.syllable_id(&alt)
-                && !syl_ids.contains(&aid)
-            {
-                syl_ids.push(aid);
-            }
-        }
-    }
     let cap = if path.len() == 1 { 80 } else { 40 };
-    for &sid in &syl_ids {
-        for e in lex.single_chars(sid, cap) {
-            if rules.is_blocked(first_syl_slice, e.text) {
-                continue;
-            }
-            if seen.insert(e.text.to_owned()) {
-                out.push(ComposedCandidate {
-                    text: e.text.to_owned(),
-                    comment: String::new(),
-                    preedit: pre[0].clone(),
-                    start: seg_start,
-                    end: first_syl.end,
-                    source: "otoha_lex".into(),
-                    underline_bytes: 0,
-                    canonical_text: None,
-                    learned_pinyin_key: None,
-                    learned_word: None,
-                });
-            }
+    for e in lex.single_chars(first_syl.lex_id, cap) {
+        if rules.is_blocked(first_syl_slice, e.text) {
+            continue;
+        }
+        if seen.insert(e.text.to_owned()) {
+            out.push(ComposedCandidate {
+                text: e.text.to_owned(),
+                comment: String::new(),
+                preedit: pre[0].clone(),
+                start: seg_start,
+                end: first_syl.end,
+                source: "otoha_lex".into(),
+                underline_bytes: 0,
+                canonical_text: None,
+                learned_pinyin_key: None,
+                learned_word: None,
+            });
         }
     }
 }

@@ -13,7 +13,7 @@ mod partial;
 mod preedit;
 mod ranker;
 
-pub use cache::{ComposeLruCache, SessionComposeState, fuzzy_config_mask};
+pub use cache::{ComposeLruCache, SessionComposeState};
 
 use assemble::finalize_composed_outcome;
 use decode::{prepare_decode_plan, run_neural_decoding};
@@ -213,7 +213,6 @@ pub fn run_compose_with_extensions(
     }
 
     // 3. 拼音/双拼切分（含未完尾段识别、全拼简码/混拼词图还音与最长前缀恢复）
-    let fuzzy_opt = cfg.fuzzy_pinyin.is_active().then_some(&cfg.fuzzy_pinyin);
     let parsed = pinyin.parse_with_tail(
         &active_scheme,
         &req.raw,
@@ -221,7 +220,6 @@ pub fn run_compose_with_extensions(
         cfg.max_segmentation_paths,
         1,
         abbr_enabled,
-        fuzzy_opt,
         lex,
     );
     let is_double_pinyin = pinyin.is_double_pinyin(&active_scheme);
@@ -430,7 +428,6 @@ pub fn run_compose_with_extensions(
             &parsed,
             target_end,
             partial_tail_enabled,
-            fuzzy_opt,
             model,
             lex,
             pinyin,
@@ -456,9 +453,6 @@ pub fn run_compose_with_extensions(
         parsed.paths,
         parsed.path_prior_deltas,
         parsed_restored,
-        cfg,
-        lex,
-        learning,
     );
     let mut decode = run_neural_decoding(
         req,
@@ -466,7 +460,6 @@ pub fn run_compose_with_extensions(
         &plan,
         target_end,
         abbr_enabled,
-        fuzzy_opt,
         cfg,
         private,
         model,
@@ -509,7 +502,6 @@ pub fn run_compose_with_extensions(
         parsed_restored,
         &parsed_raw_tokens,
         target_end,
-        fuzzy_opt,
         &decode,
         user_head,
         tool_cands,

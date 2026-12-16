@@ -9,7 +9,7 @@
 
 use super::{
     ComposeOutcome,
-    cache::{ComposeLruCache, fuzzy_config_mask},
+    cache::ComposeLruCache,
     decode::predict_cached_path,
     ranker::apply_s2t_if_enabled,
 };
@@ -407,7 +407,6 @@ pub(super) fn try_compose_mixed_zh_en(
     };
 
     let no_cache = private || cfg.privacy_mode || !cfg.enabled;
-    let fuzzy_mask = fuzzy_config_mask(cfg);
     let max_model_len = model.manifest.config.max_length;
 
     // 逐段解码中文并保留英文段原样与规范大小写
@@ -439,7 +438,6 @@ pub(super) fn try_compose_mixed_zh_en(
                     cfg,
                     private,
                     no_cache,
-                    fuzzy_mask,
                     model,
                     lex,
                     rules,
@@ -585,7 +583,6 @@ fn decode_zh_segment(
     cfg: &RuntimeConfig,
     private: bool,
     no_cache: bool,
-    fuzzy_mask: u64,
     model: &mut Model,
     lex: &Lexicon,
     rules: &LexiconRulesOverlay,
@@ -608,11 +605,8 @@ fn decode_zh_segment(
         syls,
         None,
         Duration::from_millis(80),
-        cfg,
         no_cache,
-        fuzzy_mask,
         model,
-        lex,
         learning,
         lru,
         received_at,

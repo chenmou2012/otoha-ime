@@ -384,7 +384,7 @@ pub fn spawn_inference_worker(
                         let ctx_hash = model.context_hash(eff_ctx);
                         if !no_cache
                             && let Some(hit) =
-                                shared.cache.lock().unwrap().get(0, 0, ctx_hash, py, prefix)
+                                shared.cache.lock().unwrap().get(0, ctx_hash, py, prefix)
                         {
                             *any_hit = true;
                             return Ok(hit);
@@ -394,8 +394,6 @@ pub fn spawn_inference_worker(
                             session_id,
                             eff_ctx,
                             py,
-                            None,
-                            None,
                             prefix,
                             None,
                             || job.is_cancelled() || job.received_at.elapsed() > budget,
@@ -404,7 +402,7 @@ pub fn spawn_inference_worker(
                         *sp += out.beam_steps_pruned;
                         if !no_cache && !job.is_cancelled() {
                             shared.cache.lock().unwrap().insert(
-                                (0, 0, ctx_hash, py.to_vec(), prefix.map(ToOwned::to_owned)),
+                                (0, ctx_hash, py.to_vec(), prefix.map(ToOwned::to_owned)),
                                 out.hypotheses.clone(),
                             );
                         }

@@ -6,68 +6,13 @@ use super::types::{
     APP_MODE_EN_ENTER_RATIO, APP_MODE_EN_EXIT_RATIO, APP_MODE_HALF_LIFE_DAYS, APP_MODE_MAX_SCORE,
     APP_MODE_MIN_TOTAL_WEIGHT, APP_MODE_NORMAL_WEIGHT, APP_MODE_STALE_EXPIRY_SECS,
     APP_MODE_STRONG_WEIGHT, AUTO_FORGET_CONSECUTIVE_REJECTS, AUTO_FORGET_TOTAL_REJECTS,
-    MAX_APP_MODE_RECORDS, MAX_EXPLICIT_COUNT, MAX_FUZZY_LOOKUP_COMBOS, MAX_LEARNED_WORD_CHARS,
-    MAX_PICK_PAIRS, MIN_LEARNED_WORD_CHARS, OBSERVATION_EXPIRY_SECS, STALE_ACTIVE_EXPIRY_SECS,
-    compute_abbr_key, join_pinyin_key, recency_decay_factor, unix_now_secs,
-};
-use crate::{
-    engine::{lexicon::Lexicon, pinyin::expand_fuzzy_syllables},
-    storage::config::FuzzyPinyinConfig,
+    MAX_APP_MODE_RECORDS, MAX_EXPLICIT_COUNT, MAX_LEARNED_WORD_CHARS, MAX_PICK_PAIRS,
+    MIN_LEARNED_WORD_CHARS, OBSERVATION_EXPIRY_SECS, STALE_ACTIVE_EXPIRY_SECS, compute_abbr_key,
+    recency_decay_factor, unix_now_secs,
 };
 use otoha_protocol::types::{AppModeEntry, LearnedEntry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use zeroize::Zeroize;
-
-/// 按当前模糊音配置与小预算上限，将音节序列展开为规范拼音键列表（首项恒为原精确键）。
-pub fn expand_fuzzy_pinyin_keys(
-    syls: &[String],
-    fuzzy: Option<&FuzzyPinyinConfig>,
-    lex: Option<&Lexicon>,
-) -> Vec<String> {
-    if syls.is_empty() {
-        return Vec::new();
-    }
-    let exact = join_pinyin_key(syls);
-    let mut keys = vec![exact.clone()];
-    let (Some(f), Some(lex)) = (fuzzy.filter(|f| f.is_active()), lex) else {
-        return keys;
-    };
-    if syls.len() > MAX_LEARNED_WORD_CHARS {
-        return keys;
-    }
-
-    let groups: Vec<Vec<String>> = syls
-        .iter()
-        .map(|s| expand_fuzzy_syllables(s, f, lex))
-        .collect();
-    if !groups.iter().any(|g| g.len() > 1) {
-        return keys;
-    }
-
-    let mut combos: Vec<Vec<&str>> = vec![Vec::with_capacity(syls.len())];
-    for group in &groups {
-        let mut next: Vec<Vec<&str>> = Vec::new();
-        'outer: for prefix in &combos {
-            for cand in group {
-                let mut item = prefix.clone();
-                item.push(cand.as_str());
-                next.push(item);
-                if next.len() >= MAX_FUZZY_LOOKUP_COMBOS {
-                    break 'outer;
-                }
-            }
-        }
-        combos = next;
-    }
-
-    for combo in combos {
-        let k = combo.join(" ");
-        if k != exact && !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    keys
-}
 
 /// 已生效词条在首选位置被用户改选后的降权结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,45 +307,6 @@ impl LearningIndex {
             .contains(&(pinyin_key.to_owned(), word.to_owned()))
     }
 
-    /// 检查词条在精确键或模糊等价拼音键下是否已被手动遗忘（阻止跨模糊音复活）。
-    pub fn is_tombstoned_fuzzy(
-        &self,
-        syls: &[String],
-        word: &str,
-        fuzzy: Option<&FuzzyPinyinConfig>,
-        lex: Option<&Lexicon>,
-    ) -> bool {
-        if self.tombstones.is_empty() {
-            return false;
-        }
-        for key in expand_fuzzy_pinyin_keys(syls, fuzzy, lex) {
-            if self.is_tombstoned(&key, word) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// 若相同汉字词条已在精确键或模糊等价键下存在（含观察态/正式态），返回其原始存储 `pinyin_key`，
-    /// 供跨模糊音确认毕业时复用到同一条记录而避免产生重复词条。
-    pub fn resolve_existing_fuzzy_key(
-        &self,
-        syls: &[String],
-        word: &str,
-        fuzzy: Option<&FuzzyPinyinConfig>,
-        lex: Option<&Lexicon>,
-        now_ts: i64,
-    ) -> Option<String> {
-        for key in expand_fuzzy_pinyin_keys(syls, fuzzy, lex) {
-            if let Some(list) = self.by_pinyin.get(&key)
-                && list.iter().any(|r| r.word == word && !r.is_expired(now_ts))
-            {
-                return Some(key);
-            }
-        }
-        None
-    }
-
     /// 精确查询指定规范全拼键下的全部记录（含观察态与正式态）。
     pub fn lookup_exact(&self, pinyin_key: &str) -> &[LearnedPhraseRecord] {
         self.by_pinyin
@@ -417,30 +323,6 @@ impl LearningIndex {
             .collect()
     }
 
-    /// 在精确键及小预算模糊等价键下查询已毕业且未过期的正式词条（精确键优先，按词文本去重）。
-    pub fn lookup_exact_active_fuzzy(
-        &self,
-        syls: &[String],
-        fuzzy: Option<&FuzzyPinyinConfig>,
-        lex: Option<&Lexicon>,
-        now_ts: i64,
-    ) -> Vec<&LearnedPhraseRecord> {
-        if self.by_pinyin.is_empty() || syls.is_empty() {
-            return Vec::new();
-        }
-        let keys = expand_fuzzy_pinyin_keys(syls, fuzzy, lex);
-        let mut out: Vec<&LearnedPhraseRecord> = Vec::new();
-        let mut seen_words: HashSet<&str> = HashSet::new();
-        for key in &keys {
-            for rec in self.lookup_exact_active(key, now_ts) {
-                if seen_words.insert(rec.word.as_str()) {
-                    out.push(rec);
-                }
-            }
-        }
-        out
-    }
-
     /// 精确查询指定规范全拼键下处于观察态且未过期的待确认词条。
     pub fn lookup_exact_observing(
         &self,
@@ -451,30 +333,6 @@ impl LearningIndex {
             .iter()
             .filter(|r| r.is_observing() && !r.is_expired(now_ts))
             .collect()
-    }
-
-    /// 在精确键及小预算模糊等价键下查询观察态且未过期的待确认词条（精确键优先，按词文本去重）。
-    pub fn lookup_exact_observing_fuzzy(
-        &self,
-        syls: &[String],
-        fuzzy: Option<&FuzzyPinyinConfig>,
-        lex: Option<&Lexicon>,
-        now_ts: i64,
-    ) -> Vec<&LearnedPhraseRecord> {
-        if self.by_pinyin.is_empty() || syls.is_empty() {
-            return Vec::new();
-        }
-        let keys = expand_fuzzy_pinyin_keys(syls, fuzzy, lex);
-        let mut out: Vec<&LearnedPhraseRecord> = Vec::new();
-        let mut seen_words: HashSet<&str> = HashSet::new();
-        for key in &keys {
-            for rec in self.lookup_exact_observing(key, now_ts) {
-                if seen_words.insert(rec.word.as_str()) {
-                    out.push(rec);
-                }
-            }
-        }
-        out
     }
 
     /// 简拼或混合前缀召回（仅返回已毕业且未过期的正式词条，观察态绝不介入简拼）。

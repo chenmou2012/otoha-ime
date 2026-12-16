@@ -137,13 +137,13 @@ fn main() -> Result<()> {
             let ctx_long_plus4 = format!("{ctx_long}并完成回归");
             let py8 = &stream[..8];
             // 预热
-            m.predict_with_context(1, Some(ctx_long), py8, None, None, None, None, || false)?;
+            m.predict_with_context(1, Some(ctx_long), py8, None, None, || false)?;
 
             let mut cached_wall = Vec::new();
             for shift in 0..18 {
                 let p = &stream[shift % 3..shift % 3 + 8];
                 let t0 = Instant::now();
-                m.predict_with_context(1, Some(ctx_long), p, None, None, None, None, || false)?;
+                m.predict_with_context(1, Some(ctx_long), p, None, None, || false)?;
                 cached_wall.push(t0.elapsed().as_secs_f64() * 1000.);
             }
 
@@ -151,18 +151,18 @@ fn main() -> Result<()> {
             for shift in 0..18 {
                 let p = &stream[shift % 3..shift % 3 + 8];
                 // 保持在 max_ctx_len=64 以内，先回退到 ctx_mid 再测纯增量追加 4 字 + 8 音节解码
-                m.predict_with_context(2, Some(ctx_mid), &stream[..2], None, None, None, None, || false)?;
+                m.predict_with_context(2, Some(ctx_mid), &stream[..2], None, None, || false)?;
                 let t0 = Instant::now();
-                m.predict_with_context(2, Some(&ctx_mid_plus4), p, None, None, None, None, || false)?;
+                m.predict_with_context(2, Some(&ctx_mid_plus4), p, None, None, || false)?;
                 inc4_wall.push(t0.elapsed().as_secs_f64() * 1000.);
             }
 
             let mut hyst_wall = Vec::new();
             for shift in 0..18 {
                 let p = &stream[shift % 3..shift % 3 + 8];
-                m.predict_with_context(4, Some(ctx_long), &stream[..2], None, None, None, None, || false)?;
+                m.predict_with_context(4, Some(ctx_long), &stream[..2], None, None, || false)?;
                 let t0 = Instant::now();
-                m.predict_with_context(4, Some(&ctx_long_plus4), p, None, None, None, None, || false)?;
+                m.predict_with_context(4, Some(&ctx_long_plus4), p, None, None, || false)?;
                 hyst_wall.push(t0.elapsed().as_secs_f64() * 1000.);
             }
 
@@ -171,21 +171,21 @@ fn main() -> Result<()> {
                 let p = &stream[shift % 3..shift % 3 + 8];
                 m.clear_context_session(3);
                 let t0 = Instant::now();
-                m.predict_with_context(3, Some(ctx_long), p, None, None, None, None, || false)?;
+                m.predict_with_context(3, Some(ctx_long), p, None, None, || false)?;
                 cold64_wall.push(t0.elapsed().as_secs_f64() * 1000.);
             }
 
             let mut ctx_bd = Value::Null;
             if breakdown {
                 // 前序冷启/增量用例已覆盖 2 槽 LRU，先重新预热会话 1 确保此处测纯缓存命中。
-                m.predict_with_context(1, Some(ctx_long), py8, None, None, None, None, || false)?;
+                m.predict_with_context(1, Some(ctx_long), py8, None, None, || false)?;
                 profile::set_enabled(true);
                 profile::reset();
                 let iters = 18usize;
                 let t0 = Instant::now();
                 for shift in 0..iters {
                     let p = &stream[shift % 3..shift % 3 + 8];
-                    m.predict_with_context(1, Some(ctx_long), p, None, None, None, None, || false)?;
+                    m.predict_with_context(1, Some(ctx_long), p, None, None, || false)?;
                 }
                 let avg_us = t0.elapsed().as_secs_f64() * 1e6 / (iters as f64);
                 let snap = profile::snapshot();

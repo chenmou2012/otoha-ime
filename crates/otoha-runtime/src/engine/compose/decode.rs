@@ -1,29 +1,20 @@
-//! 完整多音节神经解码编排：模糊音路径规范化、LRU 缓存查表、续写后缀切片与多路径贝叶斯融合。
+//! 完整多音节神经解码编排：LRU 缓存查表、续写后缀切片与多路径贝叶斯融合。
 //!
 //! 许可证：GPL-3.0-or-later
 
 use super::{
     ComposeOutcome,
-    cache::{ComposeLruCache, SessionComposeState, fuzzy_config_mask},
+    cache::{ComposeLruCache, SessionComposeState},
     ranker::slice_suffix_hypotheses,
 };
 use crate::{
     engine::{
         lexicon::Lexicon,
-        neural::{
-            BEAM_FUZZY_LEARNED_SPAN_PENALTY, BEAM_FUZZY_SUBST_PENALTY, Model,
-            merge_multi_path_hypotheses_with_penalty,
-        },
-        pinyin::{
-            ParsedSyllable, PinyinEngine, canonicalize_fuzzy_path_with_learning,
-            exact_active_learned_mask, expand_fuzzy_syllables,
-        },
+        neural::{Model, merge_multi_path_hypotheses_with_penalty},
+        pinyin::{ParsedSyllable, PinyinEngine},
     },
     protocol::{ComposeRequest, Hypothesis},
-    storage::{
-        config::{FuzzyPinyinConfig, RuntimeConfig},
-        learning::LearningIndex,
-    },
+    storage::{config::RuntimeConfig, learning::LearningIndex},
 };
 use std::time::{Duration, Instant};
 
@@ -40,33 +31,16 @@ pub(super) struct DecodeResult {
     pub fallback_partial: bool,
 }
 
-/// 若启用模糊音且非简拼还音路径，优先通过词库 Viterbi 规范化主路径并保留原路径作为备选。
+/// 组装多路径解码计划（简拼还音路径开启词图先验融合）。
 pub(super) fn prepare_decode_plan(
-    mut active_paths: Vec<Vec<ParsedSyllable>>,
-    mut prior_deltas: Vec<f32>,
+    active_paths: Vec<Vec<ParsedSyllable>>,
+    prior_deltas: Vec<f32>,
     parsed_restored: bool,
-    cfg: &RuntimeConfig,
-    lex: &Lexicon,
-    learning: Option<&LearningIndex>,
 ) -> DecodePlan {
-    let mut use_prior_fusion = parsed_restored;
-    if !parsed_restored
-        && cfg.fuzzy_pinyin.is_active()
-        && let Some(primary) = active_paths.first()
-        && let Some((canon_path, prior_gain)) =
-            canonicalize_fuzzy_path_with_learning(primary, &cfg.fuzzy_pinyin, lex, learning)
-    {
-        active_paths.insert(0, canon_path);
-        prior_deltas = vec![0.0; active_paths.len()];
-        if prior_deltas.len() > 1 {
-            prior_deltas[1] = -prior_gain;
-        }
-        use_prior_fusion = true;
-    }
     DecodePlan {
         active_paths,
         prior_deltas,
-        use_prior_fusion,
+        use_prior_fusion: parsed_restored,
     }
 }
 
@@ -78,11 +52,8 @@ pub(super) fn predict_cached_path(
     syls: &[ParsedSyllable],
     prefix: Option<&str>,
     budget: Duration,
-    cfg: &RuntimeConfig,
     no_cache: bool,
-    fuzzy_mask: u64,
     model: &mut Model,
-    lex: &Lexicon,
     learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
     received_at: Instant,
@@ -91,39 +62,10 @@ pub(super) fn predict_cached_path(
 ) -> anyhow::Result<Vec<Hypothesis>> {
     let py_vec: Vec<String> = syls.iter().map(|s| s.pinyin.clone()).collect();
     out.ran_neural = true;
-    let mut lock_fp = 0u64;
-    let (fuzzy_alts, fuzzy_penalties): (Option<Vec<Vec<String>>>, Option<Vec<f32>>) =
-        if cfg.fuzzy_pinyin.is_active() {
-            let locked = exact_active_learned_mask(&py_vec, learning);
-            let mut penalties = Vec::with_capacity(py_vec.len());
-            for (i, &is_locked) in locked.iter().enumerate() {
-                if is_locked && i < 64 {
-                    lock_fp |= 1u64 << i;
-                }
-                penalties.push(if is_locked {
-                    BEAM_FUZZY_LEARNED_SPAN_PENALTY
-                } else {
-                    BEAM_FUZZY_SUBST_PENALTY
-                });
-            }
-            // 解码端保留完整模糊音候选用字并按位置施加软先验惩罚，不再硬锁死强语境模糊纠错
-            let alts = py_vec
-                .iter()
-                .map(|s| expand_fuzzy_syllables(s, &cfg.fuzzy_pinyin, lex))
-                .collect();
-            (Some(alts), Some(penalties))
-        } else {
-            (None, None)
-        };
-    let bias_plan = learning
-        .and_then(|idx| model.build_beam_bias_plan(idx, &py_vec, fuzzy_alts.as_deref()));
-    let bias_fp = bias_plan
-        .as_ref()
-        .map(|p| p.fingerprint)
-        .unwrap_or(0)
-        ^ lock_fp.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let bias_plan = learning.and_then(|idx| model.build_beam_bias_plan(idx, &py_vec));
+    let bias_fp = bias_plan.as_ref().map(|p| p.fingerprint).unwrap_or(0);
     if !no_cache
-        && let Some(hit) = lru.get(fuzzy_mask, bias_fp, ctx_hash, &py_vec, prefix)
+        && let Some(hit) = lru.get(bias_fp, ctx_hash, &py_vec, prefix)
     {
         return Ok(hit);
     }
@@ -132,8 +74,6 @@ pub(super) fn predict_cached_path(
         session_id,
         effective_ctx,
         &py_vec,
-        fuzzy_alts.as_deref(),
-        fuzzy_penalties.as_deref(),
         prefix,
         bias_plan.as_ref(),
         || is_cancelled() || received_at.elapsed() > budget,
@@ -142,13 +82,7 @@ pub(super) fn predict_cached_path(
     out.beam_steps_pruned += res.beam_steps_pruned;
     if !no_cache && !is_cancelled() {
         lru.insert(
-            (
-                fuzzy_mask,
-                bias_fp,
-                ctx_hash,
-                py_vec,
-                prefix.map(ToOwned::to_owned),
-            ),
+            (bias_fp, ctx_hash, py_vec, prefix.map(ToOwned::to_owned)),
             res.hypotheses.clone(),
         );
     }
@@ -163,10 +97,8 @@ fn decode_continuing_suffix(
     active_scheme: &str,
     active_paths: &[Vec<ParsedSyllable>],
     abbr_enabled: bool,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     cfg: &RuntimeConfig,
     no_cache: bool,
-    fuzzy_mask: u64,
     model: &mut Model,
     lex: &Lexicon,
     pinyin: &PinyinEngine,
@@ -198,7 +130,6 @@ fn decode_continuing_suffix(
         cfg.max_segmentation_paths,
         1,
         abbr_enabled,
-        fuzzy_opt,
         lex,
     );
     let all_paths = if !all_parsed.partial {
@@ -222,11 +153,8 @@ fn decode_continuing_suffix(
                 first_all,
                 Some(confirmed_norm.as_ref()),
                 Duration::from_millis(120),
-                cfg,
                 no_cache,
-                fuzzy_mask,
                 model,
-                lex,
                 learning,
                 lru,
                 received_at,
@@ -252,11 +180,8 @@ fn decode_continuing_suffix(
             &active_paths[0],
             None,
             Duration::from_millis(120),
-            cfg,
             no_cache,
-            fuzzy_mask,
             model,
-            lex,
             learning,
             lru,
             received_at,
@@ -277,9 +202,7 @@ fn decode_full_multipath(
     plan: &DecodePlan,
     cfg: &RuntimeConfig,
     no_cache: bool,
-    fuzzy_mask: u64,
     model: &mut Model,
-    lex: &Lexicon,
     learning: Option<&LearningIndex>,
     lru: &mut ComposeLruCache,
     received_at: Instant,
@@ -294,11 +217,8 @@ fn decode_full_multipath(
         &plan.active_paths[0],
         None,
         Duration::from_millis(120),
-        cfg,
         no_cache,
-        fuzzy_mask,
         model,
-        lex,
         learning,
         lru,
         received_at,
@@ -356,11 +276,8 @@ fn decode_full_multipath(
             alt,
             None,
             alt_budget,
-            cfg,
             no_cache,
-            fuzzy_mask,
             model,
-            lex,
             learning,
             lru,
             received_at,
@@ -401,7 +318,6 @@ pub(super) fn run_neural_decoding(
     plan: &DecodePlan,
     target_end: usize,
     abbr_enabled: bool,
-    fuzzy_opt: Option<&FuzzyPinyinConfig>,
     cfg: &RuntimeConfig,
     private: bool,
     model: &mut Model,
@@ -414,7 +330,6 @@ pub(super) fn run_neural_decoding(
     is_cancelled: &impl Fn() -> bool,
     out: &mut ComposeOutcome,
 ) -> DecodeResult {
-    let fuzzy_mask = fuzzy_config_mask(cfg);
     // 开启全局隐私模式或关闭上下文消歧总开关时彻底禁用上下文注入（本句内会话状态在提交/清空时立刻 zeroize）
     let no_cache = private || cfg.privacy_mode;
     let effective_ctx = if no_cache || !cfg.context_disambiguation_active() {
@@ -458,10 +373,8 @@ pub(super) fn run_neural_decoding(
             active_scheme,
             &plan.active_paths,
             abbr_enabled,
-            fuzzy_opt,
             cfg,
             no_cache,
-            fuzzy_mask,
             model,
             lex,
             pinyin,
@@ -480,9 +393,7 @@ pub(super) fn run_neural_decoding(
             plan,
             cfg,
             no_cache,
-            fuzzy_mask,
             model,
-            lex,
             learning,
             lru,
             received_at,

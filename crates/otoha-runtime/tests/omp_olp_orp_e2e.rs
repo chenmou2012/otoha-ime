@@ -332,8 +332,6 @@ fn olp_v1_and_orp_v1_cooperate_with_neural_beam_decode() {
                 &syls,
                 None,
                 None,
-                None,
-                None,
                 Some(&plan),
                 || false,
             )

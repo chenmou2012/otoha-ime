@@ -540,7 +540,6 @@ fn handle_update_config<W: Write + Send + 'static>(
                 || (cfg.effective_beam_prune_gap - prev.effective_beam_prune_gap).abs() > 1e-5
                 || cfg.max_segmentation_paths != prev.max_segmentation_paths
                 || cfg.abbr_pinyin_enabled != prev.abbr_pinyin_enabled
-                || cfg.fuzzy_pinyin != prev.fuzzy_pinyin
                 || cfg.input_scheme != prev.input_scheme
                 || cfg.learning_enabled != prev.learning_enabled
                 || cfg.context_disambiguation_enabled != prev.context_disambiguation_enabled

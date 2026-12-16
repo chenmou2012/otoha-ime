@@ -18,7 +18,7 @@ pub use filter::{
 pub use pgp_crypto::{ValidatedRecipientKey, validate_recipient_public_key};
 
 use crate::{
-    composer::{ComposeOutcome, fuzzy_config_mask},
+    composer::ComposeOutcome,
     daemon::state::ActiveModelMeta,
     model_spec::RUNTIME_VERSION,
     protocol::{ComposeRequest, TraceCommitEvent},
@@ -388,7 +388,7 @@ impl TraceRecorder {
             turn_seq,
             app: req.app.clone(),
             input_scheme: active_scheme.clone(),
-            fuzzy_mask: fuzzy_config_mask(cfg),
+            fuzzy_mask: 0,
             traditional_chinese: cfg.traditional_chinese,
             env: env.clone(),
             surrounding_text: None,
@@ -401,7 +401,7 @@ impl TraceRecorder {
             entry.turn_seq = turn_seq;
             entry.app = req.app.clone();
             entry.input_scheme = active_scheme;
-            entry.fuzzy_mask = fuzzy_config_mask(cfg);
+            entry.fuzzy_mask = 0;
             entry.traditional_chinese = cfg.traditional_chinese;
             entry.env = env;
             entry.surrounding_text = None;
@@ -539,7 +539,7 @@ impl TraceRecorder {
                         } else {
                             cfg.input_scheme.clone()
                         },
-                        fuzzy_config_mask(cfg),
+                        0,
                         cfg.traditional_chinese,
                         TraceEnv {
                             os: std::env::consts::OS.to_owned(),

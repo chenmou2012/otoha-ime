@@ -1,4 +1,4 @@
-//! 运行时主配置、模糊音、快捷工具与应用匹配规则。
+//! 运行时主配置、快捷工具与应用匹配规则。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -56,54 +56,6 @@ fn default_punct_auto_commit_keys() -> Vec<String> {
         "\\".into(),
         "^".into(),
     ]
-}
-
-/// 11 组常用汉语模糊音独立开关配置。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
-pub struct FuzzyPinyinConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub z_zh: bool,
-    #[serde(default)]
-    pub c_ch: bool,
-    #[serde(default)]
-    pub s_sh: bool,
-    #[serde(default)]
-    pub n_l: bool,
-    #[serde(default)]
-    pub r_l: bool,
-    #[serde(default)]
-    pub f_h: bool,
-    #[serde(default)]
-    pub an_ang: bool,
-    #[serde(default)]
-    pub en_eng: bool,
-    #[serde(default)]
-    pub in_ing: bool,
-    #[serde(default)]
-    pub ian_iang: bool,
-    #[serde(default)]
-    pub uan_uang: bool,
-}
-
-impl FuzzyPinyinConfig {
-    /// 判断是否实际开启了至少一组模糊音规则。
-    pub fn is_active(&self) -> bool {
-        self.enabled
-            && (self.z_zh
-                || self.c_ch
-                || self.s_sh
-                || self.n_l
-                || self.r_l
-                || self.f_h
-                || self.an_ang
-                || self.en_eng
-                || self.in_ing
-                || self.ian_iang
-                || self.uan_uang)
-    }
 }
 
 /// 中文标点态下 `{` / `}`（`Shift+[` / `Shift+]`）的映射样式。
@@ -185,8 +137,6 @@ pub struct RuntimeConfig {
     /// 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
     #[serde(default = "default_input_scheme")]
     pub input_scheme: String,
-    #[serde(default)]
-    pub fuzzy_pinyin: FuzzyPinyinConfig,
     /// 束搜索宽度：`0` 表示自动跟随当前模型清单推荐值（清单缺省时回落 `5`），`1..=16` 为用户手动覆写。
     #[serde(default = "default_beam_width")]
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
@@ -335,7 +285,6 @@ impl Default for RuntimeConfig {
             inference_backend: default_inference_backend(),
             effective_inference_backend: String::new(),
             input_scheme: default_input_scheme(),
-            fuzzy_pinyin: FuzzyPinyinConfig::default(),
             beam_width: default_beam_width(),
             beam_prune_gap: default_beam_prune_gap(),
             beam_prune_gap_auto: true,
@@ -539,9 +488,6 @@ impl RuntimeConfig {
         }
         if let Some(v) = patch.input_scheme {
             self.input_scheme = v;
-        }
-        if let Some(v) = patch.fuzzy_pinyin {
-            self.fuzzy_pinyin = v;
         }
         if let Some(v) = patch.beam_width {
             self.beam_width = v;
@@ -812,9 +758,6 @@ pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub input_scheme: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub fuzzy_pinyin: Option<FuzzyPinyinConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
     pub beam_width: Option<usize>,

@@ -320,7 +320,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         // 哪怕单字改选（做 -> 作）也绝对禁止入库
         store.record_shown_top1(1, vec!["zuo".into()], "做".into());
@@ -337,7 +336,6 @@ mod tests {
                 input_scheme: "full_pinyin".into(),
                 app: None,
             },
-            None,
             None,
         );
         // 常见词无错上屏（我的+电脑 == 我的电脑）也不入库
@@ -369,7 +367,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         assert_eq!(store.list_entries(None, 50, 0).1, 0, "单字与无错常见词绝不应入库");
 
@@ -398,7 +395,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         let (_, total, entries) = store.list_entries(Some("音羽"), 10, 0);
         assert_eq!(total, 1);
@@ -422,7 +418,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         let (_, _, entries2) = store.list_entries(Some("音羽"), 10, 0);
         assert_eq!(entries2[0].stage, "active");
@@ -445,7 +440,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         let (_, _, after_r1) = store.list_entries(Some("音羽"), 10, 0);
         assert_eq!(after_r1.len(), 1);
@@ -467,7 +461,6 @@ mod tests {
                 input_scheme: "full_pinyin".into(),
                 app: None,
             },
-            None,
             None,
         );
         assert_eq!(
@@ -492,7 +485,6 @@ mod tests {
                     app: Some("editor".into()),
                 },
                 None,
-                None,
             );
             store.record_commit(
                 &CommitLearnEvent {
@@ -507,7 +499,6 @@ mod tests {
                     input_scheme: "full_pinyin".into(),
                     app: Some("editor".into()),
                 },
-                None,
                 None,
             );
         }
@@ -545,7 +536,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         store.flush_blocking();
         assert_eq!(
@@ -581,7 +571,6 @@ mod tests {
                 input_scheme: "full_pinyin".into(),
                 app: None,
             },
-            None,
             None,
         );
         assert_eq!(store.list_entries(Some("星岚"), 10, 0).1, 0, "手动遗忘墓碑应防复活");
@@ -623,7 +612,6 @@ mod tests {
                 input_scheme: "full_pinyin".into(),
                 app: None,
             },
-            None,
             None,
         );
         let (_, _, entries) = store.list_entries(Some("音羽语"), 10, 0);
@@ -741,7 +729,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         let (_, total, entries) = store.list_entries(None, 20, 0);
         assert_eq!(total, 1, "跨切分超长句 Tab 纠错应仅抽出中间 2 字新词而非整句");
@@ -778,7 +765,6 @@ mod tests {
                 app: None,
             },
             None,
-            None,
         );
         let (_, _, entries2) = store.list_entries(Some("启奥"), 10, 0);
         assert_eq!(entries2[0].stage, "active");
@@ -812,7 +798,6 @@ mod tests {
                 input_scheme: "full_pinyin".into(),
                 app: None,
             },
-            None,
             None,
         );
         let (_, _, after_reject) = store.list_entries(Some("启奥"), 10, 0);
@@ -908,7 +893,6 @@ mod tests {
                     input_scheme: "full_pinyin".into(),
                     app: None,
                 },
-                None,
                 None,
             );
         }

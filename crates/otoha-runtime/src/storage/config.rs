@@ -4,8 +4,7 @@
 
 pub use crate::storage::{default_config_path, default_data_dir};
 pub use otoha_protocol::types::{
-    ConfigPatch, FuzzyPinyinConfig, RuntimeConfig, ToolsConfig, normalize_inference_backend,
-    normalize_input_scheme,
+    ConfigPatch, RuntimeConfig, ToolsConfig, normalize_inference_backend, normalize_input_scheme,
 };
 
 use anyhow::Result;

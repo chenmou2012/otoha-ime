@@ -1,4 +1,4 @@
-//! 自回归 Decoder KV-Cache 束搜索（含动态剪枝、模糊音音节约束与前缀强制解码）。
+//! 自回归 Decoder KV-Cache 束搜索（含动态剪枝、音节约束与前缀强制解码）。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -26,13 +26,6 @@ use pulp::Arch;
 use std::{collections::HashMap, path::Path, time::Instant};
 
 const DEFAULT_BEAM_WIDTH: usize = 5;
-
-/// 解码端选用非原始音节合法汉字（模糊音替换字）时的常规信道对数先验惩罚（nats）。
-pub const BEAM_FUZZY_SUBST_PENALTY: f32 = 1.5;
-
-/// 位置覆盖了「用户精确键入的已毕业自学习词条」时，解码端模糊音替换的软先验惩罚（nats）：
-/// 既保护精确已学专名不被高频模糊词轻易劫持，又不硬封死强语境下的模糊音纠错通路。
-pub const BEAM_FUZZY_LEARNED_SPAN_PENALTY: f32 = 3.2;
 
 pub(super) fn configured_beam_width() -> usize {
     std::env::var("OTOHA_BEAM_WIDTH")
@@ -83,37 +76,28 @@ impl Model {
         prefix: Option<&str>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<Hypothesis>> {
-        Ok(self
-            .predict_with_options(py, None, prefix, cancelled)?
-            .hypotheses)
+        Ok(self.predict_with_options(py, prefix, cancelled)?.hypotheses)
     }
 
     /// 基于当前加载的模型词表与音节合法字集，构建针对指定音节串的势能浅融合计划。
-    pub fn build_beam_bias_plan(
-        &self,
-        index: &LearningIndex,
-        py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
-    ) -> Option<BeamBiasPlan> {
+    pub fn build_beam_bias_plan(&self, index: &LearningIndex, py: &[String]) -> Option<BeamBiasPlan> {
         BeamBiasPlan::build(
             index,
             py,
-            fuzzy_alts,
             &self.token_ids,
             &self.syllables,
             &self.legal_by_id,
         )
     }
 
-    /// 完整推理入口：支持模糊音并集汉字掩码、前缀条件解码与自适应 Beam 剪枝。
+    /// 完整推理入口：支持前缀条件解码与自适应 Beam 剪枝。
     pub fn predict_with_options(
         &mut self,
         py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
         prefix: Option<&str>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<PredictOutput> {
-        self.predict_with_bias(py, fuzzy_alts, None, prefix, None, cancelled)
+        self.predict_with_bias(py, prefix, None, cancelled)
     }
 
     /// 当前加载的模型包是否启用了 `context_v2` 上下文消歧能力。
@@ -157,26 +141,15 @@ impl Model {
         Ok(())
     }
 
-    /// 完整推理入口（支持可选按位置模糊音软先验惩罚与用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
+    /// 完整推理入口（支持用户习惯势能浅融合；`bias` 为 `None` 时零额外开销）。
     pub fn predict_with_bias(
         &mut self,
         py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
-        fuzzy_penalties: Option<&[f32]>,
         prefix: Option<&str>,
         bias: Option<&BeamBiasPlan>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<PredictOutput> {
-        self.predict_with_context(
-            0,
-            None,
-            py,
-            fuzzy_alts,
-            fuzzy_penalties,
-            prefix,
-            bias,
-            cancelled,
-        )
+        self.predict_with_context(0, None, py, prefix, bias, cancelled)
     }
 
     /// 合并外部 OLP v1.0 词库栈声明的 `SEC_EXTRA_LEGAL` 合法读音增补映射（按 `otoha_pinyin_v1` 字符串对齐）。
@@ -201,8 +174,6 @@ impl Model {
         session_id: u64,
         context_text: Option<&str>,
         py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
-        fuzzy_penalties: Option<&[f32]>,
         prefix: Option<&str>,
         bias: Option<&BeamBiasPlan>,
         cancelled: impl FnMut() -> bool,
@@ -211,8 +182,6 @@ impl Model {
             session_id,
             context_text,
             py,
-            fuzzy_alts,
-            fuzzy_penalties,
             prefix,
             bias,
             None,
@@ -227,8 +196,6 @@ impl Model {
         session_id: u64,
         context_text: Option<&str>,
         py: &[String],
-        fuzzy_alts: Option<&[Vec<String>]>,
-        fuzzy_penalties: Option<&[f32]>,
         prefix: Option<&str>,
         bias: Option<&BeamBiasPlan>,
         orp_bias: Option<&OrpDecodeBiasPlan>,
@@ -271,39 +238,6 @@ impl Model {
             );
             self.scratch.ids.push(id);
         }
-
-        // 若启用模糊音且部分位置存在等价音节，提前构造该位置的 `(汉字ID, 是否为模糊替换字)` 并集表。
-        type FuzzyUnionTable = Vec<Option<Vec<(usize, bool)>>>;
-        let fuzzy_unions: Option<FuzzyUnionTable> = fuzzy_alts.map(|alts| {
-            (0..seq_len)
-                .map(|step| {
-                    let group = alts.get(step)?;
-                    if group.len() <= 1 {
-                        return None;
-                    }
-                    let exact_legals = &self.legal_by_id[self.scratch.ids[step] as usize];
-                    let mut union: Vec<usize> = Vec::new();
-                    for alt_syl in group {
-                        if let Some(&sid) = self.syllables.get(alt_syl) {
-                            let uid = sid as usize;
-                            if uid < self.legal_by_id.len() {
-                                union.extend_from_slice(&self.legal_by_id[uid]);
-                            }
-                        }
-                    }
-                    if union.is_empty() {
-                        return None;
-                    }
-                    union.sort_unstable();
-                    union.dedup();
-                    let tagged: Vec<(usize, bool)> = union
-                        .into_iter()
-                        .map(|tid| (tid, !exact_legals.contains(&tid)))
-                        .collect();
-                    Some(tagged)
-                })
-                .collect()
-        });
 
         // 若 ORP v1.0 规则层下发了非空偏置计划，在进入束搜索前一次性解析为按步表（绝不在内循环跑脚本）。
         struct ResolvedOrpStep {
@@ -474,30 +408,18 @@ impl Model {
                     self.scratch.histories[step] = forced;
                     return Ok(());
                 }
-                let fuzzy_step = fuzzy_unions.as_ref().and_then(|u| u[step].as_deref());
                 let exact_candidates = &self.legal_by_id[self.scratch.ids[step] as usize];
                 let orp_step = orp_steps.as_ref().map(|v| &v[step]);
                 let has_orp_mask = orp_step
                     .is_some_and(|os| !os.extra_legal.is_empty() || !os.ban_tokens.is_empty());
 
-                let mut adjusted_fuzzy_flags: Vec<bool> = Vec::new();
                 let cands_slice: &[usize] = if has_orp_mask {
                     let os = orp_step.unwrap();
                     self.scratch.cand_tokens.clear();
-                    if let Some(fcands) = fuzzy_step {
-                        for &(t, is_fz) in fcands {
-                            self.scratch.cand_tokens.push(t);
-                            adjusted_fuzzy_flags.push(is_fz);
-                        }
-                    } else {
-                        self.scratch.cand_tokens.extend_from_slice(exact_candidates);
-                    }
+                    self.scratch.cand_tokens.extend_from_slice(exact_candidates);
                     for &tid in &os.extra_legal {
                         if !self.scratch.cand_tokens.contains(&tid) {
                             self.scratch.cand_tokens.push(tid);
-                            if fuzzy_step.is_some() {
-                                adjusted_fuzzy_flags.push(false);
-                            }
                         }
                     }
                     // ban_chars 优先于 extra_legal；若屏蔽会导致合法集为空则忽略屏蔽以防无解
@@ -509,29 +431,11 @@ impl Model {
                             .filter(|t| !os.ban_tokens.contains(t))
                             .count();
                         if kept_count > 0 {
-                            let mut w_idx = 0usize;
-                            for r_idx in 0..self.scratch.cand_tokens.len() {
-                                let t = self.scratch.cand_tokens[r_idx];
-                                if !os.ban_tokens.contains(&t) {
-                                    self.scratch.cand_tokens[w_idx] = t;
-                                    if fuzzy_step.is_some() {
-                                        adjusted_fuzzy_flags[w_idx] = adjusted_fuzzy_flags[r_idx];
-                                    }
-                                    w_idx += 1;
-                                }
-                            }
-                            self.scratch.cand_tokens.truncate(w_idx);
-                            if fuzzy_step.is_some() {
-                                adjusted_fuzzy_flags.truncate(w_idx);
-                            }
+                            self.scratch
+                                .cand_tokens
+                                .retain(|t| !os.ban_tokens.contains(t));
                         }
                     }
-                    &self.scratch.cand_tokens[..]
-                } else if let Some(fcands) = fuzzy_step {
-                    self.scratch.cand_tokens.clear();
-                    self.scratch
-                        .cand_tokens
-                        .extend(fcands.iter().map(|&(t, _)| t));
                     &self.scratch.cand_tokens[..]
                 } else {
                     exact_candidates
@@ -569,49 +473,12 @@ impl Model {
                         .unwrap_or(0.0)
                 };
 
-                let step_fuzzy_pen = fuzzy_penalties
-                    .and_then(|p| p.get(step).copied())
-                    .unwrap_or(BEAM_FUZZY_SUBST_PENALTY);
                 for (parent, &parent_score) in scores.iter().enumerate() {
                     let row_logits =
                         &self.scratch.cand_logits[parent * cand_count..(parent + 1) * cand_count];
                     let z = self.scratch.beam_max_logits[parent];
                     let base = parent_score - z;
-                    if let Some(fcands) = fuzzy_step {
-                        if let Some(plan) = bias {
-                            let parent_hist =
-                                &self.scratch.histories[parent * seq_len..parent * seq_len + step];
-                            let parent_pot = plan.potential(parent_hist);
-                            for (ci, (&t, &v)) in cands_slice.iter().zip(row_logits).enumerate() {
-                                let is_fuzzy_subst = if has_orp_mask {
-                                    adjusted_fuzzy_flags[ci]
-                                } else {
-                                    fcands[ci].1
-                                };
-                                let delta = plan.potential_with_next(parent_hist, t) - parent_pot;
-                                let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
-                                self.scratch.next_cands.push((
-                                    base + v + delta + orp_delta_for(t) - pen,
-                                    parent,
-                                    t,
-                                ));
-                            }
-                        } else {
-                            for (ci, (&t, &v)) in cands_slice.iter().zip(row_logits).enumerate() {
-                                let is_fuzzy_subst = if has_orp_mask {
-                                    adjusted_fuzzy_flags[ci]
-                                } else {
-                                    fcands[ci].1
-                                };
-                                let pen = if is_fuzzy_subst { step_fuzzy_pen } else { 0.0 };
-                                self.scratch.next_cands.push((
-                                    base + v + orp_delta_for(t) - pen,
-                                    parent,
-                                    t,
-                                ));
-                            }
-                        }
-                    } else if let Some(plan) = bias {
+                    if let Some(plan) = bias {
                         let parent_hist =
                             &self.scratch.histories[parent * seq_len..parent * seq_len + step];
                         let parent_pot = plan.potential(parent_hist);

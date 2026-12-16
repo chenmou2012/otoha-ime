@@ -38,7 +38,7 @@ mod tests {
     #[test]
     fn legacy_config_ignores_removed_short_lexicon_fields() {
         let mut legacy: RuntimeConfig = serde_json::from_str(
-            r#"{"classic_short_lexicon_enabled":true,"classic_short_lexicon_max_chars":4,"beam_width":5,"second_sentence_margin":1.1}"#,
+            r#"{"classic_short_lexicon_enabled":true,"classic_short_lexicon_max_chars":4,"fuzzy_pinyin":{"enabled":true,"en_eng":true},"beam_width":5,"second_sentence_margin":1.1}"#,
         )
         .unwrap();
         legacy.migrate_legacy_decoding_defaults();
@@ -289,7 +289,6 @@ mod tests {
 
         let decls = [
             BracePunctMode::decl(),
-            FuzzyPinyinConfig::decl(),
             ToolsConfig::decl(),
             UpdaterConfig::decl(),
             UpdaterConfigPatch::decl(),

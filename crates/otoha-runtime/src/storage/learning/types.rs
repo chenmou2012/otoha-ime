@@ -32,8 +32,6 @@ pub const OLEX_COMMON_TOP_RANK: usize = 10;
 pub const OOV_REQUIRED_CONFIRMATIONS: u64 = 2;
 /// 词库第 11 位及以后的冷门专名从观察态毕业所需的显式纠错确认次数。
 pub const RARE_LEX_REQUIRED_CONFIRMATIONS: u64 = 3;
-/// 单跨度模糊音等价查表组合上限，防止多组模糊音叠加导致组合膨胀。
-pub const MAX_FUZZY_LOOKUP_COMBOS: usize = 16;
 /// 单条词条显式确认次数封顶，防止历史旧词无限膨胀而无法被新反馈降权。
 pub const MAX_EXPLICIT_COUNT: u64 = 8;
 
