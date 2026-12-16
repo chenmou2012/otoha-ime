@@ -145,6 +145,25 @@ impl Lexicon {
         idx < self.sec_phrases.item_count && self.phrase_key_at(idx) == target
     }
 
+    /// 零分配二分查询 `2..=4` 音节精确匹配词条的最高权重（供加权词图切分热路径使用）。
+    #[inline]
+    pub fn top_phrase_weight(&self, syl_ids: &[u16]) -> Option<u32> {
+        let target = pack_phrase_key(syl_ids)?;
+        let mut idx = self.phrase_lower_bound(target);
+        let mut best: Option<u32> = None;
+        while idx < self.sec_phrases.item_count {
+            let k = self.phrase_key_at(idx);
+            if k != target {
+                break;
+            }
+            let rec = self.sec_phrases.offset + idx * PHRASE_REC_SIZE;
+            let w = read_u32(&self.data[..], rec + 16);
+            best = Some(best.map_or(w, |cur| cur.max(w)));
+            idx += 1;
+        }
+        best
+    }
+
     /// 未完音节经典词库续写：查找与 `base_text` 尾部衔接的最高权重 4/3/2 字词。
     pub fn complete_tail_char(
         &self,

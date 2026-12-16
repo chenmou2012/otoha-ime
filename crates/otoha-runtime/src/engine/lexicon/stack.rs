@@ -9,7 +9,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{
-    Lexicon,
+    Lexicon, TailCharMatch,
     olex_v2::{FLAG_NO_S2T, FLAG_PIN_TOP_HINT, OlexV2, OlexV2Hit},
 };
 use crate::package::olp::{
@@ -20,8 +20,13 @@ use anyhow::{Result, ensure};
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
+
+/// `RelativeBoost` 领域/补丁包未命中基础 `LogProb` 层时锚定的单字对数概率底噪。
+pub const SINGLE_FALLBACK_LOG_PROB: f64 = -10.5;
+/// `RelativeBoost` 领域/补丁包未命中基础 `LogProb` 层时锚定的多字词对数概率底噪。
+pub const PHRASE_FALLBACK_LOG_PROB: f64 = -11.5;
 
 /// 词库栈融合后的单条候选词条（含归一化分值、合并标志位与运行时标签集）。
 #[derive(Debug, Clone)]
@@ -84,17 +89,34 @@ impl MountedLayer {
         out
     }
 
+    fn has_tombstones(&self) -> bool {
+        match &self.backend {
+            LayerBackend::V2(v2) => v2.has_tombstones(),
+            LayerBackend::V1(_) => false,
+        }
+    }
+
     fn is_tombstoned(&self, text: &str, syls: Option<&[&str]>) -> bool {
         match &self.backend {
             LayerBackend::V2(v2) => v2.is_tombstoned(text, syls).unwrap_or(false),
             LayerBackend::V1(_) => false,
         }
     }
+
+    fn local_syllable_id(&self, syl: &str) -> u16 {
+        match &self.backend {
+            LayerBackend::V2(v2) => v2.syllable_id(syl).unwrap_or(0),
+            LayerBackend::V1(v1) => v1.syllable_id(syl).unwrap_or(0),
+        }
+    }
 }
 
-/// 确定性多层词库栈（供组合引擎与 ORP 规则层共享只读查询）。
+/// 确定性多层词库栈（供组合引擎、全拼词图切分与 ORP 规则层共享只读查询）。
 pub struct LexiconStack {
     layers: Vec<MountedLayer>,
+    /// 遵循 `docs/LEXICON_STANDARD_V1.md` §6.2 的跨包音节 ID 桥接表：
+    /// `(base_sha256, per_layer[global_syl_id] -> local_syl_id)`，`0` 表示该层无此音节。
+    syl_bridge: OnceLock<(String, Vec<Vec<u16>>)>,
 }
 
 impl LexiconStack {
@@ -111,12 +133,16 @@ impl LexiconStack {
                 trusted: true,
                 backend: LayerBackend::V1(embedded),
             }],
+            syl_bridge: OnceLock::new(),
         }
     }
 
     /// 构造空词库栈（再按需挂载 OLP 目录或回退基础层）。
     pub fn empty() -> Self {
-        Self { layers: Vec::new() }
+        Self {
+            layers: Vec::new(),
+            syl_bridge: OnceLock::new(),
+        }
     }
 
     /// 从本地已安装 OLP v1.0 目录加载并挂载一个词库层（`trusted == false` 时对 `max_boost` 施加硬上限裁剪）。
@@ -205,10 +231,418 @@ impl LexiconStack {
                 .cmp(&a.priority)
                 .then_with(|| a.lexicon_id.cmp(&b.lexicon_id))
         });
+        // 挂载层顺序变化时重置跨包音节 ID 桥接缓存
+        self.syl_bridge = OnceLock::new();
     }
 
     pub fn layer_ids(&self) -> Vec<&str> {
         self.layers.iter().map(|l| l.lexicon_id.as_str()).collect()
+    }
+
+    /// 判断词库栈是否挂载了除内嵌回退层 `_embedded_base` 之外的外部 OLP 层。
+    #[inline]
+    pub fn has_external_layers(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|l| l.lexicon_id != "_embedded_base")
+    }
+
+    /// 判断栈中是否存在任意包含墓碑段的层。
+    #[inline]
+    pub fn has_any_tombstone_layer(&self) -> bool {
+        self.layers.iter().any(MountedLayer::has_tombstones)
+    }
+
+    /// 返回活跃栈中支持的最大词组音节长度（无长词段时为 4，上限 32）。
+    #[inline]
+    pub fn max_phrase_len(&self) -> usize {
+        self.layers
+            .iter()
+            .map(|l| match &l.backend {
+                LayerBackend::V2(v2) => v2.max_phrase_len(),
+                LayerBackend::V1(_) => 4,
+            })
+            .max()
+            .unwrap_or(4)
+    }
+
+    /// 获取或构建 `global_syl_id -> 各层 local_syl_id` 的 `O(1)` 桥接查找表。
+    fn bridge_for_base(&self, base: &Lexicon) -> Option<&[Vec<u16>]> {
+        let (sha, tables) = self.syl_bridge.get_or_init(|| {
+            let syls = base.all_syllables();
+            let cap = syls.len() + 1;
+            let mut per_layer = Vec::with_capacity(self.layers.len());
+            for layer in &self.layers {
+                let mut map = vec![0u16; cap];
+                for (i, s) in syls.iter().enumerate() {
+                    map[i + 1] = layer.local_syllable_id(s);
+                }
+                per_layer.push(map);
+            }
+            (base.sha256_hex().to_owned(), per_layer)
+        });
+        if sha == base.sha256_hex() && tables.len() == self.layers.len() {
+            Some(tables.as_slice())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn resolve_local_id(
+        &self,
+        bridge: Option<&[Vec<u16>]>,
+        layer_idx: usize,
+        global_id: u16,
+        base: &Lexicon,
+    ) -> u16 {
+        if let Some(tables) = bridge
+            && let Some(&lid) = tables[layer_idx].get(global_id as usize)
+        {
+            return lid;
+        }
+        let s = base.syllable_str(global_id);
+        if s.is_empty() {
+            0
+        } else {
+            self.layers[layer_idx].local_syllable_id(s)
+        }
+    }
+
+    /// 词图切分热路径专用：计算 `1..=8` 音节片段在活跃词库栈上的最高有效归一化对数先验。
+    ///
+    /// - 严格执行高优层墓碑屏蔽（无高优墓碑层时零字符串分配短路）；
+    /// - `LogProb` 层直接取对数概率，`RelativeBoost` 层按基准对数概率（或底噪）锚定后叠加受限正偏置，
+    ///   保证所有词图边权位于统一对数概率量纲内。
+    pub fn top_span_log_prob_by_ids(&self, base: &Lexicon, global_ids: &[u16]) -> Option<f64> {
+        let len = global_ids.len();
+        if !(1..=8).contains(&len) || self.layers.is_empty() {
+            return None;
+        }
+        if len >= 5 && self.max_phrase_len() < len {
+            return None;
+        }
+
+        let bridge = self.bridge_for_base(base);
+        let mut syl_strs_buf: [&str; 8] = [""; 8];
+        let mut syl_strs_ready = false;
+        let mut best_log_prob: Option<f64> = None;
+        let mut best_rel_boost: Option<f64> = None;
+        let mut higher_has_tombstone = false;
+
+        for (idx, layer) in self.layers.iter().enumerate() {
+            let layer_score: Option<f64> = if !higher_has_tombstone && len <= 4 {
+                // 无高优层墓碑时，走零字符串分配直查路径
+                match &layer.backend {
+                    LayerBackend::V2(v2) => match len {
+                        1 => {
+                            let lid = self.resolve_local_id(bridge, idx, global_ids[0], base);
+                            if lid == 0 {
+                                None
+                            } else {
+                                v2.top_single_weight(lid)
+                                    .map(|w| layer.normalize_score(w, v2.header().sum_single_weight))
+                            }
+                        }
+                        2..=4 => {
+                            let mut lids = [0u16; 4];
+                            let mut ok = true;
+                            for (k, &gid) in global_ids.iter().enumerate() {
+                                let lid = self.resolve_local_id(bridge, idx, gid, base);
+                                if lid == 0 {
+                                    ok = false;
+                                    break;
+                                }
+                                lids[k] = lid;
+                            }
+                            if !ok {
+                                None
+                            } else {
+                                v2.top_phrase_2_4_weight(&lids[..len])
+                                    .map(|w| layer.normalize_score(w, v2.header().sum_phrase_weight))
+                            }
+                        }
+                        _ => None,
+                    },
+                    LayerBackend::V1(v1) => match len {
+                        1 => {
+                            let lid = self.resolve_local_id(bridge, idx, global_ids[0], base);
+                            let w = v1.top_single_weight(lid);
+                            if w == 0 {
+                                None
+                            } else {
+                                Some(layer.normalize_score(w, v1.sum_single_weight_approx()))
+                            }
+                        }
+                        2..=4 => {
+                            let mut lids = [0u16; 4];
+                            let mut ok = true;
+                            for (k, &gid) in global_ids.iter().enumerate() {
+                                let lid = self.resolve_local_id(bridge, idx, gid, base);
+                                if lid == 0 {
+                                    ok = false;
+                                    break;
+                                }
+                                lids[k] = lid;
+                            }
+                            if !ok {
+                                None
+                            } else {
+                                v1.top_phrase_weight(&lids[..len])
+                                    .map(|w| layer.normalize_score(w, v1.sum_phrase_weight_approx()))
+                            }
+                        }
+                        _ => None,
+                    },
+                }
+            } else {
+                // 存在高优层墓碑或查询 5..=8 字长词：逐条过滤被屏蔽词条后取最高分
+                if !syl_strs_ready {
+                    for (k, &gid) in global_ids.iter().enumerate() {
+                        syl_strs_buf[k] = base.syllable_str(gid);
+                    }
+                    syl_strs_ready = true;
+                }
+                let syl_slice = &syl_strs_buf[..len];
+                let (hits, sum_z): (Vec<OlexV2Hit>, u64) = match &layer.backend {
+                    LayerBackend::V2(v2) => match len {
+                        1 => {
+                            let lid = self.resolve_local_id(bridge, idx, global_ids[0], base);
+                            if lid == 0 {
+                                (Vec::new(), 1)
+                            } else {
+                                (
+                                    v2.query_single_chars(lid, 12).unwrap_or_default(),
+                                    v2.header().sum_single_weight,
+                                )
+                            }
+                        }
+                        2..=4 => {
+                            let mut lids = [0u16; 4];
+                            let mut ok = true;
+                            for (k, &gid) in global_ids.iter().enumerate() {
+                                let lid = self.resolve_local_id(bridge, idx, gid, base);
+                                if lid == 0 {
+                                    ok = false;
+                                    break;
+                                }
+                                lids[k] = lid;
+                            }
+                            if !ok {
+                                (Vec::new(), 1)
+                            } else {
+                                (
+                                    v2.query_phrases_2_4(&lids[..len], 12).unwrap_or_default(),
+                                    v2.header().sum_phrase_weight,
+                                )
+                            }
+                        }
+                        5..=8 => {
+                            if !v2.has_long_phrases() || v2.max_phrase_len() < len {
+                                (Vec::new(), 1)
+                            } else {
+                                (
+                                    v2.query_long_phrases(syl_slice, 8).unwrap_or_default(),
+                                    v2.header().sum_long_phrase_weight,
+                                )
+                            }
+                        }
+                        _ => (Vec::new(), 1),
+                    },
+                    LayerBackend::V1(v1) => match len {
+                        1 => {
+                            let lid = self.resolve_local_id(bridge, idx, global_ids[0], base);
+                            if lid == 0 {
+                                (Vec::new(), 1)
+                            } else {
+                                let h = v1
+                                    .single_chars(lid, 12)
+                                    .into_iter()
+                                    .map(|e| OlexV2Hit {
+                                        text: e.text.to_owned(),
+                                        weight: e.weight,
+                                        entry_flags: 0,
+                                        tag_mask: 0,
+                                    })
+                                    .collect();
+                                (h, v1.sum_single_weight_approx())
+                            }
+                        }
+                        2..=4 => {
+                            let mut lids = [0u16; 4];
+                            let mut ok = true;
+                            for (k, &gid) in global_ids.iter().enumerate() {
+                                let lid = self.resolve_local_id(bridge, idx, gid, base);
+                                if lid == 0 {
+                                    ok = false;
+                                    break;
+                                }
+                                lids[k] = lid;
+                            }
+                            if !ok {
+                                (Vec::new(), 1)
+                            } else {
+                                let h = v1
+                                    .query_phrases(&lids[..len], 12)
+                                    .into_iter()
+                                    .map(|e| OlexV2Hit {
+                                        text: e.text.to_owned(),
+                                        weight: e.weight,
+                                        entry_flags: 0,
+                                        tag_mask: 0,
+                                    })
+                                    .collect();
+                                (h, v1.sum_phrase_weight_approx())
+                            }
+                        }
+                        _ => (Vec::new(), 1),
+                    },
+                };
+                let mut best_in_layer: Option<f64> = None;
+                for h in hits {
+                    if higher_has_tombstone && self.masked_by_higher_layer(idx, &h.text, syl_slice) {
+                        continue;
+                    }
+                    let sc = layer.normalize_score(h.weight, sum_z);
+                    best_in_layer = Some(best_in_layer.map_or(sc, |cur| cur.max(sc)));
+                }
+                best_in_layer
+            };
+
+            if let Some(sc) = layer_score {
+                match layer.norm_mode {
+                    OlpNormMode::LogProb => {
+                        best_log_prob = Some(best_log_prob.map_or(sc, |cur| cur.max(sc)));
+                    }
+                    OlpNormMode::RelativeBoost => {
+                        best_rel_boost = Some(best_rel_boost.map_or(sc, |cur| cur.max(sc)));
+                    }
+                }
+            }
+            if layer.has_tombstones() {
+                higher_has_tombstone = true;
+            }
+        }
+
+        match (best_log_prob, best_rel_boost) {
+            (Some(lp), Some(boost)) => {
+                // 受限正偏置叠加在基准对数概率之上，防止恶意/极端领域包溢出压死正常语序
+                let capped = boost.clamp(-4.0, OLP_MAX_BOOST_HARD_CAP);
+                Some(lp + capped)
+            }
+            (Some(lp), None) => Some(lp),
+            (None, Some(boost)) => {
+                let anchor = if len == 1 {
+                    SINGLE_FALLBACK_LOG_PROB
+                } else {
+                    PHRASE_FALLBACK_LOG_PROB
+                };
+                let capped = boost.clamp(-4.0, OLP_MAX_BOOST_HARD_CAP);
+                Some(anchor + capped)
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// 判断某条 `(text, syls)` 在当前活跃栈顶是否被任意高于其来源层的墓碑屏蔽（用于过滤 `OLEX v1` 倒排索引命中）。
+    pub fn is_base_entry_tombstoned(&self, text: &str, syls: &[&str]) -> bool {
+        if !self.has_any_tombstone_layer() {
+            return false;
+        }
+        for layer in &self.layers {
+            if layer.lexicon_id == "_embedded_base" {
+                break;
+            }
+            if layer.is_tombstoned(text, Some(syls)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 跨 OLP 层的未完音节尾字经典词库续写（优先长词衔接，严格尊重墓碑屏蔽）。
+    pub fn complete_tail_char_by_ids(
+        &self,
+        base: &Lexicon,
+        prev_ids: &[u16],
+        base_text: &str,
+        tail_ids: &[u16],
+    ) -> Option<TailCharMatch> {
+        let n = prev_ids.len();
+        if n == 0 || tail_ids.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = base_text.chars().collect();
+        if chars.len() != n {
+            return None;
+        }
+
+        // 先尝试内嵌/基础词库的经典续写（若结果未被高优层墓碑屏蔽则作为基线候选）
+        let mut best: Option<TailCharMatch> = base
+            .complete_tail_char(prev_ids, base_text, tail_ids)
+            .filter(|m| {
+                if !self.has_any_tombstone_layer() {
+                    return true;
+                }
+                let mut full_text = String::with_capacity(base_text.len() + m.ch.len());
+                full_text.push_str(base_text);
+                full_text.push_str(&m.ch);
+                let span_len = n.min(3);
+                let mut syls: Vec<&str> = prev_ids[n - span_len..]
+                    .iter()
+                    .map(|&id| base.syllable_str(id))
+                    .collect();
+                syls.push(m.syllable.as_str());
+                let sub_text: String = chars[n - span_len..n]
+                    .iter()
+                    .copied()
+                    .chain(m.ch.chars())
+                    .collect();
+                !self.is_base_entry_tombstoned(&sub_text, &syls)
+            });
+
+        // 若挂载了外部 OLP 层，再按 4/3/2 字窗口探测前 16 个高频候选尾音节
+        if self.has_external_layers() {
+            let max_prev = n.min(3);
+            for prev_take in (1..=max_prev).rev() {
+                let req: String = chars[n - prev_take..n].iter().collect();
+                let bonus = match prev_take {
+                    3 => 8.0,
+                    2 => 4.0,
+                    _ => 0.0,
+                };
+                let mut syl_buf: Vec<&str> = prev_ids[n - prev_take..n]
+                    .iter()
+                    .map(|&id| base.syllable_str(id))
+                    .collect();
+                for &tid in tail_ids.iter().take(16) {
+                    let ts = base.syllable_str(tid);
+                    if ts.is_empty() {
+                        continue;
+                    }
+                    syl_buf.push(ts);
+                    let hits = self.query_words(&syl_buf, 6);
+                    syl_buf.pop();
+                    for h in hits {
+                        if let Some(tail_ch) = h.text.strip_prefix(&req)
+                            && tail_ch.chars().count() == 1
+                        {
+                            // 将对数分映射回可与经典续写比较的标尺
+                            let sc = (h.score + 16.0).max(0.1) + bonus;
+                            if best.as_ref().is_none_or(|b| sc > b.score) {
+                                best = Some(TailCharMatch {
+                                    ch: tail_ch.to_owned(),
+                                    syllable_id: tid,
+                                    syllable: ts.to_owned(),
+                                    score: sc,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// 检查 `(text, syls)` 是否被比 `layer_idx` 优先级更高的任意层墓碑屏蔽。

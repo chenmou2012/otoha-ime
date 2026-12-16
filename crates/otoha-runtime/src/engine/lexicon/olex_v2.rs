@@ -655,6 +655,158 @@ impl OlexV2 {
         ks
     }
 
+    /// 是否包含墓碑屏蔽段（供词库栈无墓碑短路）。
+    #[inline]
+    pub fn has_tombstones(&self) -> bool {
+        self.sections
+            .get(&SEC_TOMBSTONES)
+            .is_some_and(|s| s.item_count > 0)
+    }
+
+    /// 是否包含 5–32 字长词段。
+    #[inline]
+    pub fn has_long_phrases(&self) -> bool {
+        self.sections
+            .get(&SEC_LONG_PHRASES)
+            .is_some_and(|s| s.item_count > 0)
+    }
+
+    /// 返回当前包支持的最大词组音节长度（无长词段时固定为 4）。
+    #[inline]
+    pub fn max_phrase_len(&self) -> usize {
+        if self.has_long_phrases() {
+            usize::from(self.header.max_phrase_len).clamp(4, 32)
+        } else {
+            4
+        }
+    }
+
+    /// 零字符串分配快速查询单字最高权重（按权重降序预排，直接读取首条记录）。
+    pub fn top_single_weight(&self, syl_id: u16) -> Option<u32> {
+        let sec = self.sections.get(&SEC_SINGLE_CHARS)?;
+        let &(start, count) = self.single_index.get(syl_id as usize)?;
+        if count == 0 {
+            return None;
+        }
+        let raw = self
+            .store
+            .read_range(sec.offset + (start as u64) * 16, 16)
+            .ok()?;
+        Some(r_u32(&raw, 8))
+    }
+
+    /// 零字符串分配快速查询 2–4 字词最高权重（复用稀疏页目录二分，不读取字符串池）。
+    pub fn top_phrase_2_4_weight(&self, local_syls: &[u16]) -> Option<u32> {
+        let target = pack_phrase_key(local_syls)?;
+        let sec = self.sections.get(&SEC_PHRASES_2_4)?;
+        let n = sec.item_count as usize;
+        if n == 0 {
+            return None;
+        }
+        let lower = if !self.phrase_blocks.is_empty() {
+            let blk = match self.phrase_blocks.partition_point(|&fk| fk < target) {
+                0 => 0,
+                p => p - 1,
+            };
+            let b_start = blk.saturating_mul(PHRASE_BLOCK_STRIDE);
+            if b_start >= n {
+                return None;
+            }
+            let b_end = b_start.saturating_add(PHRASE_BLOCK_STRIDE).min(n);
+            let cnt = b_end - b_start;
+            let raw = self
+                .store
+                .read_range(sec.offset + (b_start as u64) * 24, cnt * 24)
+                .ok()?;
+            let mut lo = 0usize;
+            let mut hi = cnt;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let k = r_u64(&raw, mid * 24);
+                if k < target {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let mut best: Option<u32> = None;
+            let mut cur = lo;
+            while cur < cnt && r_u64(&raw, cur * 24) == target {
+                let w = r_u32(&raw, cur * 24 + 16);
+                best = Some(best.map_or(w, |b| b.max(w)));
+                cur += 1;
+            }
+            if cur < cnt {
+                return best;
+            }
+            let mut idx = b_end;
+            while idx < n {
+                let batch = (n - idx).min(32);
+                let tail = self
+                    .store
+                    .read_range(sec.offset + (idx as u64) * 24, batch * 24)
+                    .ok()?;
+                let mut matched_all = true;
+                for i in 0..batch {
+                    let r = &tail[i * 24..(i + 1) * 24];
+                    if r_u64(r, 0) != target {
+                        matched_all = false;
+                        break;
+                    }
+                    let w = r_u32(r, 16);
+                    best = Some(best.map_or(w, |b| b.max(w)));
+                }
+                if !matched_all {
+                    break;
+                }
+                idx += batch;
+            }
+            return best;
+        } else {
+            let mut lo = 0usize;
+            let mut hi = n;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let rec = self
+                    .store
+                    .read_range(sec.offset + (mid as u64) * 24, 8)
+                    .ok()?;
+                let k = r_u64(&rec, 0);
+                if k < target {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+
+        let mut best: Option<u32> = None;
+        let mut idx = lower;
+        while idx < n {
+            let batch = (n - idx).min(32);
+            let raw = self
+                .store
+                .read_range(sec.offset + (idx as u64) * 24, batch * 24)
+                .ok()?;
+            let mut matched_all = true;
+            for i in 0..batch {
+                let r = &raw[i * 24..(i + 1) * 24];
+                if r_u64(r, 0) != target {
+                    matched_all = false;
+                    break;
+                }
+                let w = r_u32(r, 16);
+                best = Some(best.map_or(w, |b| b.max(w)));
+            }
+            if !matched_all {
+                break;
+            }
+            idx += batch;
+        }
+        best
+    }
+
     /// 精确查询单字 Top-K 列表（按权重降序）。
     pub fn query_single_chars(&self, syl_id: u16, limit: usize) -> Result<Vec<OlexV2Hit>> {
         let Some(&sec) = self.sections.get(&SEC_SINGLE_CHARS) else {

@@ -7,10 +7,12 @@ mod abbr;
 mod convert;
 pub mod olex_v2;
 mod query;
+pub mod query_engine;
 pub mod stack;
 #[cfg(test)]
 mod tests;
 
+pub use query_engine::LexiconQueryEngine;
 pub use stack::{LexiconStack, StackedLexiconEntry};
 
 use anyhow::{Context, Result, ensure};
@@ -533,6 +535,12 @@ impl Lexicon {
     #[inline]
     pub fn sum_phrase_weight_approx(&self) -> u64 {
         self.log_z_phrase.exp().round().max(1.0) as u64
+    }
+
+    /// 返回词库文件 SHA-256 摘要，用于跨包音节 ID 桥接表的安全缓存校验。
+    #[inline]
+    pub fn sha256_hex(&self) -> &str {
+        &self.sha256_hex
     }
 }
 
