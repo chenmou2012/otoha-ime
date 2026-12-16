@@ -60,7 +60,7 @@ const VIEWS: ViewSpec[] = [
     formatTickX: (v) => `${v}ms`,
     footerLines: [
       "硬件与口径：全部数据均实测于同一台服务器 CPU（AMD Ryzen 5 3500X，6 核 6 线程 Zen 2，纯 AVX2 无 AVX-512/VNNI，fast-300 空闲延迟校准）。",
-      "支配参考区：浅蓝渐变区严格以 Otoha V2 单核 1T 前沿（与全部竞品同为 taskset -c 0 单核单线程）为界；多核 3T/4T 曲线以虚线菱形单独标示真实桌面手感。Otoha-V2-Pro 真实前文整句 P@1 达 95.55%（字准 99.28%）。",
+      "支配参考区：浅蓝渐变区严格以 Otoha V2 单核 1T 前沿（与全部竞品同为 taskset -c 0 单核单线程）为界；多核 3T/4T 曲线以虚线菱形单独标示真实桌面手感。Otoha V2 Pro 1215 真实前文整句 P@1 达 95.39%（W8 综合 90.74%）。",
     ],
   },
   {
@@ -83,7 +83,7 @@ const VIEWS: ViewSpec[] = [
     formatTickX: (v) => `${v}ms`,
     footerLines: [
       "硬件与口径：全部数据均实测于同一台服务器 CPU（AMD Ryzen 5 3500X，纯 AVX2 无 AVX-512/VNNI）；所有开源竞品与 Otoha V2 实线前沿均严格绑定单物理核（taskset -c 0，1T）。",
-      "纯 AVX2 量化特性：无 VNNI 机器上，W4A8（W4+I4 / W4Dec+I8）天然避免 16-bit 累加饱和、保持完整 group-32 8-bit 激活精度，较 W8 快 1.9×；Pro W4Dec+I8 在 4T 下仅需 7.43ms 即突破 90.05% 综合 P@1。",
+      "纯 AVX2 量化特性：无 VNNI 机器上，W4A8（W4+I4 / W4Dec+I8）天然避免 16-bit 累加饱和、保持完整 group-32 8-bit 激活精度，较 W8 快 1.8×；Pro 1215 W4Dec+I8 在 4T 下仅 7.10ms 即达 89.81%，W8 以 12.94ms 推至 90.74%。",
     ],
   },
   {
@@ -106,7 +106,7 @@ const VIEWS: ViewSpec[] = [
     formatTickX: (v) => `${v}M`,
     footerLines: [
       "内存口径：所有系统均于 AMD Ryzen 5 3500X 读取独立进程 /proc/<pid>/status VmHWM 峰值常驻内存，包含词库与全部推理缓冲。",
-      "Otoha V2 神经权重体积（OMP v2.0）：1209 W4+I4 29.7 MiB（81.7 MiB RSS）、W8 62.4 MiB；Pro W4+I4 73.6 MiB、W4Dec+I8 83.2 MiB、W8 110.4 MiB（252.1 MiB RSS），全区间低于主流神经与大型词库方案。",
+      "Otoha V2 神经权重体积（OMP v2.0）：1209 W4+I4 29.7 MiB（81.7 MiB RSS）、W8 62.4 MiB；Pro 1215 W4+I4 73.6 MiB、W4Dec+I8 83.2 MiB、W8 110.4 MiB（250.0 MiB RSS），全区间低于主流神经与大型词库方案。",
     ],
   },
   {
@@ -128,7 +128,7 @@ const VIEWS: ViewSpec[] = [
     getY: (s) => s.ctxDisambigP1,
     formatTickX: (v) => `${v}ms`,
     footerLines: [
-      "反事实消歧口径：同一拼音在相反语境下检验首候选能否准确翻转；Otoha-V2-Pro W8 将消歧准确率推至 91.75%（最小对双翻 Pair-Flip 达 80.82%），W4Dec+I8 以 7.43ms（4T）达到 90.10%（双翻 76.71%）。",
+      "反事实消歧口径：同一拼音在相反语境下检验首候选能否准确翻转；Otoha V2 Pro 1215 W8 将消歧准确率推至 91.55%（最小对双翻 Pair-Flip 78.77%、抗干扰 85.36%），W4Dec+I8 以 7.10ms（4T）达到 90.31%（双翻 77.40%）。",
       "作为对照，开源神经重排最高分青简+知意 L12 在 R5 3500X 单核耗时 103.37ms、消歧 76.91%（双翻 43.15%），水杉与 Rime 统计词库双翻均为 0%。",
     ],
   },
@@ -557,10 +557,10 @@ const annotations = computed<TextAnnotation[]>(() => {
     add("otoha-v2-1209k-w4i4-1t-b3", -12, -16, "end", "Otoha-V2-1209 W4+I4", 11.6, 700, "l1");
     add("otoha-v2-1209k-w4i4-1t-b3", -12, -1, "end", "81.7 MiB · 包 29.7M · 87.8%", 11.1, 600, "l2");
     add("otoha-v2-1209k-w8-1t-b3", -6, 23, "end", "1209 W8 · 148.6M", 11.1, 600);
-    add("otoha-v2-pro-w4i4-1t-b3", -14, -13, "end", "Pro W4+I4 · 171.8M", 11.1, 600);
-    add("otoha-v2-pro-w4i8-1t-b3", 14, 18, "start", "Pro W4Dec+I8 · 191.4M · 90.1%", 11.1, 600);
-    add("otoha-v2-pro-w8-1t-b3", 14, -22, "start", "Otoha-V2-Pro W8", 11.6, 700, "l1");
-    add("otoha-v2-pro-w8-1t-b3", 14, -7, "start", "252.1 MiB · 包 110.4M · 90.5%", 11.1, 600, "l2");
+    add("otoha-v2-pro-w4i4-1t-b3", -14, -13, "end", "Pro 1215 W4+I4 · 170.3M", 11.1, 600);
+    add("otoha-v2-pro-w4i8-1t-b3", 14, 18, "start", "Pro 1215 W4+I8 · 189.7M · 89.8%", 11.1, 600);
+    add("otoha-v2-pro-w8-1t-b3", 14, -22, "start", "Otoha V2 Pro 1215 W8", 11.6, 700, "l1");
+    add("otoha-v2-pro-w8-1t-b3", 14, -7, "start", "250.0 MiB · 包 110.4M · 90.7%", 11.1, 600, "l2");
     return out;
   }
 
@@ -671,7 +671,7 @@ const annotations = computed<TextAnnotation[]>(() => {
 
   const rPmt = pm.get(proW4MtId)?.sys;
   if (rPmt) {
-    add(proW4MtId, -16, -24, "end", `Otoha-V2-Pro ${proW4Tag}`, 12.0, 700, "l1");
+    add(proW4MtId, -16, -24, "end", `Otoha V2 Pro 1215 ${proW4Tag}`, 12.0, 700, "l1");
     add(
       proW4MtId,
       -16,
@@ -690,7 +690,7 @@ const annotations = computed<TextAnnotation[]>(() => {
       10,
       -15,
       "middle",
-      `Pro W8 4T · ${rPw8Mt.latP50Ms.toFixed(2)}ms · ${getY(rPw8Mt).toFixed(1)}%`,
+      `Pro 1215 W8 4T · ${rPw8Mt.latP50Ms.toFixed(2)}ms · ${getY(rPw8Mt).toFixed(1)}%`,
       11.1,
       600,
     );
@@ -709,7 +709,7 @@ const annotations = computed<TextAnnotation[]>(() => {
   }
   const rPw8_1t = pm.get("otoha-v2-pro-w8-1t-b3")?.sys;
   if (rPw8_1t) {
-    add("otoha-v2-pro-w8-1t-b3", 12, -22, "start", "Otoha-V2-Pro W8 (1T)", 12.0, 700, "l1");
+    add("otoha-v2-pro-w8-1t-b3", 12, -22, "start", "Otoha V2 Pro 1215 W8 (1T)", 12.0, 700, "l1");
     add(
       "otoha-v2-pro-w8-1t-b3",
       12,
