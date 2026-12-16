@@ -28,7 +28,7 @@ otohactl.exe + otoha-launch.exe (必装统一控制面、Windows 计划任务 \O
 otoha-studio.exe (按需启动的 Tauri 2 图形薄壳，零直接网络依赖，可选托盘驻留)
 ```
 
-> 自 `0.4.0` 起，Otoha 采用 **OMP v1.0 自包含模型包（`.omp`，`tar + zstd`）**：安装包**不内嵌模型权重或独立词库**；向导支持从可配置 URL 在线下载默认 `.omp` 模型包（内含神经权重 + OLEX v1 经典词库）并由 `otoha-runtime.exe import` 完成纯 Rust 解包与校验。若离线或跳过下载，`otoha-runtime.exe` 将以「无模型待机模式」启动，直接在 **Otoha Studio → 本地模型** 导入单个 `.omp` 文件即可热激活，无需重启。
+> 自 `0.4.0` 起，Otoha 采用 **OMP v1.0 自包含模型包（`.omp`，`tar + zstd`）**。当前 Windows 自包含安装包默认已内置通过 SHA-256 校验的基础 `.omp` 模型包（预解包至 `{app}\models\<model_id>\`，如 `otoha-20261205h`，内含神经权重与 OLEX v1 经典词库）及 `onnxruntime.dll`，离线装完即可直接打字；安装后默认会在后台触发一次 `otohactl update tick` 检查并热更新最新签名模型（向导中取消勾选可保持纯离线）。如需手动导入或切换其他 `.omp` 模型包，可在 **Otoha Studio → 模型管理** 直接操作，无需重启。
 
 ## 在 Windows 10/11 构建一键安装包
 
@@ -47,8 +47,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
 ```
 
 构建完成后产出：
-- `packaging\dist\Otoha-Setup-0.4.1-x64.exe`
-- `packaging\dist\Otoha-Setup-0.4.1-x64.sha256`
+- `packaging\dist\Otoha-Setup-0.4.2-rc.1-x64.exe`
+- `packaging\dist\Otoha-Setup-0.4.2-rc.1-x64.sha256`
 
 ### 仅迭代编译运行时与控制面板（复用已编译 Weasel 产物）
 
@@ -58,6 +58,6 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1
 powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 -SkipWeaselBuild
 ```
 
-### 发布模型权重后启用安装期在线下载
+### 更换安装包默认内置的基础模型
 
-运行 `python3 tools/pack_omp.py --source <模型目录> --lexicon <词库路径.olex> --output-dir packaging/dist` 生成 `<model_id>.omp` 与 `.omp.sha256`，上传至 Cloudflare R2 与 GitHub Releases 后，将 [`packaging/windows/otoha-setup.iss`](../../packaging/windows/otoha-setup.iss) 顶部的 `DefaultModelUrl` 与 `DefaultModelSha256` 替换为真实值重新打包即可。
+运行 `python3 tools/pack_omp.py --source <模型目录> --lexicon <词库路径.olex> --output-dir packaging/dist` 生成 `<model_id>.omp` 与 `.omp.sha256`，上传至 Cloudflare R2 与 GitHub Releases 后，同步更新 `packaging/default-model.json` 与 [`packaging/windows/otoha-setup.iss`](../../packaging/windows/otoha-setup.iss) 顶部的 `DefaultModelId` 重新打包即可。
