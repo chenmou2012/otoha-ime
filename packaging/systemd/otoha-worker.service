@@ -1,5 +1,5 @@
 [Unit]
-Description=Otoha local ONNX inference runtime
+Description=Otoha local neural inference runtime
 
 [Service]
 Type=simple

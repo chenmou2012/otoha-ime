@@ -14,6 +14,16 @@ OTOHA_DEFAULT_MODEL_FILENAME="otoha-v2-flash-1217-w4dec-i8.omp"
 OTOHA_DEFAULT_MODEL_URL="https://otoha-updates.xyber-nova.space/models/otoha-v2-flash-1217-w4dec-i8.omp"
 OTOHA_DEFAULT_MODEL_SHA256="e5d945ef5ff455b2ff8110834065789214e04ba65b9ad2bdb088fedcb1546832"
 
+OTOHA_DEFAULT_LEXICON_CULTURE_ID="otoha-culture-zh"
+OTOHA_DEFAULT_LEXICON_CULTURE_FILENAME="otoha-culture-zh.olp"
+OTOHA_DEFAULT_LEXICON_CULTURE_URL="https://otoha-updates.xyber-nova.space/lexicons/otoha-culture-zh.olp"
+OTOHA_DEFAULT_LEXICON_CULTURE_SHA256="eb30c96fdb49cc2497ce13cbdac018ed424e2905217f09b8b39fbe52b8d32919"
+
+OTOHA_DEFAULT_LEXICON_BASE_ID="otoha-base-zh-max"
+OTOHA_DEFAULT_LEXICON_BASE_FILENAME="otoha-base-zh-max.olp"
+OTOHA_DEFAULT_LEXICON_BASE_URL="https://otoha-updates.xyber-nova.space/lexicons/otoha-base-zh-max.olp"
+OTOHA_DEFAULT_LEXICON_BASE_SHA256="c1fc8d7f5f646003c3c1b31f86d17841884393f1f732c46038508c30510ce800"
+
 OTOHA_PRIMARY_RELEASE_BASE="${OTOHA_RELEASE_BASE_URL:-https://otoha-updates.xyber-nova.space/releases}"
 OTOHA_FALLBACK_RELEASE_BASE="https://github.com/sakura-madoromi/otoha-ime/releases/download"
 OTOHA_HOME="${OTOHA_HOME:-$HOME/.otoha}"
@@ -24,6 +34,7 @@ ASSUME_YES=0
 OFFLINE_MODE=0
 OFFLINE_DIR=""
 NO_SUDO=0
+SKIP_LEXICONS=0
 DO_UNINSTALL=0
 
 usage() {
@@ -39,6 +50,7 @@ Otoha 音羽输入法安装程序（Linux Fcitx5）
   --no-sudo              Linux 纯用户态安装（将 libotoha.so 放在 ~/.otoha/fcitx5 并写 environment.d）
   --offline              纯离线模式（安装基础模型，关闭守护进程后台自动联网追新）
   --offline-dir <dir>    从本地目录读取离线归档与 .omp 基础模型包，不访问网络
+  --skip-lexicons        跳过默认 OLP 扩展词库组合安装（仅使用模型内置基础词库）
   --uninstall            卸载由本脚本安装的 Otoha 程序、服务与插件（保留用户模型与词库）
   -h, --help             显示帮助信息
 EOF
@@ -258,6 +270,73 @@ ensure_linux_base_model() {
   "$runtime_bin" unpack-omp "$omp_file" "$OTOHA_HOME/models/$OTOHA_DEFAULT_MODEL_ID" >/dev/null
   rm -f "$omp_file"
   log_info "基础模型 $OTOHA_DEFAULT_MODEL_ID 已就绪（只读内置，离线可用）。"
+}
+
+install_one_default_olp() {
+  ctl_bin="$1"
+  work_dir="$2"
+  lex_id="$3"
+  lex_file="$4"
+  lex_url="$5"
+  lex_sha="$6"
+  xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  if [ -f "$xdg_data/otoha/lexicons/$lex_id/COMPLETE" ]; then
+    log_info "检测到已安装默认词库包 $lex_id，跳过重复下载。"
+    return 0
+  fi
+  olp_tmp="$work_dir/$lex_file"
+  if [ -n "$OFFLINE_DIR" ]; then
+    if [ -f "$OFFLINE_DIR/$lex_file" ]; then
+      cp -f "$OFFLINE_DIR/$lex_file" "$olp_tmp"
+    else
+      log_warn "离线目录未包含 $lex_file，跳过默认词库 $lex_id（仍可使用模型内置词库）。"
+      return 0
+    fi
+  else
+    log_info "正在下载默认 OLP 词库包 $lex_id（$lex_file）..."
+    if ! download_file "$lex_url" "$olp_tmp"; then
+      log_warn "默认词库包 $lex_id 下载失败，已跳过（稍后可在 Otoha Studio「推理引擎」一键安装）。"
+      return 0
+    fi
+  fi
+  actual_sha="$(calc_sha256 "$olp_tmp" | tr 'A-Z' 'a-z')"
+  if [ "$actual_sha" != "$lex_sha" ]; then
+    rm -f "$olp_tmp"
+    log_warn "默认词库包 $lex_id SHA-256 校验不匹配（预期 $lex_sha，实际 $actual_sha），已跳过。"
+    return 0
+  fi
+  if "$ctl_bin" lexicon import "$olp_tmp" >/dev/null 2>&1; then
+    log_info "默认词库包 $lex_id 已导入并启用。"
+  else
+    log_warn "默认词库包 $lex_id 导入失败，稍后可在 Otoha Studio「推理引擎」重试。"
+  fi
+  rm -f "$olp_tmp"
+}
+
+ensure_linux_default_lexicons() {
+  ctl_bin="$1"
+  work_dir="$2"
+  if [ "$SKIP_LEXICONS" -eq 1 ]; then
+    log_info "已按 --skip-lexicons 跳过默认 OLP 词库组合安装（使用模型内置基础词库）。"
+    return 0
+  fi
+  # 若用户已自行配置外部词库，避免覆盖既有偏好
+  xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  if [ -d "$xdg_data/otoha/lexicons" ] && [ -n "$(ls -A "$xdg_data/otoha/lexicons" 2>/dev/null)" ]; then
+    log_info "检测到本机已有 OLP 词库配置，保留现有词库组合（可在 Otoha Studio「推理引擎」按需安装推荐组合）。"
+    return 0
+  fi
+  # 按优先级顺序导入：文史扩展包（priority=200）优先于百万分页大底包（priority=100）
+  install_one_default_olp "$ctl_bin" "$work_dir" \
+    "$OTOHA_DEFAULT_LEXICON_CULTURE_ID" \
+    "$OTOHA_DEFAULT_LEXICON_CULTURE_FILENAME" \
+    "$OTOHA_DEFAULT_LEXICON_CULTURE_URL" \
+    "$OTOHA_DEFAULT_LEXICON_CULTURE_SHA256"
+  install_one_default_olp "$ctl_bin" "$work_dir" \
+    "$OTOHA_DEFAULT_LEXICON_BASE_ID" \
+    "$OTOHA_DEFAULT_LEXICON_BASE_FILENAME" \
+    "$OTOHA_DEFAULT_LEXICON_BASE_URL" \
+    "$OTOHA_DEFAULT_LEXICON_BASE_SHA256"
 }
 
 write_install_manifest() {
@@ -487,6 +566,9 @@ install_linux() {
   log_info "正在注册并启动后台推理守护进程（otoha-worker.service）..."
   "$OTOHA_HOME/current/bin/otohactl" service install || log_warn "后台服务自动注册未完成，可稍后手动运行 otohactl service install"
 
+  # 首次装机拉取并启用官方默认 OLP 词库组合（百万分页大底包 + 中华文史扩展包）
+  ensure_linux_default_lexicons "$OTOHA_HOME/current/bin/otohactl" "$work_dir"
+
   if [ "$OFFLINE_MODE" -eq 0 ]; then
     log_info "已在后台触发一次签名更新检查（当前基础模型已可立即打字）..."
     "$OTOHA_HOME/current/bin/otohactl" update tick >/dev/null 2>&1 &
@@ -534,6 +616,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --no-sudo) NO_SUDO=1; shift ;;
+    --skip-lexicons) SKIP_LEXICONS=1; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "未知选项：$1（运行 --help 查看用法）" ;;

@@ -553,6 +553,31 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     }
   }
 
+  async function handleDownloadLexiconBundle(lexiconIds: string[]) {
+    if (lexiconIds.length === 0) return;
+    saving.value = true;
+    const installed: string[] = [];
+    try {
+      for (const lexiconId of lexiconIds) {
+        const res = await api.downloadLexiconPack(lexiconId, true);
+        if (!res.ok) {
+          notify(res.error || `安装推荐词库包 ${lexiconId} 失败`);
+          break;
+        }
+        installed.push(res.lexicon_id ?? lexiconId);
+      }
+      if (installed.length > 0) {
+        await refreshCore();
+        await refreshExtensionPacks();
+        notify(`已按推荐优先级安装并启用：${installed.join("、")}`);
+      }
+    } catch (e) {
+      notify(`安装推荐词库组合失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
   async function handleRemoveLexiconPack(lexiconId: string) {
     saving.value = true;
     try {
@@ -975,6 +1000,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     refreshExtensionPacks,
     handleImportLexiconPack,
     handleDownloadLexiconPack,
+    handleDownloadLexiconBundle,
     handleRemoveLexiconPack,
     handleImportRulePack,
     handleDownloadRulePack,

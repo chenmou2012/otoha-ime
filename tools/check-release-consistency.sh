@@ -210,10 +210,40 @@ if dm_txt:
     except Exception as exc:
         errors.append(f"{dm_rel} JSON 解析失败：{exc}")
 
+# 2.5 检查默认 OLP 词库组合清单（packaging/default-lexicons.json）与 install.sh 一致性
+dl_rel = "packaging/default-lexicons.json"
+dl_txt = read_text(dl_rel)
+if dl_txt:
+    try:
+        dl_obj = json.loads(dl_txt)
+        by_id = {str(p.get("lexicon_id", "")): p for p in dl_obj.get("packs", [])}
+        for lex_id, var_prefix in [
+            ("otoha-culture-zh", "OTOHA_DEFAULT_LEXICON_CULTURE"),
+            ("otoha-base-zh-max", "OTOHA_DEFAULT_LEXICON_BASE"),
+        ]:
+            pkg = by_id.get(lex_id)
+            if not pkg:
+                errors.append(f"{dl_rel} 缺少默认词库包 {lex_id}")
+                continue
+            dl_url = str(pkg.get("download_url", ""))
+            dl_sha = str(pkg.get("sha256", "")).lower()
+            if not dl_url.startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}", dl_sha):
+                errors.append(f"{dl_rel} 中 {lex_id} URL 或 SHA-256 非法")
+                continue
+            sh_lid = extract_regex("tools/install.sh", rf'^{var_prefix}_ID="([^"]+)"', f"{var_prefix}_ID")
+            sh_lurl = extract_regex("tools/install.sh", rf'^{var_prefix}_URL="([^"]+)"', f"{var_prefix}_URL")
+            sh_lsha = extract_regex("tools/install.sh", rf'^{var_prefix}_SHA256="([^"]+)"', f"{var_prefix}_SHA256").lower()
+            if sh_lid != lex_id or sh_lurl != dl_url or sh_lsha != dl_sha:
+                errors.append(f"tools/install.sh 默认词库 {lex_id} 配置与 {dl_rel} 不一致")
+        print(f"  [OK      ] {dl_rel} 与 tools/install.sh 默认 OLP 词库组合一致")
+    except Exception as exc:
+        errors.append(f"{dl_rel} JSON 解析失败：{exc}")
+
 # 扫描发版脚本与配置目录，禁止残留 PLACEHOLDER_ 占位符
 placeholder_re = re.compile(r"PLACEHOLDER_[A-Z0-9_]+")
 for rel in [
     "packaging/default-model.json",
+    "packaging/default-lexicons.json",
     "tools/install.sh",
     "tools/stage-default-model.sh",
 ]:

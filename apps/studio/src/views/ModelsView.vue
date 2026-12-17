@@ -71,6 +71,7 @@ const emit = defineEmits<{
   (e: "check-updates"): void;
   (e: "import-lexicon", sourcePath: string, autoEnable: boolean): void;
   (e: "download-lexicon", lexiconId: string, autoEnable: boolean): void;
+  (e: "download-lexicon-bundle", lexiconIds: string[]): void;
   (e: "remove-lexicon", lexiconId: string): void;
   (e: "toggle-lexicon", lexiconId: string, enabled: boolean): void;
   (e: "move-lexicon", lexiconId: string, direction: "up" | "down"): void;
@@ -974,6 +975,7 @@ function openInstalledWithSae() {
       @check-updates="emit('check-updates')"
       @import-lexicon="(p, en) => emit('import-lexicon', p, en)"
       @download-lexicon="(id, en) => emit('download-lexicon', id, en)"
+      @download-lexicon-bundle="(ids) => emit('download-lexicon-bundle', ids)"
       @remove-lexicon="(id) => emit('remove-lexicon', id)"
       @toggle-lexicon="(id, en) => emit('toggle-lexicon', id, en)"
       @move-lexicon="(id, dir) => emit('move-lexicon', id, dir)"
@@ -1002,6 +1004,7 @@ function openInstalledWithSae() {
       @check-updates="emit('check-updates')"
       @import-lexicon="(p, en) => emit('import-lexicon', p, en)"
       @download-lexicon="(id, en) => emit('download-lexicon', id, en)"
+      @download-lexicon-bundle="(ids) => emit('download-lexicon-bundle', ids)"
       @remove-lexicon="(id) => emit('remove-lexicon', id)"
       @toggle-lexicon="(id, en) => emit('toggle-lexicon', id, en)"
       @move-lexicon="(id, dir) => emit('move-lexicon', id, dir)"

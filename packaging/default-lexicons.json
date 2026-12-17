@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "default_enabled_order": [
+    "otoha-culture-zh",
+    "otoha-base-zh-max"
+  ],
+  "packs": [
+    {
+      "lexicon_id": "otoha-base-zh-max",
+      "display_name": "Otoha 百万级现代通用基础词库（分页版）",
+      "role": "base",
+      "version": "1.0.0",
+      "filename": "otoha-base-zh-max.olp",
+      "download_url": "https://otoha-updates.xyber-nova.space/lexicons/otoha-base-zh-max.olp",
+      "size_bytes": 26987778,
+      "sha256": "c1fc8d7f5f646003c3c1b31f86d17841884393f1f732c46038508c30510ce800",
+      "min_runtime_version": "0.5.0-rc.1",
+      "recommended_load_mode": "paged",
+      "entry_count": 1909315,
+      "license": "GPL-3.0-or-later",
+      "default_enabled": true
+    },
+    {
+      "lexicon_id": "otoha-culture-zh",
+      "display_name": "Otoha 中华文史扩展词库（成语·谚语·歇后语·古诗词）",
+      "role": "domain",
+      "version": "1.0.0",
+      "filename": "otoha-culture-zh.olp",
+      "download_url": "https://otoha-updates.xyber-nova.space/lexicons/otoha-culture-zh.olp",
+      "size_bytes": 2248991,
+      "sha256": "eb30c96fdb49cc2497ce13cbdac018ed424e2905217f09b8b39fbe52b8d32919",
+      "min_runtime_version": "0.5.0-rc.1",
+      "recommended_load_mode": "resident",
+      "entry_count": 92220,
+      "license": "MIT",
+      "default_enabled": true
+    }
+  ]
+}

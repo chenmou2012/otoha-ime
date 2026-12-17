@@ -621,6 +621,7 @@ onBeforeUnmount(() => {
             @check-updates="updater.handleCheckUpdates"
             @import-lexicon="(p, en) => runtime.handleImportLexiconPack(p, en)"
             @download-lexicon="(id, en) => runtime.handleDownloadLexiconPack(id, en)"
+            @download-lexicon-bundle="(ids) => runtime.handleDownloadLexiconBundle(ids)"
             @remove-lexicon="(id) => runtime.handleRemoveLexiconPack(id)"
             @toggle-lexicon="(id, en) => runtime.handleToggleLexiconPack(id, en)"
             @move-lexicon="(id, dir) => runtime.handleMoveLexiconPack(id, dir)"

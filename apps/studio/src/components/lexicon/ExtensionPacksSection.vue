@@ -53,6 +53,7 @@ const emit = defineEmits<{
   (e: "check-updates"): void;
   (e: "import-lexicon", sourcePath: string, autoEnable: boolean): void;
   (e: "download-lexicon", lexiconId: string, autoEnable: boolean): void;
+  (e: "download-lexicon-bundle", lexiconIds: string[]): void;
   (e: "remove-lexicon", lexiconId: string): void;
   (e: "toggle-lexicon", lexiconId: string, enabled: boolean): void;
   (e: "move-lexicon", lexiconId: string, direction: "up" | "down"): void;
@@ -128,6 +129,34 @@ const packProgress = computed(() => {
 
 const enabledLexiconOrder = computed(() => props.config?.enabled_lexicon_packs ?? []);
 const enabledRuleOrder = computed(() => props.config?.enabled_rule_packs ?? []);
+
+/** 官方推荐默认词库组合（按优先级顺序：文史扩展在前、百万分页大底包在后）。 */
+const RECOMMENDED_DEFAULT_LEXICONS = ["otoha-culture-zh", "otoha-base-zh-max"];
+
+const missingRecommendedLexicons = computed<LexiconReleaseEntry[]>(() => {
+  const installedIds = new Set(props.lexiconPacks.filter((p) => p.valid).map((p) => p.lexicon_id));
+  const remoteById = new Map(
+    (props.updaterState?.catalog?.lexicons?.releases ?? [])
+      .filter((r) => !r.deprecated)
+      .map((r) => [r.lexicon_id, r] as const),
+  );
+  const missing: LexiconReleaseEntry[] = [];
+  for (const id of RECOMMENDED_DEFAULT_LEXICONS) {
+    const rel = remoteById.get(id);
+    if (rel && !installedIds.has(id)) {
+      missing.push(rel);
+    }
+  }
+  return missing;
+});
+
+function installRecommendedLexiconBundle() {
+  if (missingRecommendedLexicons.value.length === 0) return;
+  emit(
+    "download-lexicon-bundle",
+    missingRecommendedLexicons.value.map((r) => r.lexicon_id),
+  );
+}
 
 interface MergedLexiconItem {
   id: string;
@@ -405,6 +434,35 @@ function isLastEnabled(id: string, list: string[]): boolean {
           :style="{ width: `${Math.min(100, Math.max(0, packProgress.percent))}%` }"
         />
       </div>
+    </div>
+
+    <!-- 老用户升级引导：官方推荐默认词库组合一键安装横幅（不静默后台下载） -->
+    <div
+      v-if="showLexiconSection && missingRecommendedLexicons.length > 0"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-primary/40 bg-primary-bg/70 px-4 py-3 text-xs"
+    >
+      <div class="space-y-0.5">
+        <div class="flex items-center gap-1.5 font-semibold text-text">
+          <Sparkles class="h-3.5 w-3.5 text-primary" />
+          推荐安装官方默认词库组合
+        </div>
+        <p class="text-[11px] text-text-secondary">
+          包含
+          <span class="font-medium text-text">
+            {{ missingRecommendedLexicons.map((r) => r.display_name || r.lexicon_id).join(" + ") }}
+          </span>
+          （约 {{ formatBytes(missingRecommendedLexicons.reduce((s, r) => s + r.size_bytes, 0)) }}），跨所有 OMP 模型共享，不会自动静默下载。
+        </p>
+      </div>
+      <button
+        type="button"
+        :disabled="!online || saving"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+        @click="installRecommendedLexiconBundle"
+      >
+        <Download class="h-3.5 w-3.5" />
+        一键安装推荐组合
+      </button>
     </div>
 
     <!-- 官方扩展词库包（OLP） -->
