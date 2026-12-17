@@ -2,7 +2,10 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use crate::types::{ConfigPatch, DoublePinyinDef, RuntimeConfig, UserPhrase};
+use crate::types::{
+    ConfigPatch, ConsentSubmission, DoublePinyinDef, RuntimeConfig, UpdaterSettingsPatch,
+    UserPhrase,
+};
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
@@ -476,6 +479,104 @@ pub enum Message {
     FlushTraceNow,
     /// 一键物理删除全部加密诊断密文文件并清零内存缓冲。
     ClearTraceData,
+    /// 单次聚合获取引擎状态、配置、模型、词库/规则包、SAE 补丁、方案、服务状态与更新状态快照。
+    GetStudioSnapshot {
+        #[serde(default)]
+        tray: bool,
+    },
+    /// 列出已安装的可选稀疏 JumpReLU SAE 特征补丁（`model_id` 省略时返回全部已安装模型的补丁）。
+    ListSaePatches {
+        #[serde(default)]
+        model_id: Option<String>,
+    },
+    /// 为指定 OMP v2.0 模型校验并导入外部稀疏 JumpReLU SAE 特征补丁（严格校验 `checkpoint_sha256` 与架构维度）。
+    ImportSaePatch {
+        model_id: String,
+        source_path: String,
+        #[serde(default = "default_true")]
+        auto_activate: bool,
+    },
+    /// 激活或停用指定 OMP v2.0 模型的稀疏 JumpReLU SAE 特征补丁（`patch_id = None` 表示停用）。
+    ActivateSaePatch {
+        model_id: String,
+        #[serde(default)]
+        patch_id: Option<String>,
+    },
+    /// 删除指定 OMP v2.0 模型的外部稀疏 JumpReLU SAE 特征补丁（拒绝删除 `"__embedded__"`）。
+    RemoveSaePatch {
+        model_id: String,
+        patch_id: String,
+    },
+    /// 查询更新控制面完整状态快照。
+    UpdaterStatus,
+    /// 提交首次联网授权选择。
+    UpdaterSubmitConsent {
+        consent: ConsentSubmission,
+    },
+    /// 修改在线更新与匿名心跳设置。
+    UpdaterUpdateSettings {
+        patch: UpdaterSettingsPatch,
+    },
+    /// 重置本地匿名随机 UUIDv4。
+    UpdaterResetTelemetryId,
+    /// 预览严格 6 字段匿名心跳载荷。
+    UpdaterPreviewTelemetry,
+    /// 折叠指定官方公告。
+    UpdaterDismissAnnouncement {
+        id: String,
+    },
+    /// 触发一次在线更新目录拉取与可选自动更新动作（支持 `stream: true` 逐行回推进度）。
+    UpdaterCheckNow {
+        #[serde(default)]
+        force: bool,
+        #[serde(default)]
+        apply_auto: bool,
+        #[serde(default)]
+        stream: bool,
+    },
+    /// 从签名目录下载、验签并导入指定模型（省略 `model_id` 时安装官方首选）。
+    UpdaterDownloadModel {
+        #[serde(default)]
+        model_id: Option<String>,
+        #[serde(default = "default_true")]
+        auto_switch: bool,
+        #[serde(default)]
+        stream: bool,
+    },
+    /// 回滚至上次自动更新前的上一版本模型。
+    UpdaterRollbackModel,
+    /// 解除手动模型钉选，恢复自动跟随官方首选。
+    UpdaterUnpinModel,
+    /// 从签名目录下载、验签并安装指定官方扩展词库包（OLP）。
+    UpdaterDownloadLexicon {
+        lexicon_id: String,
+        #[serde(default = "default_true")]
+        auto_enable: bool,
+        #[serde(default)]
+        stream: bool,
+    },
+    /// 从签名目录下载、验签并安装指定官方规则包（ORP）。
+    UpdaterDownloadRule {
+        rule_id: String,
+        #[serde(default = "default_true")]
+        auto_enable: bool,
+        #[serde(default)]
+        stream: bool,
+    },
+    /// 从签名目录下载并校验指定版本 Linux 便携程序包至本地暂存区。
+    UpdaterDownloadApp {
+        version: String,
+        #[serde(default)]
+        stream: bool,
+    },
+    /// 应用已暂存验签的 Linux 便携程序包（原子槽位切换 + 5 秒健康回滚）。
+    UpdaterApplyApp {
+        version: String,
+        #[serde(default)]
+        relaunch_studio: bool,
+    },
+    /// 查询当前内存中的更新下载/导入进度快照。
+    UpdaterProgress,
     Diagnostics,
     Shutdown,
 }

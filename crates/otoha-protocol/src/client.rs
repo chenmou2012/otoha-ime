@@ -64,6 +64,20 @@ pub use windows_impl::{current_user_pipe_sddl, current_user_sid_string};
 /// 向本地 OtohaRuntime 发送单行 JSON 请求并等待单行 JSON 响应（带严格端到端超时）。
 #[cfg(unix)]
 pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
+    client_roundtrip_stream(endpoint, req, timeout, |_| {})
+}
+
+/// 向本地 OtohaRuntime 发送单行 JSON 请求并逐行消费可选 `progress` 事件，直至收到最终响应。
+#[cfg(unix)]
+pub fn client_roundtrip_stream<F>(
+    endpoint: &str,
+    req: &Value,
+    timeout: Duration,
+    mut on_progress: F,
+) -> Result<Value>
+where
+    F: FnMut(Value),
+{
     use anyhow::{Context, ensure};
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -76,21 +90,45 @@ pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Resul
     stream.set_write_timeout(Some(timeout))?;
     writeln!(stream, "{req}")?;
     stream.flush()?;
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let n = BufReader::new(stream)
-        .take((MAX_RESPONSE_BYTES + 1) as u64)
-        .read_line(&mut line)?;
-    ensure!(n > 0, "OtohaRuntime 关闭了连接");
-    ensure!(
-        n <= MAX_RESPONSE_BYTES && line.ends_with('\n'),
-        "OtohaRuntime 响应体超过上限或未完整结束"
-    );
-    Ok(serde_json::from_str(&line)?)
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take((MAX_RESPONSE_BYTES + 1) as u64)
+            .read_line(&mut line)?;
+        ensure!(n > 0, "OtohaRuntime 关闭了连接");
+        ensure!(
+            n <= MAX_RESPONSE_BYTES && line.ends_with('\n'),
+            "OtohaRuntime 响应体超过上限或未完整结束"
+        );
+        let val: Value = serde_json::from_str(&line)?;
+        if val.get("type").and_then(Value::as_str) == Some("progress") {
+            if let Some(data) = val.get("data").cloned() {
+                on_progress(data);
+            }
+            continue;
+        }
+        return Ok(val);
+    }
 }
 
 /// 向本地 OtohaRuntime 发送单行 JSON 请求并等待单行 JSON 响应（Windows Overlapped 异步超时实现）。
 #[cfg(windows)]
 pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
+    windows_impl::roundtrip_overlapped(endpoint, req, timeout)
+}
+
+#[cfg(windows)]
+pub fn client_roundtrip_stream<F>(
+    endpoint: &str,
+    req: &Value,
+    timeout: Duration,
+    _on_progress: F,
+) -> Result<Value>
+where
+    F: FnMut(Value),
+{
     windows_impl::roundtrip_overlapped(endpoint, req, timeout)
 }
 

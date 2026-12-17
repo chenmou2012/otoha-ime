@@ -219,21 +219,17 @@ mod tests {
     }
 
     #[test]
-    fn inference_backend_defaults_to_native_and_sanitizes() {
-        let mut cfg = RuntimeConfig::default();
-        assert_eq!(cfg.inference_backend, "native");
-
-        let legacy: RuntimeConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.inference_backend, "native");
-
-        let p_ort: ConfigPatch = serde_json::from_str(r#"{"inference_backend":"ORT"}"#).unwrap();
-        cfg.apply_patch(p_ort);
-        assert_eq!(cfg.inference_backend, "ort");
-
-        let p_bad: ConfigPatch =
-            serde_json::from_str(r#"{"inference_backend":"unknown"}"#).unwrap();
-        cfg.apply_patch(p_bad);
-        assert_eq!(cfg.inference_backend, "native");
+    fn legacy_config_ignores_removed_inference_backend_and_short_lexicon() {
+        let cfg: RuntimeConfig = serde_json::from_str(
+            r#"{"inference_backend":"ort","effective_inference_backend":"native","short_lexicon_only":{"enabled":true},"beam_width":3}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.beam_width, 3);
+        let patch: ConfigPatch = serde_json::from_str(
+            r#"{"inference_backend":"ort","beam_width":4}"#,
+        )
+        .unwrap();
+        assert_eq!(patch.beam_width, Some(4));
     }
 
     #[test]
@@ -306,6 +302,7 @@ mod tests {
             DoublePinyinDef::decl(),
             KeyCapMeta::decl(),
             SchemeMeta::decl(),
+            InstalledSaePatch::decl(),
         ];
 
         let mut out = String::new();

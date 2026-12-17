@@ -36,9 +36,6 @@ fn default_sentence_cycle_hint_delay_ms() -> u32 {
 fn default_input_scheme() -> String {
     "full_pinyin".to_owned()
 }
-fn default_inference_backend() -> String {
-    "native".to_owned()
-}
 fn default_candidate_nav_mode() -> String {
     "horizontal".to_owned()
 }
@@ -128,12 +125,6 @@ pub struct RuntimeConfig {
     pub enabled: bool,
     #[serde(default)]
     pub active_model_id: String,
-    /// 神经推理后端偏好：`native`（默认，纯 Rust SIMD 原生后端）或 `ort`（ONNX Runtime）。
-    #[serde(default = "default_inference_backend")]
-    pub inference_backend: String,
-    /// 派生只读字段：当前实际运行中的推理后端名称（`"native"`、`"ort"` 或待机空串）。
-    #[serde(default)]
-    pub effective_inference_backend: String,
     /// 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
     #[serde(default = "default_input_scheme")]
     pub input_scheme: String,
@@ -272,7 +263,11 @@ pub struct RuntimeConfig {
         ts(type = "Record<string, Record<string, unknown>>")
     )]
     pub rule_pack_settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
-    /// 在线更新与遥测用户偏好（`otoha-runtime` 仅存储不联网，由 `otohactl` 消费）。
+    /// 每个 OMP 模型独立的活跃 SAE 稀疏特征补丁选择（`model_id -> patch_id`；`"__none__"` 表示禁用，`"__embedded__"` 表示使用模型内嵌补丁）。
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, string>"))]
+    pub active_sae_patches: BTreeMap<String, String>,
+    /// 在线更新与遥测用户偏好（由守护进程内置 `otoha-updater` 消费）。
     #[serde(default)]
     pub updater: UpdaterConfig,
 }
@@ -282,8 +277,6 @@ impl Default for RuntimeConfig {
         Self {
             enabled: true,
             active_model_id: String::new(),
-            inference_backend: default_inference_backend(),
-            effective_inference_backend: String::new(),
             input_scheme: default_input_scheme(),
             beam_width: default_beam_width(),
             beam_prune_gap: default_beam_prune_gap(),
@@ -329,16 +322,9 @@ impl Default for RuntimeConfig {
             enabled_lexicon_packs: Vec::new(),
             enabled_rule_packs: Vec::new(),
             rule_pack_settings: BTreeMap::new(),
+            active_sae_patches: BTreeMap::new(),
             updater: UpdaterConfig::default(),
         }
-    }
-}
-
-/// 归一化神经推理后端配置（仅保留 `"native"` 与 `"ort"`，默认 `"native"`）。
-pub fn normalize_inference_backend(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "ort" => "ort".into(),
-        _ => default_inference_backend(),
     }
 }
 
@@ -362,7 +348,6 @@ pub fn normalize_input_scheme(raw: &str) -> String {
 impl RuntimeConfig {
     /// 对所有参数进行合法范围钳制与归一化。
     pub fn sanitize(&mut self) {
-        self.inference_backend = normalize_inference_backend(&self.inference_backend);
         self.input_scheme = normalize_input_scheme(&self.input_scheme);
         self.beam_width = self.beam_width.min(16);
         if !self.beam_prune_gap.is_finite() {
@@ -474,6 +459,17 @@ impl RuntimeConfig {
             });
             !kv.is_empty()
         });
+        self.active_sae_patches.retain(|mid, pid| {
+            let valid_id = |s: &str| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && !s.contains("..")
+                    && !s.contains('/')
+                    && !s.contains('\\')
+                    && !s.chars().any(char::is_control)
+            };
+            valid_id(mid.trim()) && valid_id(pid.trim())
+        });
         self.updater.sanitize();
     }
 
@@ -482,9 +478,6 @@ impl RuntimeConfig {
         self.migrate_legacy_decoding_defaults();
         if let Some(v) = patch.enabled {
             self.enabled = v;
-        }
-        if let Some(v) = patch.inference_backend {
-            self.inference_backend = v;
         }
         if let Some(v) = patch.input_scheme {
             self.input_scheme = v;
@@ -752,9 +745,6 @@ pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-export", ts(optional))]
-    pub inference_backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub input_scheme: Option<String>,

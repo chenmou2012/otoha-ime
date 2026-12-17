@@ -217,3 +217,29 @@ pub struct TraceStatus {
     #[cfg_attr(feature = "ts-export", ts(optional = nullable))]
     pub last_error: Option<String>,
 }
+
+/// 因果上下文编码器单次前向的诊断摘要（仅在开启采集时构造，关闭态零开销，Drop 时物理清零）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContextEncoderTrace {
+    pub model_has_context_v2: bool,
+    pub context_before_cursor: String,
+    pub token_ids: Vec<i64>,
+    pub tokens_readable: Vec<String>,
+    pub lcp_reused_len: usize,
+    pub delta_encoded_len: usize,
+    pub total_ctx_slots: usize,
+    pub hysteresis_reset: bool,
+    pub context_hash: u64,
+}
+
+impl Drop for ContextEncoderTrace {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.context_before_cursor.zeroize();
+        self.token_ids.zeroize();
+        for tok in &mut self.tokens_readable {
+            tok.zeroize();
+        }
+        self.tokens_readable.clear();
+    }
+}

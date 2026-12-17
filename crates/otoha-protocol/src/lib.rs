@@ -8,6 +8,6 @@ pub mod lock;
 pub mod messages;
 pub mod types;
 
-pub use client::{client_roundtrip, default_endpoint};
+pub use client::{client_roundtrip, client_roundtrip_stream, default_endpoint};
 pub use messages::*;
 pub use types::*;
