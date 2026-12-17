@@ -7,7 +7,11 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use super::{pack_abbr_key, pack_phrase_key};
+use super::{
+    ABBR_BUCKET_SCAN_LIMIT, AbbrSyllableGroup, Lexicon,
+    abbr::{normalize_abbr_token, token_matches_syllable},
+    pack_abbr_key, pack_phrase_key, unpack_phrase_syllables,
+};
 use crate::package::olp::OlpLoadMode;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -146,6 +150,9 @@ pub struct OlexV2Header {
     pub max_s2t_chars: u16,
     pub tag_count: u32,
 }
+
+/// `OLEX v2` 声母简拼查询返回记录：`text`, `weight`, `local_syl_ids`, `syl_len`。
+pub type OlexV2AbbrHit = (String, u32, [u16; 4], usize);
 
 /// 查询返回的单条词库记录（拥有独立文本，适配 `resident` 与 `paged` 两种后端）。
 #[derive(Debug, Clone)]
@@ -663,6 +670,15 @@ impl OlexV2 {
             .is_some_and(|s| s.item_count > 0)
     }
 
+    /// 是否包含 2–4 字声母简码倒排索引段（段 8）。
+    #[inline]
+    pub fn has_abbr_index(&self) -> bool {
+        self.sections
+            .get(&SEC_PHRASE_ABBR_INDEX)
+            .is_some_and(|s| s.item_count > 0)
+            && self.sections.contains_key(&SEC_PHRASES_2_4)
+    }
+
     /// 是否包含 5–32 字长词段。
     #[inline]
     pub fn has_long_phrases(&self) -> bool {
@@ -924,6 +940,272 @@ impl OlexV2 {
             idx += batch;
         }
         Ok(out)
+    }
+
+    fn abbr_lower_bound(&self, sec: OlexV2Section, target: u32) -> Result<usize> {
+        let mut lo = 0usize;
+        let mut hi = sec.item_count as usize;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let raw = self.store.read_range(sec.offset + (mid as u64) * 8, 4)?;
+            if r_u32(&raw, 0) < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(lo)
+    }
+
+    /// 分页安全的 2–4 字声母简拼/混拼词条直查（按桶内权重降序截断扫描，单次仅触及少量 4 KiB 页）。
+    pub fn query_abbr_phrases(
+        &self,
+        tokens: &[&str],
+        limit: usize,
+    ) -> Result<Vec<OlexV2AbbrHit>> {
+        let n = tokens.len();
+        if !(2..=4).contains(&n) || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (Some(&sec_abbr), Some(&sec_p)) = (
+            self.sections.get(&SEC_PHRASE_ABBR_INDEX),
+            self.sections.get(&SEC_PHRASES_2_4),
+        ) else {
+            return Ok(Vec::new());
+        };
+        if sec_abbr.item_count == 0 || sec_p.item_count == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(akey) = Lexicon::abbr_bucket_key(tokens) else {
+            return Ok(Vec::new());
+        };
+
+        let mut full_flags = [false; 4];
+        for (i, &tok) in tokens.iter().enumerate() {
+            let norm = normalize_abbr_token(tok);
+            full_flags[i] = norm.len() >= 2 && self.syllable_id(norm).is_some();
+        }
+
+        let total_abbr = sec_abbr.item_count as usize;
+        let total_p = sec_p.item_count as usize;
+        let mut idx = self.abbr_lower_bound(sec_abbr, akey)?;
+        let mut scanned = 0usize;
+        let scan_cap = match self.load_mode {
+            OlpLoadMode::Paged => ABBR_BUCKET_SCAN_LIMIT.min(256),
+            OlpLoadMode::Resident => ABBR_BUCKET_SCAN_LIMIT,
+        };
+        let mut hits: Vec<(usize, u32, String, [u16; 4], usize)> =
+            Vec::with_capacity(limit.min(16));
+        let mut exact_cnt = 0usize;
+
+        while idx < total_abbr && scanned < scan_cap {
+            let batch = (total_abbr - idx).min(scan_cap - scanned).min(64);
+            let ab_raw = self
+                .store
+                .read_range(sec_abbr.offset + (idx as u64) * 8, batch * 8)?;
+            let mut bucket_done = false;
+            for b in 0..batch {
+                let k = r_u32(&ab_raw, b * 8);
+                if k != akey {
+                    bucket_done = true;
+                    break;
+                }
+                scanned += 1;
+                let phrase_idx = r_u32(&ab_raw, b * 8 + 4) as usize;
+                if phrase_idx >= total_p {
+                    continue;
+                }
+                let p_raw = self
+                    .store
+                    .read_range(sec_p.offset + (phrase_idx as u64) * 24, 24)?;
+                let pkey = r_u64(&p_raw, 0);
+                let (sids, slen) = unpack_phrase_syllables(pkey);
+                if slen != n {
+                    continue;
+                }
+                let mut ok = true;
+                let mut expanded_cnt = 0usize;
+                for pos in 0..n {
+                    let Some(syl) = self.syllable_str(sids[pos]) else {
+                        ok = false;
+                        break;
+                    };
+                    match token_matches_syllable(
+                        tokens[pos],
+                        full_flags[pos],
+                        pos + 1 == n,
+                        true,
+                        syl,
+                    ) {
+                        Some(was_exp) => {
+                            if was_exp {
+                                expanded_cnt += 1;
+                            }
+                        }
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    let weight = r_u32(&p_raw, 16);
+                    let text = self.read_pool_string(r_u32(&p_raw, 8), r_u16(&p_raw, 12) as usize)?;
+                    if !text.is_empty() {
+                        if expanded_cnt == 0 {
+                            exact_cnt += 1;
+                        }
+                        hits.push((expanded_cnt, weight, text, sids, slen));
+                        if exact_cnt >= limit * 2 {
+                            bucket_done = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if bucket_done {
+                break;
+            }
+            idx += batch;
+        }
+
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let mut out: Vec<(String, u32, [u16; 4], usize)> = Vec::with_capacity(limit.min(hits.len()));
+        for (_, w, text, sids, slen) in hits {
+            if !out.iter().any(|x| x.0 == text) {
+                out.push((text, w, sids, slen));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 分页安全的 2–4 字声母简拼/混拼音节组聚合查询（不读取字符串池）。
+    pub fn query_abbr_syllable_groups(
+        &self,
+        tokens: &[(&str, bool)],
+        allow_last_full_expand: bool,
+        limit: usize,
+    ) -> Result<Vec<AbbrSyllableGroup>> {
+        let n = tokens.len();
+        if !(2..=4).contains(&n) || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (Some(&sec_abbr), Some(&sec_p)) = (
+            self.sections.get(&SEC_PHRASE_ABBR_INDEX),
+            self.sections.get(&SEC_PHRASES_2_4),
+        ) else {
+            return Ok(Vec::new());
+        };
+        if sec_abbr.item_count == 0 || sec_p.item_count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut raw_strs = [""; 4];
+        for (i, &(tok, _)) in tokens.iter().enumerate() {
+            raw_strs[i] = tok;
+        }
+        let Some(akey) = Lexicon::abbr_bucket_key(&raw_strs[..n]) else {
+            return Ok(Vec::new());
+        };
+
+        let total_abbr = sec_abbr.item_count as usize;
+        let total_p = sec_p.item_count as usize;
+        let mut idx = self.abbr_lower_bound(sec_abbr, akey)?;
+        let mut scanned = 0usize;
+        let scan_cap = match self.load_mode {
+            OlpLoadMode::Paged => ABBR_BUCKET_SCAN_LIMIT.min(256),
+            OlpLoadMode::Resident => ABBR_BUCKET_SCAN_LIMIT,
+        };
+        let mut by_key: HashMap<u64, AbbrSyllableGroup> = HashMap::new();
+
+        while idx < total_abbr && scanned < scan_cap {
+            let batch = (total_abbr - idx).min(scan_cap - scanned).min(64);
+            let ab_raw = self
+                .store
+                .read_range(sec_abbr.offset + (idx as u64) * 8, batch * 8)?;
+            let mut bucket_done = false;
+            for b in 0..batch {
+                let k = r_u32(&ab_raw, b * 8);
+                if k != akey {
+                    bucket_done = true;
+                    break;
+                }
+                scanned += 1;
+                let phrase_idx = r_u32(&ab_raw, b * 8 + 4) as usize;
+                if phrase_idx >= total_p {
+                    continue;
+                }
+                let p_raw = self
+                    .store
+                    .read_range(sec_p.offset + (phrase_idx as u64) * 24, 24)?;
+                let pkey = r_u64(&p_raw, 0);
+                let (sids, slen) = unpack_phrase_syllables(pkey);
+                if slen != n {
+                    continue;
+                }
+                let mut ok = true;
+                let mut expanded_cnt = 0usize;
+                for pos in 0..n {
+                    let Some(syl) = self.syllable_str(sids[pos]) else {
+                        ok = false;
+                        break;
+                    };
+                    let (tok, is_full) = tokens[pos];
+                    match token_matches_syllable(
+                        tok,
+                        is_full,
+                        pos + 1 == n,
+                        allow_last_full_expand,
+                        syl,
+                    ) {
+                        Some(was_exp) => {
+                            if was_exp {
+                                expanded_cnt += 1;
+                            }
+                        }
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let weight = r_u32(&p_raw, 16);
+                by_key
+                    .entry(pkey)
+                    .and_modify(|g| {
+                        if weight > g.max_weight {
+                            g.max_weight = weight;
+                        }
+                        if expanded_cnt < g.full_expanded_count {
+                            g.full_expanded_count = expanded_cnt;
+                        }
+                    })
+                    .or_insert(AbbrSyllableGroup {
+                        syl_ids: sids,
+                        syl_len: slen,
+                        max_weight: weight,
+                        full_expanded_count: expanded_cnt,
+                    });
+            }
+            if bucket_done {
+                break;
+            }
+            idx += batch;
+        }
+
+        let mut groups: Vec<AbbrSyllableGroup> = by_key.into_values().collect();
+        groups.sort_unstable_by(|a, b| {
+            a.full_expanded_count
+                .cmp(&b.full_expanded_count)
+                .then_with(|| b.max_weight.cmp(&a.max_weight))
+        });
+        groups.truncate(limit);
+        Ok(groups)
     }
 
     /// 精确查询 5–32 字长词（通过 `pinyin_hash64` 二分 + 段 11 逐音节 ID 精确校验防哈希碰撞）。

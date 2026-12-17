@@ -42,10 +42,10 @@ fn append_abbr_phrase_candidates(
             .iter()
             .map(|&sid| lex.syllable_str(sid).to_owned())
             .collect();
-        if rules.is_blocked(&m_syls, m.text) {
+        if rules.is_blocked(&m_syls, &m.text) {
             continue;
         }
-        if seen.insert(m.text.to_owned()) {
+        if seen.insert(m.text.clone()) {
             let mut pre = String::new();
             for (i, &sid) in m.syl_ids[..m.syl_len].iter().enumerate() {
                 if i > 0 {
@@ -54,7 +54,7 @@ fn append_abbr_phrase_candidates(
                 pre.push_str(lex.syllable_str(sid));
             }
             candidates.push(ComposedCandidate {
-                text: m.text.to_owned(),
+                text: m.text,
                 comment: String::new(),
                 preedit: pre,
                 start: seg_start,

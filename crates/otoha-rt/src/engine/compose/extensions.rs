@@ -12,6 +12,7 @@ use crate::{
             OrpRuntimeEnv,
         },
     },
+    package::olp::OlpRole,
     protocol::{ComposeRequest, ComposedCandidate, Hypothesis},
     config::RuntimeConfig,
 };
@@ -177,7 +178,7 @@ pub fn overlay_olp_lexicon_candidates(
     let mut pinned = Vec::new();
     let mut normal = Vec::new();
     for h in hits {
-        if h.source_pack_id == "_embedded_base" {
+        if h.source_role == OlpRole::Base && syls.len() < 5 {
             continue;
         }
         if !seen.insert(h.text.clone()) {

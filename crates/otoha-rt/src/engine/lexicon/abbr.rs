@@ -49,7 +49,7 @@ impl Lexicon {
     }
 
     /// 计算声母倒排桶键。
-    fn abbr_bucket_key(tokens: &[&str]) -> Option<u32> {
+    pub(super) fn abbr_bucket_key(tokens: &[&str]) -> Option<u32> {
         let n = tokens.len();
         if !(2..=4).contains(&n) {
             return None;
@@ -245,7 +245,7 @@ impl Lexicon {
 }
 
 #[inline]
-fn normalize_abbr_token(tok: &str) -> &str {
+pub(super) fn normalize_abbr_token(tok: &str) -> &str {
     match tok {
         "nue" => "nve",
         "lue" => "lve",
@@ -254,7 +254,7 @@ fn normalize_abbr_token(tok: &str) -> &str {
 }
 
 /// 判断单个简码/混拼 Token 是否匹配词库音节；命中时返回 `Some(是否对完整音节执行了前缀扩展)`。
-fn token_matches_syllable(
+pub(super) fn token_matches_syllable(
     tok: &str,
     is_full: bool,
     is_last: bool,

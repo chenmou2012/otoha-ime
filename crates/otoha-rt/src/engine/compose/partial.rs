@@ -413,12 +413,12 @@ pub(super) fn compose_partial_tail(
                             .iter()
                             .map(|&sid| lex.syllable_str(sid).to_owned())
                             .collect();
-                        if rules.is_blocked(&m_syls, m.text) {
+                        if rules.is_blocked(&m_syls, &m.text) {
                             continue;
                         }
-                        if seen.insert(m.text.to_owned()) {
+                        if seen.insert(m.text.clone()) {
                             out.candidates.push(ComposedCandidate {
-                                text: m.text.to_owned(),
+                                text: m.text,
                                 comment: String::new(),
                                 preedit: pair_preedit.clone(),
                                 start: req.seg_start,
@@ -632,11 +632,11 @@ pub(super) fn compose_partial_tail(
                         .iter()
                         .map(|&sid| lex.syllable_str(sid).to_owned())
                         .collect();
-                    if rules.is_blocked(&m_syls, m.text) {
+                    if rules.is_blocked(&m_syls, &m.text) {
                         continue;
                     }
                     partial_abbr_cands.push(ComposedCandidate {
-                        text: m.text.to_owned(),
+                        text: m.text,
                         comment: String::new(),
                         preedit: base_pre.clone(),
                         start: req.seg_start,

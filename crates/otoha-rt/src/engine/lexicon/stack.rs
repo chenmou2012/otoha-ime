@@ -9,7 +9,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{
-    Lexicon, TailCharMatch,
+    AbbrSyllableGroup, Lexicon, TailCharMatch,
     olex_v2::{FLAG_NO_S2T, FLAG_PIN_TOP_HINT, OlexV2, OlexV2Hit},
 };
 use crate::package::olp::{
@@ -28,7 +28,7 @@ pub const SINGLE_FALLBACK_LOG_PROB: f64 = -10.5;
 /// `RelativeBoost` 领域/补丁包未命中基础 `LogProb` 层时锚定的多字词对数概率底噪。
 pub const PHRASE_FALLBACK_LOG_PROB: f64 = -11.5;
 
-/// 词库栈融合后的单条候选词条（含归一化分值、合并标志位与运行时标签集）。
+/// 词库栈融合后的单条候选词条（含归一化分值、合并标志位、来源角色与运行时标签集）。
 #[derive(Debug, Clone)]
 pub struct StackedLexiconEntry {
     pub text: String,
@@ -37,6 +37,16 @@ pub struct StackedLexiconEntry {
     pub tags: Vec<String>,
     pub pin_top_hint: bool,
     pub source_pack_id: String,
+    pub source_role: OlpRole,
+}
+
+/// 统一词库查询引擎返回的声母简拼匹配结果（兼容 `OLEX v1` 与 `OLEX v2` 外部基础包）。
+#[derive(Debug, Clone)]
+pub struct StackedAbbrPhraseMatch {
+    pub text: String,
+    pub weight: u32,
+    pub syl_ids: [u16; 4],
+    pub syl_len: usize,
 }
 
 enum LayerBackend {
@@ -655,6 +665,119 @@ impl LexiconStack {
         false
     }
 
+    /// 若已挂载含 `SEC_PHRASE_ABBR_INDEX` 的外部 `base` `OLEX v2` 层，则优先通过其执行声母简拼直查并映射回全局音节 ID。
+    pub fn query_external_base_abbr_phrases(
+        &self,
+        base: &Lexicon,
+        tokens: &[&str],
+        limit: usize,
+    ) -> Option<Vec<StackedAbbrPhraseMatch>> {
+        let (layer_idx, v2) = self.layers.iter().enumerate().find_map(|(i, l)| {
+            if l.role == OlpRole::Base
+                && l.lexicon_id != "_embedded_base"
+                && let LayerBackend::V2(ref v2) = l.backend
+                && v2.has_abbr_index()
+            {
+                return Some((i, v2));
+            }
+            None
+        })?;
+        let raw = v2
+            .query_abbr_phrases(tokens, limit.saturating_mul(2).max(16))
+            .ok()?;
+        let has_higher_tombstone = self.layers[..layer_idx].iter().any(MountedLayer::has_tombstones);
+        let mut out = Vec::with_capacity(limit.min(raw.len()));
+        for (text, weight, local_sids, slen) in raw {
+            let mut global_sids = [0u16; 4];
+            let mut syl_strs = [""; 4];
+            let mut ok = true;
+            for pos in 0..slen {
+                let Some(s) = v2.syllable_str(local_sids[pos]) else {
+                    ok = false;
+                    break;
+                };
+                let Some(gid) = base.syllable_id(s) else {
+                    ok = false;
+                    break;
+                };
+                global_sids[pos] = gid;
+                syl_strs[pos] = base.syllable_str(gid);
+            }
+            if !ok {
+                continue;
+            }
+            if has_higher_tombstone && self.masked_by_higher_layer(layer_idx, &text, &syl_strs[..slen]) {
+                continue;
+            }
+            out.push(StackedAbbrPhraseMatch {
+                text,
+                weight,
+                syl_ids: global_sids,
+                syl_len: slen,
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Some(out)
+    }
+
+    /// 若已挂载含 `SEC_PHRASE_ABBR_INDEX` 的外部 `base` `OLEX v2` 层，则优先通过其执行简拼音节组聚合查询并映射回全局音节 ID。
+    pub fn query_external_base_abbr_syllable_groups(
+        &self,
+        base: &Lexicon,
+        tokens: &[(&str, bool)],
+        allow_last_full_expand: bool,
+        limit: usize,
+    ) -> Option<Vec<AbbrSyllableGroup>> {
+        let (layer_idx, v2) = self.layers.iter().enumerate().find_map(|(i, l)| {
+            if l.role == OlpRole::Base
+                && l.lexicon_id != "_embedded_base"
+                && let LayerBackend::V2(ref v2) = l.backend
+                && v2.has_abbr_index()
+            {
+                return Some((i, v2));
+            }
+            None
+        })?;
+        let raw = v2
+            .query_abbr_syllable_groups(tokens, allow_last_full_expand, limit.saturating_mul(2).max(16))
+            .ok()?;
+        let has_higher_tombstone = self.layers[..layer_idx].iter().any(MountedLayer::has_tombstones);
+        let mut out = Vec::with_capacity(limit.min(raw.len()));
+        for mut g in raw {
+            let mut global_sids = [0u16; 4];
+            let mut ok = true;
+            for (pos, dst) in global_sids.iter_mut().enumerate().take(g.syl_len) {
+                let Some(s) = v2.syllable_str(g.syl_ids[pos]) else {
+                    ok = false;
+                    break;
+                };
+                let Some(gid) = base.syllable_id(s) else {
+                    ok = false;
+                    break;
+                };
+                *dst = gid;
+            }
+            if !ok {
+                continue;
+            }
+            if has_higher_tombstone
+                && self
+                    .top_span_log_prob_by_ids(base, &global_sids[..g.syl_len])
+                    .is_none()
+            {
+                continue;
+            }
+            g.syl_ids = global_sids;
+            out.push(g);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Some(out)
+    }
+
     /// 融合查询 1–32 音节词条（单字 / 2–4 字词 / 5–32 字长词统一入口，含墓碑、去重与标签合并）。
     pub fn query_words(&self, syls: &[&str], limit: usize) -> Vec<StackedLexiconEntry> {
         if syls.is_empty() || limit == 0 {
@@ -666,6 +789,7 @@ impl LexiconStack {
             tags: BTreeSet<String>,
             pin_top_hint: bool,
             source_pack_id: String,
+            source_role: OlpRole,
         }
         let mut merged: HashMap<String, Acc> = HashMap::new();
         let per_layer_limit = limit.saturating_mul(2).max(16);
@@ -762,6 +886,7 @@ impl LexiconStack {
                         if score > acc.score {
                             acc.score = score;
                             acc.source_pack_id = layer.lexicon_id.clone();
+                            acc.source_role = layer.role;
                         }
                         acc.entry_flags |= hit.entry_flags;
                         acc.pin_top_hint |= pin;
@@ -778,6 +903,7 @@ impl LexiconStack {
                                 tags: tags.into_iter().collect(),
                                 pin_top_hint: pin,
                                 source_pack_id: layer.lexicon_id.clone(),
+                                source_role: layer.role,
                             },
                         );
                     }
@@ -794,6 +920,7 @@ impl LexiconStack {
                 tags: acc.tags.into_iter().collect(),
                 pin_top_hint: acc.pin_top_hint,
                 source_pack_id: acc.source_pack_id,
+                source_role: acc.source_role,
             })
             .collect();
         list.sort_by(|a, b| {
@@ -1111,6 +1238,26 @@ mod tests {
         assert_eq!(lp.len(), 1);
         assert_eq!(lp[0].text, "关于我转生后");
         assert_eq!(stack.lex_tags(&["guan", "yu", "wo", "zhuan", "sheng", "hou"], "关于我转生后"), vec!["acg"]);
+
+        // 核验来源角色区分（Base vs Domain）及分页 OLEX v2 声母简拼直查与音节组聚合
+        let base_hits = stack.query_words(&["ni", "hao"], 16);
+        assert!(base_hits.iter().any(|e| e.text == "你好10" && e.source_role == OlpRole::Base));
+        assert!(base_hits.iter().any(|e| e.text == "你好11" && e.source_role == OlpRole::Domain));
+        let domain_hits = stack.query_words(&["guan", "yu", "wo", "zhuan", "sheng", "hou"], 8);
+        assert!(
+            domain_hits
+                .iter()
+                .any(|e| e.text == "关于我转生后" && e.source_role == OlpRole::Domain)
+        );
+        let paged_v2 = OlexV2::open(&base_dir.join("lexicon.olex"), OlpLoadMode::Paged, None, false).unwrap();
+        assert!(paged_v2.has_abbr_index());
+        let abbr_hits = paged_v2.query_abbr_phrases(&["n", "h"], 8).unwrap();
+        assert!(abbr_hits.iter().any(|(txt, _, _, len)| txt == "你好11" && *len == 2));
+        let abbr_groups = paged_v2
+            .query_abbr_syllable_groups(&[("n", false), ("h", false)], false, 8)
+            .unwrap();
+        assert_eq!(abbr_groups.len(), 1);
+        assert_eq!(abbr_groups[0].syl_len, 2);
 
         // 简繁（含超过 4 字的长词条映射）与 NO_S2T / Emoji / extra_legal
         assert_eq!(stack.convert_s2t("软件", 0), "軟體");

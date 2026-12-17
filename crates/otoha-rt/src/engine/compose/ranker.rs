@@ -7,7 +7,7 @@ use crate::{
         lexicon::LexiconQueryEngine,
         pinyin::{ParsedSyllable, find_single_split_index},
     },
-    package::{manifest::LexiconPolicy, rules::LexiconRulesOverlay},
+    package::{manifest::LexiconPolicy, olp::OlpRole, rules::LexiconRulesOverlay},
     protocol::{ComposedCandidate, Hypothesis},
     config::RuntimeConfig,
     learning::{
@@ -627,10 +627,11 @@ pub(super) fn append_classic_candidates(
     let pre = &preedits[0];
     let full_syls: Vec<String> = path.iter().map(|s| s.pinyin.clone()).collect();
     let now_ts = unix_now_secs();
+    const MAX_OLP_EXTERNAL_CANDIDATES: usize = 4;
     let mut olp_pinned: Vec<ComposedCandidate> = Vec::new();
     let mut olp_external: Vec<ComposedCandidate> = Vec::new();
 
-    // 1. 精确匹配词条：2..=4 音节融合统一词库栈（含多 OLP 与墓碑屏蔽）与已学词条；5..=32 音节覆盖 OLP 长词与已学新词
+    // 1. 精确匹配词条：2..=4 音节融合统一词库栈（基础层走习惯重排，仅领域/补丁层提权插位）；5..=32 音节覆盖 OLP 长词与已学新词
     if (2..=4).contains(&path.len()) {
         let ids: Vec<u16> = path.iter().map(|s| s.lex_id).collect();
         let pre_full = pre.last().cloned().unwrap_or_default();
@@ -640,7 +641,7 @@ pub(super) fn append_classic_candidates(
             if rules.is_blocked(&full_syls, &entry.text) {
                 continue;
             }
-            if entry.pin_top_hint && entry.source_pack_id != "_embedded_base" {
+            if entry.pin_top_hint && entry.source_role != OlpRole::Base {
                 if seen.insert(entry.text.clone()) {
                     olp_pinned.push(ComposedCandidate {
                         text: entry.text,
@@ -657,8 +658,10 @@ pub(super) fn append_classic_candidates(
                 }
                 continue;
             }
-            if entry.source_pack_id != "_embedded_base" && lex.has_external_olp() {
-                if seen.insert(entry.text.clone()) {
+            if entry.source_role != OlpRole::Base && lex.has_external_olp() {
+                if olp_external.len() < MAX_OLP_EXTERNAL_CANDIDATES
+                    && seen.insert(entry.text.clone())
+                {
                     olp_external.push(ComposedCandidate {
                         text: entry.text,
                         comment: String::new(),
@@ -671,6 +674,8 @@ pub(super) fn append_classic_candidates(
                         learned_pinyin_key: None,
                         learned_word: None,
                     });
+                } else {
+                    static_rows.push((entry.text, weight));
                 }
                 continue;
             }
@@ -727,10 +732,12 @@ pub(super) fn append_classic_candidates(
                         learned_pinyin_key: None,
                         learned_word: None,
                     };
-                    if entry.pin_top_hint {
+                    if entry.pin_top_hint && entry.source_role != OlpRole::Base {
                         olp_pinned.push(cand);
-                    } else {
+                    } else if olp_external.len() < MAX_OLP_EXTERNAL_CANDIDATES {
                         olp_external.push(cand);
+                    } else {
+                        out.push(cand);
                     }
                 }
             }
@@ -831,7 +838,7 @@ pub(super) fn append_classic_candidates(
                 learned_pinyin_key: None,
                 learned_word: None,
             };
-            if path.len() == 1 && e.pin_top_hint && e.source_pack_id != "_embedded_base" {
+            if path.len() == 1 && e.pin_top_hint && e.source_role != OlpRole::Base {
                 olp_pinned.push(cand);
             } else {
                 out.push(cand);

@@ -13,7 +13,7 @@ pub mod stack;
 mod tests;
 
 pub use query_engine::LexiconQueryEngine;
-pub use stack::{LexiconStack, StackedLexiconEntry};
+pub use stack::{LexiconStack, StackedAbbrPhraseMatch, StackedLexiconEntry};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};

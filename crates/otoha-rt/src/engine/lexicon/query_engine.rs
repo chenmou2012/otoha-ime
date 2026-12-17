@@ -7,10 +7,11 @@
 //! 许可证：GPL-3.0-or-later
 
 use super::{
-    AbbrPhraseMatch, AbbrSyllableGroup, Lexicon, StackedLexiconEntry, TailCharMatch,
+    AbbrSyllableGroup, Lexicon, StackedAbbrPhraseMatch, StackedLexiconEntry, TailCharMatch,
     olex_v2::FLAG_NO_S2T,
     stack::LexiconStack,
 };
+use crate::package::olp::OlpRole;
 
 /// 只读、轻量可复制的统一词库查询引擎视图。
 #[derive(Clone, Copy)]
@@ -130,6 +131,7 @@ impl<'a> LexiconQueryEngine<'a> {
                 tags: Vec::new(),
                 pin_top_hint: false,
                 source_pack_id: "_embedded_base".to_owned(),
+                source_role: OlpRole::Base,
             })
             .collect()
     }
@@ -164,6 +166,7 @@ impl<'a> LexiconQueryEngine<'a> {
                         tags: Vec::new(),
                         pin_top_hint: false,
                         source_pack_id: "_embedded_base".to_owned(),
+                        source_role: OlpRole::Base,
                     })
                     .collect()
             }
@@ -188,7 +191,7 @@ impl<'a> LexiconQueryEngine<'a> {
                 .map(|e| {
                     // 将对数先验映射回与 OLEX v1 权重同量纲的正整数，供 `merge_and_rerank_homophones` 使用
                     let approx_w = (e.score + log_z).clamp(0.0, 22.0).exp().round() as u32;
-                    let w = approx_w.max(if e.source_pack_id != "_embedded_base" {
+                    let w = approx_w.max(if e.source_role != OlpRole::Base {
                         // 外部领域词即使来自 RelativeBoost 也保留合理最小排序权
                         let _ = stack;
                         50
@@ -214,6 +217,7 @@ impl<'a> LexiconQueryEngine<'a> {
                     tags: Vec::new(),
                     pin_top_hint: false,
                     source_pack_id: "_embedded_base".to_owned(),
+                    source_role: OlpRole::Base,
                 };
                 (entry, e.weight)
             })
@@ -252,35 +256,56 @@ impl<'a> LexiconQueryEngine<'a> {
         self.base.complete_tail_char(prev_ids, base_text, tail_ids)
     }
 
-    /// 声母简拼直查候选词（自动过滤被高优 OLP 层墓碑屏蔽的词条）。
-    pub fn query_abbr_phrases(&self, tokens: &[&str], limit: usize) -> Vec<AbbrPhraseMatch<'a>> {
+    /// 声母简拼直查候选词（优先外部 `OLEX v2 base` 包的倒排索引，自动过滤高优 OLP 层墓碑屏蔽词条）。
+    pub fn query_abbr_phrases(&self, tokens: &[&str], limit: usize) -> Vec<StackedAbbrPhraseMatch> {
+        if let Some(stack) = self.active_stack()
+            && let Some(ext) = stack.query_external_base_abbr_phrases(self.base, tokens, limit)
+        {
+            return ext;
+        }
         let raw = self.base.query_abbr_phrases(tokens, limit.saturating_mul(2).max(16));
-        let Some(stack) = self.active_stack().filter(|s| s.has_any_tombstone_layer()) else {
-            return raw.into_iter().take(limit).collect();
-        };
+        let tomb_stack = self.active_stack().filter(|s| s.has_any_tombstone_layer());
         let mut out = Vec::with_capacity(limit.min(raw.len()));
         for m in raw {
-            let syls: Vec<&str> = m.syl_ids[..m.syl_len]
-                .iter()
-                .map(|&id| self.base.syllable_str(id))
-                .collect();
-            if !stack.is_base_entry_tombstoned(m.text, &syls) {
-                out.push(m);
-                if out.len() >= limit {
-                    break;
+            if let Some(stack) = tomb_stack {
+                let syls: Vec<&str> = m.syl_ids[..m.syl_len]
+                    .iter()
+                    .map(|&id| self.base.syllable_str(id))
+                    .collect();
+                if stack.is_base_entry_tombstoned(m.text, &syls) {
+                    continue;
                 }
+            }
+            out.push(StackedAbbrPhraseMatch {
+                text: m.text.to_owned(),
+                weight: m.weight,
+                syl_ids: m.syl_ids,
+                syl_len: m.syl_len,
+            });
+            if out.len() >= limit {
+                break;
             }
         }
         out
     }
 
-    /// 声母/混拼词图还音音节分组查询（保留既有倒排索引速度，叠加墓碑层过滤）。
+    /// 声母/混拼词图还音音节分组查询（优先外部 `OLEX v2 base` 包，叠加墓碑层过滤）。
     pub fn query_abbr_syllable_groups(
         &self,
         tokens: &[(&str, bool)],
         allow_last_expand: bool,
         limit: usize,
     ) -> Vec<AbbrSyllableGroup> {
+        if let Some(stack) = self.active_stack()
+            && let Some(ext) = stack.query_external_base_abbr_syllable_groups(
+                self.base,
+                tokens,
+                allow_last_expand,
+                limit,
+            )
+        {
+            return ext;
+        }
         let groups = self
             .base
             .query_abbr_syllable_groups(tokens, allow_last_expand, limit);
