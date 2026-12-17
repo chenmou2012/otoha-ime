@@ -1,7 +1,7 @@
 //! 命令行子命令入口与参数分发层。
 //!
-//! 对外聚焦核心引擎原语（`serve` / `infer` / `check` / `import` / `shutdown`）；
-//! 日常管理、模型下载切换、诊断与更新请使用 `otohactl`。原 `rpc.rs` 中的调试子命令作为隐藏兼容入口保留。
+//! 对外聚焦核心引擎原语（`serve` / `infer` / `check` / `import` / `unpack-omp` / `shutdown`）；
+//! 日常管理、模型下载切换、SAE 补丁管理、诊断与更新请使用 `otohactl`。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -10,17 +10,21 @@ mod import;
 mod infer;
 mod rpc;
 
-use crate::{daemon, transport};
+use crate::{daemon, model_spec::RUNTIME_VERSION, transport};
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 
-const USAGE: &str =
-    "用法: otoha-runtime serve|infer|check|import|shutdown ...（日常管理与更新请使用 otohactl）";
+const USAGE: &str = "用法: otoha-runtime serve|infer [--sae-patch <PATH>]|check|import|unpack-omp|shutdown|--version ...";
 
 /// 解析进程命令行参数并分发至对应子命令。
 pub fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     ensure!(args.len() >= 2, "{USAGE}");
+
+    if matches!(args[1].as_str(), "--version" | "-V" | "version") {
+        println!("otoha-runtime {RUNTIME_VERSION}");
+        return Ok(());
+    }
 
     if rpc::try_dispatch(&args)? {
         return Ok(());
@@ -37,7 +41,36 @@ pub fn run() -> Result<()> {
             );
             import::run_unpack_omp(&PathBuf::from(&args[2]), &PathBuf::from(&args[3]))
         }
-        "infer" => infer::run(&PathBuf::from(&args[2])),
+        "infer" => {
+            let mut model_arg: Option<PathBuf> = None;
+            let mut sae_patch_arg: Option<PathBuf> = None;
+            let mut idx = 2usize;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--sae-patch" => {
+                        idx += 1;
+                        ensure!(idx < args.len(), "--sae-patch 缺少文件路径参数");
+                        sae_patch_arg = Some(PathBuf::from(&args[idx]));
+                    }
+                    other if other.starts_with("--sae-patch=") => {
+                        let p = other.trim_start_matches("--sae-patch=");
+                        ensure!(!p.is_empty(), "--sae-patch 缺少文件路径参数");
+                        sae_patch_arg = Some(PathBuf::from(p));
+                    }
+                    other => {
+                        ensure!(
+                            model_arg.is_none(),
+                            "多余的位置参数 `{other}`；用法: otoha-runtime infer <MODEL_DIR|MODEL.omp> [--sae-patch <PATH>]"
+                        );
+                        model_arg = Some(PathBuf::from(other));
+                    }
+                }
+                idx += 1;
+            }
+            let model_path = model_arg
+                .ok_or_else(|| anyhow::anyhow!("用法: otoha-runtime infer <MODEL_DIR|MODEL.omp> [--sae-patch <PATH>]"))?;
+            infer::run(&model_path, sae_patch_arg.as_deref())
+        }
         "serve" => {
             ensure!(
                 args.len() == 3 || args.len() == 4,

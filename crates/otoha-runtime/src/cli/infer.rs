@@ -1,20 +1,28 @@
-//! `otoha-runtime infer`：标准输入/输出 JSONL 离线推理模式（供批量评测与回归脚本调用，支持可选上下文）。
+//! `otoha-runtime infer`：标准输入/输出 JSONL 离线推理模式（支持 `--sae-patch <path>` 与上下文）。
 //!
 //! 许可证：GPL-3.0-or-later
 
 use crate::{
-    inference::{Model, merge_multi_path_hypotheses_with_penalty},
+    inference::{Model, SaePatchSet, merge_multi_path_hypotheses_with_penalty},
     omp_archive::StagedModelDir,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::{io::BufRead, path::Path, time::Instant};
+use std::{io::BufRead, path::Path, sync::Arc, time::Instant};
 
-pub(super) fn run(model_arg: &Path) -> Result<()> {
+pub(super) fn run(model_arg: &Path, sae_patch_path: Option<&Path>) -> Result<()> {
     let staged = StagedModelDir::open_for_check(model_arg)?;
     let mut model = Model::load(staged.path())?;
+    if let Some(patch_file) = sae_patch_path {
+        let patch = SaePatchSet::load_for_manifest(patch_file, &model.manifest)?;
+        model.set_sae_patch(Some(Arc::new(patch)));
+    }
     for line in std::io::stdin().lock().lines() {
-        let v: Value = serde_json::from_str(&line?)?;
+        let raw_line = line?;
+        if raw_line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(&raw_line)?;
         let py: Vec<String> = serde_json::from_value(v["pinyin"].clone())?;
         let prefix: Option<String> = v
             .get("prefix")

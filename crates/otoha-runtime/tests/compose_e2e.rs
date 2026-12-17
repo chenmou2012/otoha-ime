@@ -28,17 +28,7 @@ fn compose_schemes_s2t_tools_and_pruning_e2e() {
     let model = std::env::var_os("OTOHA_TEST_OMP_MODEL")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("packaging/dist/otoha-20261202a.omp"));
-    let ort = match std::env::var_os("ORT_DYLIB_PATH")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-    {
-        Some(p) if p.is_file() => p,
-        _ => match otoha_runtime::inference::probe_ort_info() {
-            Ok(info) => PathBuf::from(info.path),
-            Err(_) => return,
-        },
-    };
+        .unwrap_or_else(|| root.join("packaging/dist/otoha-v2-flash.omp"));
     if !model.exists() {
         return;
     }
@@ -55,7 +45,6 @@ fn compose_schemes_s2t_tools_and_pruning_e2e() {
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_otoha-runtime"))
         .args(["serve", model.to_str().unwrap(), sock.to_str().unwrap()])
-        .env("ORT_DYLIB_PATH", &ort)
         .env("OTOHA_CONFIG_PATH", &cfg_path)
         .env("OTOHA_STATS_PATH", &stats_path)
         .env("OTOHA_LEARNING_DB_PATH", &learning_path)

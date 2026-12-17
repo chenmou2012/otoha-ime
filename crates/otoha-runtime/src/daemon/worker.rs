@@ -34,6 +34,16 @@ fn apply_pending_swap(
     }
 }
 
+fn apply_pending_sae_patch(model: &mut Option<Model>, shared: &RuntimeState) {
+    if let Some(swap) = shared.pending_sae_patch.lock().unwrap().take() {
+        if let Some(m) = model.as_mut() {
+            m.set_sae_patch(swap.patch);
+        }
+        shared.clear_all_caches();
+        let _ = swap.applied_tx.send(());
+    }
+}
+
 fn apply_pending_context_clears(
     model: &mut Option<Model>,
     last_epoch: &mut u64,
@@ -83,12 +93,14 @@ pub fn spawn_inference_worker(
                     }
                     // 避免在持有队列锁期间嵌套获取活跃包写锁与配置锁：先释放队列锁再执行热切换与前文清理。
                     let has_swap = shared.pending_swap.lock().unwrap().is_some();
+                    let has_sae = shared.pending_sae_patch.lock().unwrap().is_some();
                     let has_ctx_clear = shared.ctx_clear_epoch.load(Ordering::Acquire)
                         != last_ctx_clear_epoch
                         || !shared.ctx_clear_sessions.lock().unwrap().is_empty();
-                    if has_swap || has_ctx_clear {
+                    if has_swap || has_sae || has_ctx_clear {
                         drop(pending);
                         apply_pending_swap(&mut model, &mut loaded_meta, &shared);
+                        apply_pending_sae_patch(&mut model, &shared);
                         apply_pending_context_clears(&mut model, &mut last_ctx_clear_epoch, &shared);
                         pending = lock.lock().unwrap();
                         continue;
@@ -106,6 +118,7 @@ pub fn spawn_inference_worker(
                 return;
             }
             apply_pending_swap(&mut model, &mut loaded_meta, &shared);
+            apply_pending_sae_patch(&mut model, &shared);
             apply_pending_context_clears(&mut model, &mut last_ctx_clear_epoch, &shared);
 
             let job = match task {
@@ -255,7 +268,7 @@ pub fn spawn_inference_worker(
                         &active_pack.pinyin,
                         &active_pack.rules,
                         &active_pack.policy,
-                        &shared.user_phrases,
+                        shared.user_phrases.as_ref(),
                         learning_guard.as_deref(),
                         lex_stack_opt.as_ref(),
                         Some(rule_stack.as_ref()),
@@ -291,7 +304,7 @@ pub fn spawn_inference_worker(
                         && req.cycle_index == 0
                         && !outcome.is_partial
                         && let Some(first) = outcome.candidates.first()
-                        && !crate::storage::learning::types::is_non_learnable_source(&first.source)
+                        && !crate::learning::types::is_non_learnable_source(&first.source)
                     {
                         let txt = first
                             .canonical_text
@@ -299,7 +312,7 @@ pub fn spawn_inference_worker(
                             .filter(|s| !s.is_empty())
                             .unwrap_or(&first.text);
                         if let Some(syls) =
-                            crate::storage::learning::types::normalize_pinyin_syllables(&first.preedit)
+                            crate::learning::types::normalize_pinyin_syllables(&first.preedit)
                         {
                             shared
                                 .learning_store

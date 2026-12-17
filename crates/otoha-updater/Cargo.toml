@@ -1,0 +1,32 @@
+[package]
+name = "otoha-updater"
+version = "0.5.0-rc.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Otoha 签名更新目录校验、多镜像下载、Linux 原子热升级与 6h 后台轮询服务（全工作区唯一含网络依赖的 crate）"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = "1.0"
+futures-util = "0.3"
+otoha-protocol = { path = "../otoha-protocol" }
+otoha-storage = { path = "../otoha-storage" }
+pgp = "0.21"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tar = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rand = "0.8"
+rand_core = { version = "0.6", features = ["getrandom"] }

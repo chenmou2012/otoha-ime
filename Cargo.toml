@@ -3,6 +3,9 @@ resolver = "2"
 members = [
     "crates/otoha-protocol",
     "crates/otoha-session",
+    "crates/otoha-rt",
+    "crates/otoha-storage",
+    "crates/otoha-updater",
     "crates/otoha-runtime",
     "crates/otoha-ctl",
     "apps/studio/src-tauri",

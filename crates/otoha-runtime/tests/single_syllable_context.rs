@@ -10,14 +10,15 @@
 //! 许可证：GPL-3.0-or-later
 
 use otoha_runtime::{
+    config::RuntimeConfig,
     engine::{
         compose::{ComposeLruCache, run_compose},
         lexicon::Lexicon,
-        neural::{BackendMode, LoadedPack},
+        neural::LoadedPack,
         pinyin::PinyinEngine,
     },
     protocol::ComposeRequest,
-    storage::{config::RuntimeConfig, user_phrases::UserPhraseStore},
+    user_dict::UserPhraseStore,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -353,7 +354,7 @@ fn single_syllable_v2_uses_neural_topk_with_context_and_classic_without_context(
         uuid::Uuid::new_v4()
     ));
     let _ = write_synthetic_v2_context_pack(&tmp);
-    let mut pack = LoadedPack::load_with_backend(&tmp, BackendMode::Native).unwrap();
+    let mut pack = LoadedPack::load(&tmp).unwrap();
     assert!(pack.model.supports_context());
 
     let pinyin = PinyinEngine::build(

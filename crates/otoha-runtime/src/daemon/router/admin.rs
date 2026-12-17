@@ -2,20 +2,19 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
+use super::updater_rpc::{build_status_value, handle_control_plane_message};
 use crate::{
-    config::normalize_inference_backend,
     daemon::{
         diagnostics::build_diagnostics,
         state::{ActiveModelMeta, RuntimeState, reply_writer},
     },
-    inference::{LoadedPack, list_models_multi, resolve_backend_mode},
-    model_spec::RUNTIME_VERSION,
+    inference::{LoadedPack, list_models_multi},
     package::{
         pack_store::{
             install_olp_into, install_orp_into, list_installed_lexicon_packs,
             list_installed_rule_packs, remove_lexicon_pack, remove_rule_pack,
         },
-        store::{find_model_dir_by_id, install_omp_into_with_backend},
+        store::{find_model_dir_by_id, install_omp_into},
     },
     pinyin::{list_builtin_scheme_metas, load_custom_double_pinyin, save_custom_double_pinyin},
     protocol::Message,
@@ -33,7 +32,7 @@ use std::{
 
 pub(super) fn handle_admin_message<W: Write + Send + 'static>(
     message: Message,
-    shared: &RuntimeState,
+    shared: &Arc<RuntimeState>,
     writer: &Arc<Mutex<W>>,
 ) {
     match message {
@@ -317,65 +316,14 @@ pub(super) fn handle_admin_message<W: Write + Send + 'static>(
         Message::Diagnostics => {
             reply_writer(writer, &build_diagnostics(shared));
         }
-        Message::Predict { .. }
-        | Message::Compose { .. }
-        | Message::SessionClear { .. }
-        | Message::Cancel { .. }
-        | Message::CommitStats { .. }
-        | Message::CommitLearn { .. }
-        | Message::KeyTelemetry { .. }
-        | Message::TraceCommit { .. }
-        | Message::AppModeEvent { .. }
-        | Message::AppModeManual { .. }
-        | Message::Privacy { .. }
-        | Message::ContextWarmup { .. }
-        | Message::Shutdown => {}
+        other => {
+            let _ = handle_control_plane_message(other, shared, writer);
+        }
     }
 }
 
 fn handle_status<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<Mutex<W>>) {
-    let (cfg_ver, cfg) = shared.config_store.snapshot();
-    let meta = shared.snapshot_meta();
-    let (lex_info, _) = shared.snapshot_lexicon_info();
-    let learning_status = shared
-        .learning_store
-        .status(cfg.learning_enabled, cfg.privacy_mode);
-    reply_writer(
-        writer,
-        &json!({
-            "type": "status",
-            "runtime_version": RUNTIME_VERSION,
-            "model_ready": meta.ready,
-            "lexicon_ready": lex_info.is_some(),
-            "lexicon": lex_info,
-            "model_id": meta.model_id,
-            "display_name": meta.display_name,
-            "spec_version": meta.spec_version,
-            "min_runtime_version": meta.min_runtime_version,
-            "model_version": meta.model_version,
-            "vocabulary_version": meta.vocabulary_version,
-            "format_version": meta.format_version,
-            "step": meta.step,
-            "inference_backend": meta.inference_backend,
-            "enabled": cfg.enabled,
-            "input_scheme": cfg.input_scheme,
-            "scheme_uses_semicolon": cfg.scheme_uses_semicolon,
-            "traditional_chinese": cfg.traditional_chinese,
-            "config_version": cfg_ver,
-            "stats_enabled": cfg.stats_enabled,
-            "learning_enabled": cfg.learning_enabled,
-            "privacy_mode": cfg.privacy_mode,
-            "trace_capture_active": cfg.trace_capture_active(),
-            "auto_app_mode_enabled": cfg.auto_app_mode_enabled,
-            "learning": learning_status,
-            "partial_completion_enabled": cfg.partial_completion_enabled,
-            "abbr_pinyin_enabled": cfg.abbr_pinyin_enabled,
-            "sentence_cycle_key": cfg.sentence_cycle_key,
-            "sentence_cycle_diff_badge": cfg.sentence_cycle_diff_badge,
-            "sentence_cycle_hint_margin": cfg.sentence_cycle_hint_margin,
-            "sentence_cycle_hint_delay_ms": cfg.sentence_cycle_hint_delay_ms,
-        }),
-    );
+    reply_writer(writer, &build_status_value(shared));
 }
 
 fn handle_get_config<W: Write + Send + 'static>(shared: &RuntimeState, writer: &Arc<Mutex<W>>) {
@@ -456,46 +404,15 @@ fn handle_update_config<W: Write + Send + 'static>(
         }
     }
 
-    let requested_backend = patch
-        .inference_backend
-        .as_deref()
-        .map(normalize_inference_backend);
-    let mut swapped_backend = false;
-    if let Some(ref target_backend) = requested_backend {
-        let meta = shared.snapshot_meta();
-        let needs_reload = meta.ready
-            && !meta.model_id.is_empty()
-            && (target_backend != &prev.inference_backend
-                || target_backend != &meta.inference_backend);
-        if needs_reload {
-            let mode = resolve_backend_mode(Some(target_backend.as_str()));
-            let reload_res = (|| -> Result<ActiveModelMeta> {
-                let target_dir = find_model_dir_by_id(&shared.model_search_dirs, &meta.model_id)
-                    .ok_or_else(|| anyhow::anyhow!("未找到当前模型目录：{}", meta.model_id))?;
-                let pack = LoadedPack::load_with_backend(&target_dir, mode)?;
-                shared.apply_swap_blocking(pack, meta.model_id.clone(), &target_dir)
-            })();
-            match reload_res {
-                Ok(_) => swapped_backend = true,
-                Err(e) => {
-                    reply_writer(
-                        writer,
-                        &json!({
-                            "type": "config",
-                            "ok": false,
-                            "error": format!("切换推理后端失败：{e:#}")
-                        }),
-                    );
-                    return;
-                }
-            }
-        }
-    }
+    let updater_patched = patch.updater.is_some();
     match shared
         .config_store
         .apply_patch_with(patch, |next| validate_and_enrich_config_patch(next, trace_pubkey_updated))
     {
         Ok((_ver, _cfg)) => {
+            if updater_patched {
+                shared.updater.sync_from_config_store();
+            }
             shared.sync_scheme_semicolon_flag();
             shared.sync_decoding_derived_flags();
             let (cfg_ver, cfg) = shared.config_store.snapshot();
@@ -512,7 +429,6 @@ fn handle_update_config<W: Write + Send + 'static>(
             if cfg.privacy_mode {
                 shared.learning_store.clear_manual_app_modes();
             } else if cfg.app_mode_overrides != prev.app_mode_overrides {
-                // 面板或 CLI 修改应用固定偏好后，立即清理对应应用的 10 分钟临时留存使其马上生效。
                 for (app, mode) in &cfg.app_mode_overrides {
                     if prev.app_mode_overrides.get(app) != Some(mode) {
                         shared.learning_store.evict_manual_app_modes_matching(app);
@@ -530,9 +446,7 @@ fn handle_update_config<W: Write + Send + 'static>(
             {
                 shared.reload_extension_stacks();
             }
-            if swapped_backend
-                || cfg.inference_backend != prev.inference_backend
-                || cfg.enabled != prev.enabled
+            if cfg.enabled != prev.enabled
                 || cfg.beam_width != prev.beam_width
                 || cfg.effective_beam_width != prev.effective_beam_width
                 || cfg.beam_prune_gap_auto != prev.beam_prune_gap_auto
@@ -826,13 +740,13 @@ fn handle_switch_model<W: Write + Send + 'static>(
         );
         return;
     }
-    let (_, cfg) = shared.config_store.snapshot();
-    let backend_mode = resolve_backend_mode(Some(cfg.inference_backend.as_str()));
     let result = (|| -> Result<ActiveModelMeta> {
         let target_dir = find_model_dir_by_id(&shared.model_search_dirs, &model_id)
             .ok_or_else(|| anyhow::anyhow!("未找到指定模型目录：{model_id}"))?;
-        let pack = LoadedPack::load_with_backend(&target_dir, backend_mode)?;
-        shared.apply_swap_blocking(pack, model_id.clone(), &target_dir)
+        let pack = LoadedPack::load(&target_dir)?;
+        let meta = shared.apply_swap_blocking(pack, model_id.clone(), &target_dir)?;
+        shared.updater.note_manual_model_switch(&meta.model_id);
+        Ok(meta)
     })();
     match result {
         Ok(meta) => reply_writer(
@@ -848,7 +762,6 @@ fn handle_switch_model<W: Write + Send + 'static>(
                 "vocabulary_version": meta.vocabulary_version,
                 "format_version": meta.format_version,
                 "step": meta.step,
-                "inference_backend": meta.inference_backend,
             }),
         ),
         Err(e) => reply_writer(
@@ -869,13 +782,7 @@ fn handle_import_model<W: Write + Send + 'static>(
             src.exists(),
             "所选路径不存在，请提供有效的 .omp 模型包文件或解压后的 OMP 模型目录"
         );
-        let (_, cfg) = shared.config_store.snapshot();
-        let backend_mode = resolve_backend_mode(Some(cfg.inference_backend.as_str()));
-        let (pack, model_id, dst) = install_omp_into_with_backend(
-            &src,
-            &shared.user_models_dir,
-            backend_mode,
-        )?;
+        let (pack, model_id, dst) = install_omp_into(&src, &shared.user_models_dir)?;
         let was_standby = !shared.is_model_ready();
         if was_standby {
             shared.apply_swap_blocking(pack, model_id.clone(), &dst)?;

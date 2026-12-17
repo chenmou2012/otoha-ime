@@ -1,11 +1,9 @@
-//! 服务端本地 IPC 监听与并发连接上限控制。
+//! 服务端本地 Unix Domain Socket 监听与并发连接上限控制。
 //!
 //! 许可证：GPL-3.0-or-later
 
 #[cfg(unix)]
 mod unix;
-#[cfg(windows)]
-mod windows;
 
 use crate::daemon::state::RuntimeState;
 use anyhow::Result;
@@ -55,15 +53,16 @@ impl Drop for ConnectionPermit {
     }
 }
 
-/// 启动当前平台对应的服务端本地 IPC 监听循环。
+/// 启动服务端本地 Unix Domain Socket 监听循环。
 pub fn run_server(endpoint: &str, shared: Arc<RuntimeState>) -> Result<()> {
     #[cfg(unix)]
     {
         unix::run_server(endpoint, shared)
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        windows::run_server(endpoint, shared)
+        let _ = (endpoint, shared);
+        anyhow::bail!("Otoha v0.5+ 仅官方支持 Linux Unix Domain Socket 守护进程")
     }
 }
 
@@ -74,12 +73,7 @@ pub fn wake_server_endpoint(endpoint: String) {
         {
             let _ = std::os::unix::net::UnixStream::connect(&endpoint);
         }
-        #[cfg(windows)]
-        {
-            let _ = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&endpoint);
-        }
+        #[cfg(not(unix))]
+        let _ = endpoint;
     });
 }

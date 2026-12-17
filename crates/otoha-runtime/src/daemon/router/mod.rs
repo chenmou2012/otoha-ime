@@ -4,6 +4,7 @@
 
 mod admin;
 mod session;
+mod updater_rpc;
 
 use crate::{
     daemon::state::{ReplySink, RuntimeState, cancel_client_job, reply_writer},

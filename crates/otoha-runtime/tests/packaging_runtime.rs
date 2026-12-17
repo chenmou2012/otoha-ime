@@ -2,7 +2,7 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use otoha_runtime::inference::{list_models_multi, ort_dylib_candidates};
+use otoha_runtime::inference::list_models_multi;
 #[cfg(unix)]
 use otoha_runtime::transport::client_roundtrip;
 use serde_json::json;
@@ -32,46 +32,26 @@ fn unique_tmp_dir(tag: &str) -> PathBuf {
 fn write_fake_omp_model(dir: &Path, model_id: &str, sha: &str, step: u64, min_rt: &str) {
     fs::create_dir_all(dir).unwrap();
     let manifest = json!({
-        "spec_version": "1.0",
+        "spec_version": "2.0",
         "min_runtime_version": min_rt,
-        "min_ort_api": 24,
-        "required_capabilities": ["onnx_v2", "lm_head_f32", "decoder_engram_hanzi", "olex_v1"],
+        "required_capabilities": ["omp_v2_safetensors", "olex_v1"],
+        "syllable_scheme": "otoha_pinyin_v1",
         "metadata": {
             "model_id": model_id,
             "display_name": format!("Test {model_id}"),
             "version": "1",
             "license": "Apache-2.0 AND GPL-3.0-or-later",
-            "architecture": "8E3D-GatedAttn-Conv3-Engram64K"
+            "architecture": "7E5D-d256-ContextV2"
         },
         "checkpoint_sha256": sha,
         "step": step,
         "components": {
             "neural_license": "Apache-2.0",
-            "encoder": {
-                "path": "encoder.onnx",
+            "weights": {
+                "path": "weights.safetensors",
                 "sha256": "1".repeat(64),
-                "size_bytes": 16,
-                "format": "onnx",
-                "inputs": ["source"],
-                "outputs": ["aligned_proj"]
-            },
-            "decoder": {
-                "path": "decoder.onnx",
-                "sha256": "2".repeat(64),
-                "size_bytes": 16,
-                "format": "onnx",
-                "inputs": ["x", "pointer", "hashes"],
-                "outputs": ["hidden"]
-            },
-            "lm_head": {
-                "path": "lm_head.bin",
-                "sha256": "3".repeat(64),
-                "size_bytes": 272,
-                "format": "raw_f32_le",
-                "layout": "weights_row_major_then_bias",
-                "rows": 16,
-                "cols": 16,
-                "has_bias": true
+                "size_bytes": 64,
+                "format": "safetensors"
             }
         },
         "lexicon": {
@@ -96,22 +76,39 @@ fn write_fake_omp_model(dir: &Path, model_id: &str, sha: &str, step: u64, min_rt
             "engram_heads": 1,
             "pinyin_constrained_loss": true
         },
+        "arch": {
+            "family": "otoha_seq2seq_v2",
+            "hidden": 16,
+            "vocab_size": 16,
+            "syllable_vocab_size": 3,
+            "max_length": 32,
+            "encoder": {
+                "layers": 1,
+                "heads": 2,
+                "ffn_dim": 32,
+                "gated_attention": false,
+                "value_residual": false,
+                "engram_layer": -1
+            },
+            "decoder": {
+                "layers": 1,
+                "heads": 2,
+                "ffn_dim": 32,
+                "gated_attention": false,
+                "value_residual": false,
+                "engram_layer": -1
+            }
+        },
         "tokens": ["<pad>", "<bos>", "<eos>", "<unk>", "我", "爱", "中", "国", "人", "音", "羽", "测", "试", "词", "库", "包"],
-        "syllables": ["<pad>", "wo"],
-        "legal": {"1": [4]},
-        "engram": {
-            "mode": "hanzi",
-            "bucket_sizes": [64],
-            "offsets": [0],
-            "coefficients": [[1, 2]]
-        }
+        "syllables": ["<pad>", "<eos>", "wo"],
+        "legal": {"2": [4]}
     });
     let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
     let m_sha = format!("{:x}", Sha256::digest(&bytes));
     fs::write(dir.join("manifest.json"), &bytes).unwrap();
     fs::write(
         dir.join("COMPLETE"),
-        format!("spec=omp/1.0\nmanifest_sha256={m_sha}\n"),
+        format!("spec=omp/2.0\nmanifest_sha256={m_sha}\n"),
     )
     .unwrap();
 }
@@ -160,7 +157,7 @@ fn multi_dir_model_discovery_prefers_user_dir_and_reports_incompatible_packs() {
     assert_eq!(list[0].id, "model-sys-only");
     assert!(list[0].active);
     assert!(list[0].compatible);
-    assert_eq!(list[0].spec_version, "1.0");
+    assert_eq!(list[0].spec_version, "2.0");
 
     let shared = list.iter().find(|m| m.id == "model-shared").unwrap();
     assert_eq!(shared.checkpoint_sha256, "a".repeat(64));
@@ -188,32 +185,6 @@ fn multi_dir_model_discovery_prefers_user_dir_and_reports_incompatible_packs() {
     assert!(standby.iter().all(|m| !m.active));
 
     let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn ort_candidates_honor_override_and_fallback_order() {
-    let explicit = PathBuf::from("/custom/libonnxruntime.so");
-    assert_eq!(
-        ort_dylib_candidates(Some(explicit.clone()), Some(Path::new("/opt/bin"))),
-        vec![explicit]
-    );
-    let defaults = ort_dylib_candidates(None, Some(Path::new("/opt/otoha/bin")));
-    assert!(!defaults.is_empty());
-    assert!(defaults[0].starts_with("/opt/otoha/bin"));
-    #[cfg(target_os = "macos")]
-    {
-        assert!(
-            defaults
-                .iter()
-                .any(|p| p == Path::new("/opt/homebrew/lib/libonnxruntime.dylib"))
-        );
-        assert_eq!(defaults.last().unwrap(), Path::new("libonnxruntime.dylib"));
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        assert!(defaults.iter().any(|p| p == Path::new("/usr/lib/libonnxruntime.so")));
-        assert_eq!(defaults.last().unwrap(), Path::new("libonnxruntime.so"));
-    }
 }
 
 #[cfg(unix)]

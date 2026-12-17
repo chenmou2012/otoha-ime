@@ -11,7 +11,7 @@ use otoha_runtime::{
                 OlexV2Builder,
             },
         },
-        neural::{BackendMode, LoadedPack},
+        neural::LoadedPack,
         rules::{
             OrpCandidateFlags, OrpCandidateSnapshot, OrpCommitInput, OrpRuleStack, OrpRuntimeEnv,
         },
@@ -323,7 +323,7 @@ fn olp_v1_and_orp_v1_cooperate_with_neural_beam_decode() {
 
     // 若本机存在真实模型，端到端验证 ORP on_decode_bias 真实驱动神经网络束搜索将尾字偏向「喵」
     if let Some(model_dir) = locate_local_test_model() {
-        let mut pack = LoadedPack::load_with_backend(&model_dir, BackendMode::Native).unwrap();
+        let mut pack = LoadedPack::load(&model_dir).unwrap();
         let res = pack
             .model
             .predict_with_context_and_orp(

@@ -1,29 +1,32 @@
-//! 守护进程共享状态、单一原子活跃模型包快照（`ActivePack`）与抢占任务队列。
+//! 守护进程共享状态、单一原子活跃模型包快照（`ActivePack`）、SAE 补丁热挂载与抢占任务队列。
 //!
 //! 许可证：GPL-3.0-or-later
+
+pub use otoha_storage::trace::ActiveModelMeta;
 
 use crate::{
     composer::{ComposeLruCache, SessionComposeState},
     config::ConfigStore,
-    inference::{LoadedPack, Model},
+    engine::rules::{OrpRuleStack, OrpScriptHealth},
+    inference::{LoadedPack, Model, SaePatchSet},
     learning::LearningStore,
     lexicon::{Lexicon, LexiconInfo, stack::LexiconStack},
-    engine::rules::{OrpRuleStack, OrpScriptHealth},
     package::{
         manifest::{LexiconPolicy, RecommendedDecoding},
         rules::LexiconRulesOverlay,
+        store::update_model_symlink,
     },
-    package::store::update_model_symlink,
     pinyin::{PinyinEngine, load_custom_double_pinyin, scheme_uses_semicolon_by_def},
     protocol::{ComposeRequest, ComposeResult, PredictRequest, PredictResult, VERSION},
+    sae_patches::resolve_active_sae_patch_for_model,
     stats::StatsStore,
     trace::TraceRecorder,
+    updater::UpdaterService,
     user_dict::UserPhraseStore,
 };
 use anyhow::Result;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
 use std::{
     collections::HashMap,
     io::Write,
@@ -35,6 +38,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use zeroize::Zeroize;
 
 pub const LRU_CAPACITY: usize = 256;
 
@@ -142,25 +146,7 @@ impl Job {
     }
 }
 
-/// 当前已激活模型包的元数据摘要。
-#[derive(Clone, Default)]
-pub struct ActiveModelMeta {
-    pub ready: bool,
-    pub model_id: String,
-    pub display_name: String,
-    pub spec_version: String,
-    pub min_runtime_version: String,
-    pub model_version: String,
-    pub vocabulary_version: String,
-    pub format_version: u32,
-    pub step: u64,
-    /// 当前运行中的神经推理后端标识（`"native"` 或 `"ort"`）。
-    pub inference_backend: String,
-}
-
 /// 单一原子活跃模型包快照：将元数据、内嵌词库、拼音切分器、叠加规则与词库策略收敛为同一对象。
-///
-/// 待机模式即 `Option<ActivePack>::None`，杜绝模型元数据与词库状态撕裂。
 pub struct ActivePack {
     pub meta: ActiveModelMeta,
     pub lexicon: Arc<Lexicon>,
@@ -173,6 +159,11 @@ pub struct ActivePack {
 pub struct ModelSwap {
     pub model: Box<Model>,
     pub pack: ActivePack,
+    pub applied_tx: mpsc::SyncSender<()>,
+}
+
+pub struct SaePatchSwap {
+    pub patch: Option<Arc<SaePatchSet>>,
     pub applied_tx: mpsc::SyncSender<()>,
 }
 
@@ -226,27 +217,26 @@ pub fn unpack_loaded_pack(
 pub struct RuntimeState {
     pub endpoint: String,
     pub queue: Arc<(Mutex<Option<Job>>, Condvar)>,
-    /// 单槽低优先级焦点预热任务：任何实时组句/预测任务到达时立即抢占丢弃，绝不阻塞击键。
     pub pending_warmup: Arc<Mutex<Option<WarmupJob>>>,
     pub pending_swap: Arc<Mutex<Option<ModelSwap>>>,
+    pub pending_sae_patch: Arc<Mutex<Option<SaePatchSwap>>>,
     pub cache: Arc<Mutex<ComposeLruCache>>,
     pub compose_sessions: Arc<Mutex<HashMap<u64, SessionComposeState>>>,
-    /// 全局前文缓存清零代数（隐私模式切换或模型热切换时递增，推理线程立即擦除全部会话 KV）。
     pub ctx_clear_epoch: Arc<AtomicU64>,
-    /// 待清除的单个会话前文缓存队列（失焦、隐私会话或断开连接时入队）。
     pub ctx_clear_sessions: Arc<Mutex<Vec<u64>>>,
     pub config_store: Arc<ConfigStore>,
     pub stats_store: Arc<StatsStore>,
     pub learning_store: Arc<LearningStore>,
     pub trace_recorder: Arc<TraceRecorder>,
     pub user_phrases: Arc<UserPhraseStore>,
+    pub updater: Arc<UpdaterService>,
+    pub async_rt: Arc<tokio::runtime::Runtime>,
     pub active_pack: Arc<RwLock<Option<ActivePack>>>,
-    /// 已启用的 OLP v1.0 扩展词库栈（无启用扩展词库时为 `None`，零查询开销）。
     pub active_lexicon_stack: Arc<RwLock<Option<Arc<LexiconStack>>>>,
-    /// 已启用的 ORP v1.0 规则栈（无启用规则包时为空，零脚本开销）。
     pub active_rule_stack: Arc<RwLock<Arc<OrpRuleStack>>>,
     pub custom_keymap_path: PathBuf,
     pub user_models_dir: PathBuf,
+    pub user_sae_patches_dir: PathBuf,
     pub user_lexicons_dir: PathBuf,
     pub user_rules_dir: PathBuf,
     pub model_search_dirs: Vec<PathBuf>,
@@ -257,7 +247,6 @@ pub struct RuntimeState {
 }
 
 impl RuntimeState {
-    /// 读取当前激活模型包的元数据快照（待机态返回 `ready: false` 的默认元信息）。
     pub fn snapshot_meta(&self) -> ActiveModelMeta {
         self.active_pack
             .read()
@@ -267,7 +256,6 @@ impl RuntimeState {
             .unwrap_or_default()
     }
 
-    /// 读取当前激活模型包的词库摘要与规则叠加标志。
     pub fn snapshot_lexicon_info(&self) -> (Option<LexiconInfo>, bool) {
         let guard = self.active_pack.read().unwrap();
         match guard.as_ref() {
@@ -280,17 +268,13 @@ impl RuntimeState {
         self.active_pack.read().unwrap().is_some()
     }
 
-    /// 导出当前活跃 ORP 规则栈的脚本熔断健康快照。
     pub fn snapshot_rule_health(&self) -> Vec<OrpScriptHealth> {
         self.active_rule_stack.read().unwrap().health_snapshot()
     }
 
-    /// 按当前配置中的 `enabled_lexicon_packs`、`enabled_rule_packs` 与 `rule_pack_settings`
-    /// 原子重建活跃 OLP 词库栈与 ORP 规则栈并清空组句缓存（单个损坏包记录警告并跳过，绝不阻塞主线程）。
     pub fn reload_extension_stacks(&self) {
         let (_, cfg) = self.config_store.snapshot();
 
-        // 1. 重建 OLP 多层词库栈（仅在用户启用至少 1 个 OLP 包时构建，否则置 None 保持零开销）
         let next_lex_stack = if cfg.enabled_lexicon_packs.is_empty() {
             None
         } else {
@@ -322,7 +306,6 @@ impl RuntimeState {
         };
         *self.active_lexicon_stack.write().unwrap() = next_lex_stack;
 
-        // 2. 重建 ORP 规则栈
         let mut next_rule_stack = OrpRuleStack::empty();
         for (idx, rule_id) in cfg.enabled_rule_packs.iter().enumerate() {
             let dir = self.user_rules_dir.join(rule_id);
@@ -360,19 +343,14 @@ impl RuntimeState {
         self.config_store.set_scheme_uses_semicolon(uses);
     }
 
-    /// 结合当前活跃模型清单与用户配置刷新实际生效解码参数与运行中后端，供 Studio 与 CLI 展示。
     pub fn sync_decoding_derived_flags(&self) {
         let (_, cfg) = self.config_store.snapshot();
-        let (rec, eff_backend) = {
-            let guard = self.active_pack.read().unwrap();
-            match guard.as_ref() {
-                Some(p) => (
-                    p.recommended_decoding.clone(),
-                    p.meta.inference_backend.clone(),
-                ),
-                None => (None, String::new()),
-            }
-        };
+        let rec = self
+            .active_pack
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| p.recommended_decoding.clone());
         let rec_beam = rec
             .as_ref()
             .and_then(|r| r.beam_width)
@@ -405,16 +383,11 @@ impl RuntimeState {
         } else {
             cfg.second_sentence_margin
         };
-        self.config_store.sync_decoding_derived_fields(
-            eff_beam,
-            rec_beam,
-            eff_gap,
-            eff_margin,
-            eff_backend,
-        );
+        self.config_store
+            .sync_decoding_derived_fields(eff_beam, rec_beam, eff_gap, eff_margin);
     }
 
-    /// 将新校验通过的模型包原子投递给推理线程，并阻塞等待切换完成，消除读写状态窗口。
+    /// 将新校验通过的模型包原子投递给推理线程（自动挂载该 OMP 模型对应的活跃 SAE 补丁），并阻塞等待切换完成。
     pub fn apply_swap_blocking(
         &self,
         mut pack: LoadedPack,
@@ -423,12 +396,24 @@ impl RuntimeState {
     ) -> Result<ActiveModelMeta> {
         let (_, cfg) = self.config_store.snapshot();
         pack.model.apply_runtime_config(&cfg);
+        match resolve_active_sae_patch_for_model(
+            &self.user_sae_patches_dir,
+            target_dir,
+            &model_id,
+            &pack.model.manifest,
+            &cfg.active_sae_patches,
+        ) {
+            Ok((_, patch_opt)) => pack.model.set_sae_patch(patch_opt),
+            Err(e) => {
+                eprintln!("警告：加载模型 {model_id} 的活跃 SAE 补丁失败，已安全回退无补丁模式：{e}");
+                pack.model.set_sae_patch(None);
+            }
+        }
         let (model, active_pack) =
             unpack_loaded_pack(pack, model_id.clone(), &self.custom_keymap_path)?;
         let meta = active_pack.meta.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         {
-            // 按与推理线程一致的加锁顺序（queue.0 -> pending_swap）写入热切换槽，杜绝条件变量丢唤醒竞态。
             let _q = self.queue.0.lock().unwrap();
             let mut slot = self.pending_swap.lock().unwrap();
             *slot = Some(ModelSwap {
@@ -448,13 +433,29 @@ impl RuntimeState {
         Ok(meta)
     }
 
+    /// 原子热挂载或卸载当前活跃模型的 SAE 特征补丁，并清空推理/组句缓存。
+    pub fn apply_sae_patch_blocking(&self, patch: Option<Arc<SaePatchSet>>) -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let _q = self.queue.0.lock().unwrap();
+            let mut slot = self.pending_sae_patch.lock().unwrap();
+            *slot = Some(SaePatchSwap {
+                patch,
+                applied_tx: tx,
+            });
+        }
+        self.queue.1.notify_one();
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| anyhow::anyhow!("推理工作线程未在超时内完成 SAE 补丁热挂载"))?;
+        Ok(())
+    }
+
     pub fn clear_session_compose(&self, session: u64) {
         if let Some(mut st) = self.compose_sessions.lock().unwrap().remove(&session) {
             st.clear_zeroize();
         }
     }
 
-    /// 通知推理线程清除并擦除指定会话的前文增量 KV 缓存（失焦、断开或进入隐私上下文时调用）。
     pub fn clear_context_session(&self, session: u64) {
         {
             let _q = self.queue.0.lock().unwrap();
@@ -549,7 +550,6 @@ pub fn reply_superseded(job: &Job, shared: &RuntimeState) {
 }
 
 pub fn enqueue_job(shared: &RuntimeState, job: Job) {
-    // 统一按 queue.0 -> pending_warmup 顺序加锁，在写入实时任务的同时原子丢弃低优先级预热任务。
     let displaced = {
         let mut pending = shared.queue.0.lock().unwrap();
         let _ = shared.pending_warmup.lock().unwrap().take();
@@ -562,7 +562,6 @@ pub fn enqueue_job(shared: &RuntimeState, job: Job) {
     shared.queue.1.notify_one();
 }
 
-/// 投递低优先级异步前文预热任务；若已有实时组句任务排队则直接丢弃，永不干扰击键。
 pub fn enqueue_warmup(shared: &RuntimeState, warmup: WarmupJob) {
     let pending_guard = shared.queue.0.lock().unwrap();
     if pending_guard.is_some() {
@@ -612,11 +611,31 @@ mod tests {
         let learning_store = Arc::new(LearningStore::open(dir.join("learning.db"), true));
         let trace_recorder = Arc::new(TraceRecorder::open(dir.join("traces"), &cfg));
         let user_phrases = Arc::new(UserPhraseStore::load(dir.join("phrases.json")));
+        let updater = Arc::new(
+            UpdaterService::new_custom(
+                "test".into(),
+                config_store.clone(),
+                dir.join("updater_state.json"),
+                dir.join("updates"),
+                env!("CARGO_PKG_VERSION").to_owned(),
+                String::new(),
+                otoha_updater::verify::TrustedKeyRing::default(),
+                true,
+            )
+            .unwrap(),
+        );
+        let async_rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
         let state = RuntimeState {
             endpoint: "test".into(),
             queue: Arc::new((Mutex::new(None), Condvar::new())),
             pending_warmup: Arc::new(Mutex::new(None)),
             pending_swap: Arc::new(Mutex::new(None)),
+            pending_sae_patch: Arc::new(Mutex::new(None)),
             cache: Arc::new(Mutex::new(ComposeLruCache::new(8))),
             compose_sessions: Arc::new(Mutex::new(HashMap::new())),
             ctx_clear_epoch: Arc::new(AtomicU64::new(0)),
@@ -626,11 +645,14 @@ mod tests {
             learning_store,
             trace_recorder,
             user_phrases,
+            updater,
+            async_rt,
             active_pack: Arc::new(RwLock::new(None)),
             active_lexicon_stack: Arc::new(RwLock::new(None)),
             active_rule_stack: Arc::new(RwLock::new(Arc::new(OrpRuleStack::empty()))),
             custom_keymap_path: dir.join("custom.json"),
             user_models_dir: dir.join("models"),
+            user_sae_patches_dir: dir.join("sae_patches"),
             user_lexicons_dir: dir.join("lexicons"),
             user_rules_dir: dir.join("rules"),
             model_search_dirs: Vec::new(),
@@ -652,11 +674,9 @@ mod tests {
                 context_before_cursor: "敏感前文".into(),
             },
         );
-        // 清理其他会话时不应影响会话 42 的预热槽
         state.clear_context_session(99);
         assert!(state.pending_warmup.lock().unwrap().is_some());
 
-        // 清理会话 42 时必须立即丢弃对应预热任务，避免后台线程在清零后反而重放旧前文
         state.clear_context_session(42);
         assert!(state.pending_warmup.lock().unwrap().is_none());
         assert!(state.ctx_clear_sessions.lock().unwrap().contains(&42));
