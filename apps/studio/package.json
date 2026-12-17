@@ -1,10 +1,11 @@
 {
   "name": "otoha-studio",
   "private": true,
-  "version": "0.4.2-rc.1",
+  "version": "0.5.0-rc.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri"
