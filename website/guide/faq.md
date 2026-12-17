@@ -23,7 +23,7 @@ otohactl doctor
 
 当前官方安装包与 Linux 一键脚本均默认预装基础 `.omp` 模型。如果你使用的是精简/纯离线环境或手动清空过模型目录，只需通过以下任一入口重新激活模型，无需重启输入法：
 
-- 在 **Otoha Studio → 模型管理** 点击「下载并启用」推荐模型，或展开「手动导入本地 .omp 模型文件」；
+- 在 **Otoha Studio → 推理引擎** 点击「下载并启用」推荐模型，或点击「导入本地 `.omp` 模型文件」；
 - 在终端运行：
 
 ```bash
@@ -41,16 +41,16 @@ otohactl model import path/to/model.omp --switch
 
 ## 如何回滚到旧模型，或防止自动更新覆盖掉自己选的轻量模型
 
-- **回滚**：如果刚发生过模型自动更新，在 **Otoha Studio → 模型管理** 顶部点击「回滚至上一模型」，或在终端运行 `otohactl model rollback`。
+- **回滚**：如果刚发生过模型自动更新，在 **Otoha Studio → 推理引擎** 顶部点击「回滚至上一模型」，或在终端运行 `otohactl model rollback`。
 - **防覆盖钉选**：当你手动切换到任意非官方默认模型（例如从高精度版切到 30 MiB 极速 W4 档）时，系统会自动标记为手动钉选，后台检测不会再覆盖你的选择；想重新跟随官方首选时取消钉选或执行 `otohactl model unpin`。
 
 ## 低内存设备或笔记本省电场景选哪个模型
 
-优先选择 **V2 Flash `W4All+I4Eng`**（约 `30 MiB` 磁盘体积、单核峰值内存约 `64 MiB`、4 核尾键延迟 `1.07 ms`，综合精度仅比 `W8` 档低 `0.33 pp`）。如果你使用当前发版轨道 `0.4.2-rc.1`，也可在 [官方模型卡](/models/catalog) 对比全部现役包体与延迟参数。
+优先选择默认轻快主力 **`Otoha V2 Flash 1217 W4Dec+I8`**（完整 `.omp` 约 `55.0 MiB`、峰值内存 `110.6 MiB`、R5 3500X 3T 尾键 `2.75 ms` / 1T `4.59 ms`）；内存充裕且追求极限精度可选旗舰 **`Otoha V2 Pro 1215 W4+I8`**（约 `94 MiB`、综合 `90.05%` / 真实前文 `95.39%`）。详见 [官方模型卡](/models/catalog)。
 
 ## 关闭 Otoha Studio 窗口后还能正常打字和自动更新吗
 
-可以。输入法前端直接连接后台守护进程 `otoha-runtime`，定时更新由操作系统原生定时器（Linux `otoha-update.timer` / Windows `\OtohaUpdater`）调用 `otohactl update tick` 独立托管。关闭 Studio 窗口默认直接退出进程释放 WebView 内存，不影响打字也不影响定时检测；需要常驻托盘时可在「手感与隐私」中开启。
+可以。输入法前端直接连接后台单守护进程 `otoha-runtime`，后台更新轮询（6 小时 `If-None-Match`）已内置于守护进程中的 `otoha-updater` 模块，无需 `otoha-update.timer` 也无需常驻图形界面。关闭 Studio 窗口默认直接退出进程释放 WebView 内存，不影响打字也不影响定时检测；需要常驻托盘时可在「手感与隐私」中开启。
 
 ## Windows 安装 Otoha 会影响已有的官方小狼毫吗
 

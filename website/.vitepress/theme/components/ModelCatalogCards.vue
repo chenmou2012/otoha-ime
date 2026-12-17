@@ -8,11 +8,25 @@
  */
 
 import { ArrowRight, Check, ChevronRight, Copy, Download, Terminal } from "lucide-vue-next";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { benchmarks } from "../../../data/benchmarks";
 import { formatMiB, releases, type ModelRelease } from "../../../data/releases";
 
 const copiedId = ref<string>("");
+
+const activeModels = computed<ModelRelease[]>(() =>
+  releases.models.filter((m) => !m.deprecated),
+);
+
+const retiredModels = computed<ModelRelease[]>(() =>
+  releases.models.filter((m) => Boolean(m.deprecated)),
+);
+
+function replacementLabel(model: ModelRelease): string {
+  if (!model.superseded_by) return "";
+  const hit = releases.models.find((m) => m.model_id === model.superseded_by);
+  return hit ? hit.display_name : model.superseded_by;
+}
 
 async function copyValue(key: string, text: string) {
   try {
@@ -92,16 +106,16 @@ function importCmd(m: ModelRelease): string {
       </div>
     </div>
 
-    <!-- 渐进披露：当前签名更新目录中的全部可离线下载 .omp 包 -->
+    <!-- 渐进披露：当前签名更新目录中的现役 .omp 包 -->
     <details class="mc-details" open>
       <summary class="mc-details-summary">
         <ChevronRight :size="16" class="mc-chevron" />
-        <span>当前线上目录可离线下载的 {{ releases.models.length }} 个 .omp 模型包与 SHA-256 校验</span>
+        <span>当前线上目录可离线下载的 {{ activeModels.length }} 个现役 .omp 模型包与 SHA-256 校验</span>
       </summary>
 
       <div class="mc-details-body">
         <div
-          v-for="model in releases.models"
+          v-for="model in activeModels"
           :key="model.model_id"
           class="mc-detail-row"
         >
@@ -137,6 +151,66 @@ function importCmd(m: ModelRelease): string {
                 <Check v-if="copiedId === `${model.model_id}-cli`" :size="13" />
                 <Terminal v-else :size="13" />
                 <span>{{ copiedId === `${model.model_id}-cli` ? "已复制" : "CLI 导入" }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mc-detail-metrics otoha-num">
+            <span>Challenge {{ model.metrics.ob_challenge_p1.toFixed(2) }}%</span>
+            <span>Natural {{ model.metrics.ob_natural_p1.toFixed(2) }}%</span>
+            <span>PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
+            <span>TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
+            <span>P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
+            <span>运行时 &gt;= {{ model.min_runtime_version }}</span>
+          </div>
+
+          <div class="mc-detail-sha otoha-num">
+            SHA-256：{{ model.sha256 }} · 许可：{{ model.license }}
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <!-- 默认折叠：已退役历史模型归档（仅用户主动展开时显示） -->
+    <details v-if="retiredModels.length > 0" class="mc-details mc-details-retired">
+      <summary class="mc-details-summary">
+        <ChevronRight :size="16" class="mc-chevron" />
+        <span>已退役模型归档（{{ retiredModels.length }} 个历史版本，仅用于旧版客户端回溯）</span>
+      </summary>
+
+      <div class="mc-details-body">
+        <div
+          v-for="model in retiredModels"
+          :key="model.model_id"
+          class="mc-detail-row is-retired"
+        >
+          <div class="mc-detail-head">
+            <div class="mc-retired-title-wrap">
+              <strong>{{ model.display_name }}</strong>
+              <span class="mc-retired-badge">已退役</span>
+              <span v-if="model.superseded_by" class="mc-superseded-hint">
+                已由 {{ replacementLabel(model) }} 替代
+              </span>
+              <span class="mc-detail-id otoha-num">{{ model.model_id }} · {{ formatMiB(model.size_bytes) }}</span>
+            </div>
+            <div class="mc-detail-actions">
+              <a
+                v-if="model.mirrors[0]"
+                :href="model.mirrors[0].url"
+                class="mc-mini-link"
+                rel="noopener noreferrer"
+              >
+                <Download :size="13" :stroke-width="2" />
+                <span>下载 .omp</span>
+              </a>
+              <button
+                type="button"
+                class="mc-copy-btn"
+                @click="copyValue(`${model.model_id}-sha`, model.sha256)"
+              >
+                <Check v-if="copiedId === `${model.model_id}-sha`" :size="13" />
+                <Copy v-else :size="13" />
+                <span>{{ copiedId === `${model.model_id}-sha` ? "已复制" : "SHA-256" }}</span>
               </button>
             </div>
           </div>
@@ -440,5 +514,38 @@ function importCmd(m: ModelRelease): string {
   font-size: 11.5px;
   color: var(--vp-c-text-3);
   word-break: break-all;
+}
+
+.mc-details-retired {
+  opacity: 0.92;
+}
+
+.mc-detail-row.is-retired {
+  background-color: var(--otoha-surface-subtle);
+  color: var(--vp-c-text-2);
+}
+
+.mc-retired-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mc-retired-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vp-c-text-2);
+  background-color: var(--otoha-surface);
+  border: 1px solid var(--otoha-border-strong);
+}
+
+.mc-superseded-hint {
+  font-size: 12px;
+  color: var(--vp-c-text-3);
 }
 </style>

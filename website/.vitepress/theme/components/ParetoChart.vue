@@ -106,7 +106,7 @@ const VIEWS: ViewSpec[] = [
     formatTickX: (v) => `${v}M`,
     footerLines: [
       "内存口径：所有系统均于 AMD Ryzen 5 3500X 读取独立进程 /proc/<pid>/status VmHWM 峰值常驻内存，包含词库与全部推理缓冲。",
-      "Otoha V2 神经权重体积（OMP v2.0）：1209 W4+I4 29.7 MiB（81.7 MiB RSS）、W8 62.4 MiB；Pro 1215 W4+I4 73.6 MiB、W4Dec+I8 83.2 MiB、W8 110.4 MiB（250.0 MiB RSS），全区间低于主流神经与大型词库方案。",
+      "Otoha V2 神经权重体积（OMP v2.0）：Flash 1217 W4+I4 31.0 MiB（83.0 MiB RSS）、W4Dec+I8 44.8 MiB（111.3 MiB RSS）、W8 47.3 MiB；Pro 1215 W4+I4 73.6 MiB、W4+I8 83.2 MiB（191.4 MiB RSS）、W8 110.4 MiB（250.0 MiB RSS），全区间低于主流神经与大型词库方案。",
     ],
   },
   {
@@ -128,7 +128,7 @@ const VIEWS: ViewSpec[] = [
     getY: (s) => s.ctxDisambigP1,
     formatTickX: (v) => `${v}ms`,
     footerLines: [
-      "反事实消歧口径：同一拼音在相反语境下检验首候选能否准确翻转；Otoha V2 Pro 1215 W8 将消歧准确率推至 91.55%（最小对双翻 Pair-Flip 78.77%、抗干扰 85.36%），W4Dec+I8 以 7.10ms（4T）达到 90.31%（双翻 77.40%）。",
+      "反事实消歧口径：同一拼音在相反语境下检验首候选能否准确翻转；Otoha V2 Flash 1217 W4Dec+I8 仅用 2.75ms（3T）即达 90.52%（双翻 75.34%）；Pro 1215 W4+I8 达 90.10%（双翻 76.71%）、W8 达 91.55%（双翻 78.77%、抗干扰 85.36%）。",
       "作为对照，开源神经重排最高分青简+知意 L12 在 R5 3500X 单核耗时 103.37ms、消歧 76.91%（双翻 43.15%），水杉与 Rime 统计词库双翻均为 0%。",
     ],
   },
@@ -280,8 +280,9 @@ function otohaFrontierIds(vid: ChartViewId): { oneT: string[]; multiT: string[] 
   if (vid === "memory") {
     return {
       oneT: [
-        "otoha-v2-1209k-w4i4-1t-b3",
-        "otoha-v2-1209k-w8-1t-b3",
+        "otoha-v2-flash-1217-w4i4-1t-b3",
+        "otoha-v2-flash-1217-w4dec-i8-1t-b3",
+        "otoha-v2-flash-1217-w8-1t-b3",
         "otoha-v2-pro-w4i4-1t-b3",
         "otoha-v2-pro-w4i8-1t-b3",
         "otoha-v2-pro-w8-1t-b3",
@@ -292,29 +293,29 @@ function otohaFrontierIds(vid: ChartViewId): { oneT: string[]; multiT: string[] 
   if (vid === "real_ctx") {
     return {
       oneT: [
-        "otoha-v2-1209k-w4i4-1t-b3",
-        "otoha-v2-1209k-w8-1t-b3",
-        "otoha-v2-pro-w4i4-1t-b3",
+        "otoha-v2-flash-1217-w4dec-i8-1t-b3",
+        "otoha-v2-flash-1217-w8-1t-b3",
+        "otoha-v2-pro-w4i8-1t-b3",
         "otoha-v2-pro-w8-1t-b3",
       ],
       multiT: [
-        "otoha-v2-1209k-w4i4-3t-b3",
-        "otoha-v2-1209k-w8-4t-b3",
-        "otoha-v2-pro-w4i4-4t-b3",
+        "otoha-v2-flash-1217-w4dec-i8-3t-b3",
+        "otoha-v2-flash-1217-w8-4t-b3",
+        "otoha-v2-pro-w4i8-4t-b3",
         "otoha-v2-pro-w8-4t-b3",
       ],
     };
   }
   return {
     oneT: [
-      "otoha-v2-1209k-w4i4-1t-b3",
-      "otoha-v2-1209k-w8-1t-b3",
+      "otoha-v2-flash-1217-w4dec-i8-1t-b3",
+      "otoha-v2-flash-1217-w8-1t-b3",
       "otoha-v2-pro-w4i8-1t-b3",
       "otoha-v2-pro-w8-1t-b3",
     ],
     multiT: [
-      "otoha-v2-1209k-w4i4-3t-b3",
-      "otoha-v2-1209k-w8-4t-b3",
+      "otoha-v2-flash-1217-w4dec-i8-3t-b3",
+      "otoha-v2-flash-1217-w8-4t-b3",
       "otoha-v2-pro-w4i8-4t-b3",
       "otoha-v2-pro-w8-4t-b3",
     ],
@@ -554,13 +555,13 @@ const annotations = computed<TextAnnotation[]>(() => {
     add("qingjian-tongbian-rerank", -16, 24, "middle", "含章·通变重排 (166M)", 11.0, 500);
     add("qingjian-tongbian", -12, -10, "end", "含章·通变 B5 (44M)", 11.0, 500);
 
-    add("otoha-v2-1209k-w4i4-1t-b3", -12, -16, "end", "Otoha-V2-1209 W4+I4", 11.6, 700, "l1");
-    add("otoha-v2-1209k-w4i4-1t-b3", -12, -1, "end", "81.7 MiB · 包 29.7M · 87.8%", 11.1, 600, "l2");
-    add("otoha-v2-1209k-w8-1t-b3", -6, 23, "end", "1209 W8 · 148.6M", 11.1, 600);
-    add("otoha-v2-pro-w4i4-1t-b3", -14, -13, "end", "Pro 1215 W4+I4 · 170.3M", 11.1, 600);
-    add("otoha-v2-pro-w4i8-1t-b3", 14, 18, "start", "Pro 1215 W4+I8 · 189.7M · 89.8%", 11.1, 600);
+    add("otoha-v2-flash-1217-w4i4-1t-b3", -12, -16, "end", "Flash 1217 W4+I4", 11.4, 700, "l1");
+    add("otoha-v2-flash-1217-w4i4-1t-b3", -12, -1, "end", "83.0 MiB · 权重 31.0M · 88.3%", 11.0, 600, "l2");
+    add("otoha-v2-flash-1217-w4dec-i8-1t-b3", -10, 22, "end", "Flash 1217 W4Dec+I8 · 111.3M · 88.6%", 11.1, 600);
+    add("otoha-v2-pro-w4i4-1t-b3", -14, -14, "end", "Pro 1215 W4+I4 · 170.3M", 11.1, 600);
+    add("otoha-v2-pro-w4i8-1t-b3", 14, 18, "start", "Pro 1215 W4+I8 · 191.4M · 90.1%", 11.1, 600);
     add("otoha-v2-pro-w8-1t-b3", 14, -22, "start", "Otoha V2 Pro 1215 W8", 11.6, 700, "l1");
-    add("otoha-v2-pro-w8-1t-b3", 14, -7, "start", "250.0 MiB · 包 110.4M · 90.7%", 11.1, 600, "l2");
+    add("otoha-v2-pro-w8-1t-b3", 14, -7, "start", "250.0 MiB · 权重 110.4M · 90.7%", 11.1, 600, "l2");
     return out;
   }
 
@@ -626,48 +627,48 @@ const annotations = computed<TextAnnotation[]>(() => {
   }
 
   // Otoha V2 主角标注（三大延迟视图通用防重叠排布）
-  const r1209mt = pm.get("otoha-v2-1209k-w4i4-3t-b3")?.sys;
-  if (r1209mt) {
-    add("otoha-v2-1209k-w4i4-3t-b3", -12, -14, "end", "Otoha-V2-1209 W4+I4", 12.0, 700, "l1");
+  const rFlashMt = pm.get("otoha-v2-flash-1217-w4dec-i8-3t-b3")?.sys;
+  if (rFlashMt) {
+    add("otoha-v2-flash-1217-w4dec-i8-3t-b3", -12, -14, "end", "Flash 1217 W4Dec+I8", 12.0, 700, "l1");
     add(
-      "otoha-v2-1209k-w4i4-3t-b3",
+      "otoha-v2-flash-1217-w4dec-i8-3t-b3",
       -12,
       1,
       "end",
-      `3T 默认 · ${r1209mt.latP50Ms.toFixed(2)}ms · ${getY(r1209mt).toFixed(1)}%`,
+      `3T 默认 · ${rFlashMt.latP50Ms.toFixed(2)}ms · ${getY(rFlashMt).toFixed(1)}%`,
       11.4,
       600,
       "l2",
     );
   }
-  const r1209_1t = pm.get("otoha-v2-1209k-w4i4-1t-b3")?.sys;
-  if (r1209_1t) {
+  const rFlash1t = pm.get("otoha-v2-flash-1217-w4dec-i8-1t-b3")?.sys;
+  if (rFlash1t) {
     add(
-      "otoha-v2-1209k-w4i4-1t-b3",
+      "otoha-v2-flash-1217-w4dec-i8-1t-b3",
       -8,
       22,
       "end",
-      `1209 W4+I4 1T · ${r1209_1t.latP50Ms.toFixed(2)}ms`,
+      `Flash W4Dec+I8 1T · ${rFlash1t.latP50Ms.toFixed(2)}ms`,
       11.1,
       600,
     );
   }
-  const r1209w8_1t = pm.get("otoha-v2-1209k-w8-1t-b3")?.sys;
-  if (r1209w8_1t) {
+  const rFlashW8_1t = pm.get("otoha-v2-flash-1217-w8-1t-b3")?.sys;
+  if (rFlashW8_1t) {
     add(
-      "otoha-v2-1209k-w8-1t-b3",
+      "otoha-v2-flash-1217-w8-1t-b3",
       8,
       26,
       "start",
-      `1209 W8 1T · ${r1209w8_1t.latP50Ms.toFixed(2)}ms`,
+      `Flash W8 1T · ${rFlashW8_1t.latP50Ms.toFixed(2)}ms`,
       11.1,
       600,
     );
   }
 
-  const proW4MtId = vid === "real_ctx" ? "otoha-v2-pro-w4i4-4t-b3" : "otoha-v2-pro-w4i8-4t-b3";
-  const proW41tId = vid === "real_ctx" ? "otoha-v2-pro-w4i4-1t-b3" : "otoha-v2-pro-w4i8-1t-b3";
-  const proW4Tag = vid === "real_ctx" ? "W4+I4" : "W4Dec+I8";
+  const proW4MtId = "otoha-v2-pro-w4i8-4t-b3";
+  const proW41tId = "otoha-v2-pro-w4i8-1t-b3";
+  const proW4Tag = "W4+I8";
 
   const rPmt = pm.get(proW4MtId)?.sys;
   if (rPmt) {
@@ -1216,7 +1217,7 @@ const frameRefLines = computed(() => {
               <line x1="2" y1="7" x2="24" y2="7" :stroke="palette.v2_1t" stroke-width="2.5" stroke-linecap="round" />
               <circle cx="13" cy="7" r="4.0" :fill="palette.v2_1t" :stroke="palette.markerStroke" stroke-width="1.1" />
             </svg>
-            <span>纯 Rust SIMD · 严格单核 1T（1209 W4+I4 → 1209 W8 → Pro W4 → Pro W8）</span>
+            <span>纯 Rust SIMD · 严格单核 1T（Flash 1217 → Pro 1215）</span>
           </span>
 
           <span

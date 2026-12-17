@@ -57,11 +57,11 @@ Otoha Studio 是按需启动的图形控制面板，全部操作通过本机 `ot
 
 ## 5. 热切换 `.omp` 模型、`.olp` 词库与 `.orp` 规则包
 
-在 **模型管理** 页中可以下载官方模型、导入本地 `.omp` 归档，或挂载独立 [OLP v1](/spec/olp-v1) 词库与 [ORP v1](/spec/orp-v1) 规则包。激活新模型会立刻替换内存权重，个人短语与配置保持不变；若新版手感不合预期，可一键回滚并钉选版本。
+在 **推理引擎** 页中可以下载官方模型、导入本地 `.omp` 归档、管理每模型绑定的 SAE 特征补丁，或挂载跨模型 [OLP v1](/spec/olp-v1) 词库与 [ORP v1](/spec/orp-v1) 规则包。激活新模型会立刻替换内存权重，个人短语与配置保持不变；若新版手感不合预期，可一键回滚并钉选版本。
 
 <figure class="otoha-doc-figure">
-  <img src="/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理页：官方模型库与一键下载切换" />
-  <figcaption>「模型管理」页：在线拉取、本地导入、热切换与回滚</figcaption>
+  <img src="/assets/screenshots/studio-models.png" alt="Otoha Studio 推理引擎页：官方模型库、SAE 补丁管理与扩展包切换" />
+  <figcaption>「推理引擎」页：在线拉取、本地导入、SAE 补丁管理、热切换与回滚</figcaption>
 </figure>
 
 习惯命令行的用户可直接通过 `otohactl` 操作（完整命令见 [otohactl 命令行参考](/spec/cli-reference)）：

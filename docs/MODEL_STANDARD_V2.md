@@ -2,9 +2,9 @@
 
 - **文档编号**：`OMP-SPEC-2.0`
 - **规范版本**：`2.0`（`spec=omp/2.0`）
-- **适用运行时**：`otoha-runtime >= 0.4.2`（与 `OMP v1.0` 双版本并存兼容）
-- **规范范围**：神经拼音输入法模型包的归档格式、完整性校验、清单结构、单文件 SafeTensors 权重容器、量化打包位布局及精确前向计算语义。
-- **关联外部标准（解耦边界）**：独立只读词库包（`OLP v1.0`）与独立规则包（`ORP v1.0`）由各自独立规范定义；本规范定义 OMP v2.0 与二者的跨包对齐契约。
+- **适用运行时**：`otoha-runtime >= 0.5.0-rc.1`（纯 Rust Native SIMD 引擎，自 `v0.5.0-rc.1` 起不再兼容 `OMP v1.0`）
+- **规范范围**：神经拼音输入法自包含模型包的归档格式、完整性校验、清单结构、单文件 SafeTensors 权重容器、强制基础词库（`lexicon.olex`）、量化打包位布局、可选稀疏 `JumpReLU` 特征补丁（`sae_patch.safetensors`）及精确前向计算语义。
+- **关联外部标准（叠加与覆盖边界）**：独立只读词库包（`OLP v1.0`）与独立规则包（`ORP v1.0`）由各自独立规范定义；OMP v2.0 强制内置基础回退词库 `lexicon.olex` 以确保开箱即用，外部 OLP 词库栈挂载后自动覆盖/叠加，卸载后无缝零开销回退。
 
 ---
 
@@ -41,11 +41,12 @@
 ├── COMPLETE                 # [必需] 提交锚点（UTF-8 文本，<= 64 KiB）
 ├── manifest.json            # [必需] OMP v2.0 清单（UTF-8 JSON，<= 8 MiB）
 ├── weights.safetensors      # [必需] 单文件标准 SafeTensors 神经权重与常量
-├── lexicon.olex             # [可选] 随包内置默认回退词库（OLEX v1/v2）
+├── lexicon.olex             # [必需] 随包内置基础回退词库（OLEX v1/v2）
 ├── lexicon_rules.json       # [可选] 随包默认声明式叠加规则（<= 4 MiB）
+├── sae_patch.safetensors    # [可选] 稀疏 JumpReLU 特征定制补丁（SafeTensors，<= 16 MiB）
 ├── MODEL_CARD.md            # [推荐] 模型说明文档（UTF-8 Markdown）
-├── LICENSE-NEURAL.txt       # [推荐] 神经权重许可证全文
-├── LICENSE-LEXICON.txt      # [可选] 当内嵌 lexicon.olex 时推荐提供
+├── LICENSE-NEURAL.txt       # [必需] 神经权重许可证全文（如 Apache-2.0）
+├── LICENSE-LEXICON.txt      # [必需] 内嵌基础词库许可证全文（如 GPL-3.0-or-later）
 └── NOTICE                   # [推荐] 第三方组件与语料致谢
 ```
 
@@ -67,6 +68,7 @@
 | `manifest.json` 体积上限 | **必须** `<= 8,388,608` 字节（`8 MiB`） |
 | `lexicon_rules.json` 体积上限 | **必须** `<= 4,194,304` 字节（`4 MiB`） |
 | `weights.safetensors` 头体积上限 | **必须** `<= 16,777,216` 字节（`16 MiB`） |
+| `sae_patch.safetensors` 体积上限 | **必须** `<= 16,777,216` 字节（`16 MiB`） |
 
 ### 2.4 `model_id` 合法性约束
 
@@ -101,9 +103,9 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 | :--- | :--- | :---: | :--- |
 | `spec_version` | `string` | **必需** | **必须** 固定为 `"2.0"` |
 | `package_kind` | `string` | **可选** | 推荐显式写为 `"model"`（统一包信封兼容字段，省略时默认 `"model"`） |
-| `min_runtime_version` | `string` | **必需** | 最低所需运行时 SemVer 2.0.0 版本号（如 `"0.4.2"`） |
+| `min_runtime_version` | `string` | **必需** | 最低所需运行时 SemVer 2.0.0 版本号（如 `"0.5.0-rc.1"`） |
 | `max_runtime_version` | `string \| null` | **可选** | 最高兼容运行时 SemVer 版本号；`null` 或省略表示不设上限 |
-| `required_capabilities` | `string[]` | **必需** | 非空字符串数组，**必须** 包含 `"omp_v2_safetensors"`；消费者 **必须** 支持其中列出的每一项能力 |
+| `required_capabilities` | `string[]` | **必需** | 非空字符串数组，**必须** 包含 `"omp_v2_safetensors"` 与 `"olex_v1"`；消费者 **必须** 支持其中列出的每一项能力 |
 | `syllable_scheme` | `string` | **可选** | 推荐写为 `"otoha_pinyin_v1"`（省略时默认 `"otoha_pinyin_v1"`），用于与外部 OLP/ORP 跨包对齐 |
 | `metadata` | `object` | **必需** | 包身份与许可证元信息（见 §3.2.1） |
 | `checkpoint_sha256` | `string` | **必需** | 64 位小写十六进制 SHA-256，标识源训练检查点（无独立检查点时可为 64 位零或确定性摘要） |
@@ -116,7 +118,7 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 | `engram` | `object \| null` | **可选** | 当 `arch.decoder.engram` 启用时 **必需**；定义解码端 Engram 哈希参数（见 §5.3） |
 | `encoder_engram` | `object \| null` | **可选** | 当 `arch.encoder.engram` 启用时 **必需**；定义编码端 Engram 哈希参数（见 §5.3） |
 | `context` | `object \| null` | **可选** | 当 `required_capabilities` 包含 `"context_v2"` 时 **必需**；定义前文编码器与分词表（见 §5.6） |
-| `lexicon` | `object \| null` | **可选** | 可选内置默认回退词库声明（与 OLP v1.0 解耦；见 §3.6） |
+| `lexicon` | `object` | **必需** | 内置基础回退词库声明（非空对象，与外部 OLP v1.0 叠加/覆盖契约见 §3.6） |
 | `recommended_decoding` | `object \| null` | **可选** | 模型推荐默认解码超参（`beam_width`, `beam_prune_gap`, `second_sentence_margin`, `multipath_primary_score_threshold`, `extra_syllable_penalty`） |
 | `quantization` | `object \| null` | **可选** | 供人类与管理工具展示的量化摘要（非执行依据；运行时 **必须** 以 `weights.safetensors` 内实际张量名与 dtype 为准） |
 | `extensions` | `object \| null` | **可选** | 供未来扩展使用的命名空间保留字段；未声明在 `required_capabilities` 中的未知扩展字段，消费者 **应当** 安全忽略 |
@@ -126,7 +128,7 @@ manifest_sha256=<manifest.json 原文字节的 64 位小写十六进制 SHA-256>
 - `model_id`（`string`，**必需**）：符合 §2.4 规则的唯一标识。
 - `display_name`（`string`，**必需**）：面向用户的可读名称（非空）。
 - `version`（`string`，**应当**）：模型发布版本（如 `"2026.12.12-v2"`）。
-- `license`（`string`，**必需**）：标准 SPDX 许可证表达式（如 `"Apache-2.0"`；若内置不同许可证词库则为 `"Apache-2.0 AND GPL-3.0-or-later"`）。
+- `license`（`string`，**必需**）：标准 SPDX 许可证表达式（神经权重与内嵌基础词库许可证相同时直接填写对应 SPDX，不同时使用组合表达式，如 `"Apache-2.0 AND GPL-3.0-or-later"`）。
 - `architecture`（`string`，**可选**）：人类可读架构简称（如 `"7E4D-d256-ctx64"`）。
 - `created_at`（`string`，**可选**）：RFC 3339 UTC 时间戳。
 - `homepage`（`string`，**可选**）：项目或模型卡主页 URL。
@@ -221,7 +223,7 @@ OMP v2.0 使用显式分块的 `arch` 描述模型拓扑，消费者 **严禁** 
 ### 3.4 版本门禁与标准能力协商表
 
 消费者在读取任何权重之前 **必须** 执行门禁检查：
-1. **SemVer 2.0.0 比较**：仅比较 `MAJOR.MINOR.PATCH` 与预发布标识符（忽略 `+build`）；无预发布后缀高于同版本号的预发布版本（例如 `0.4.2 > 0.4.2-rc.1`）。
+1. **SemVer 2.0.0 比较**：仅比较 `MAJOR.MINOR.PATCH` 与预发布标识符（忽略 `+build`）；无预发布后缀高于同版本号的预发布版本（例如 `0.5.0 > 0.5.0-rc.1`）。
 2. **版本边界**：**必须** 满足 `runtime_version >= min_runtime_version`；若 `max_runtime_version` 非空，**必须** 满足 `runtime_version <= max_runtime_version`。
 3. **能力全集检查**：消费者 **必须** 支持 `required_capabilities` 中列出的全部能力；只要存在任意未知或不支持的能力标识，消费者 **必须** 拒绝加载并返回缺失能力列表。
 
@@ -234,7 +236,7 @@ OMP v2.0 使用显式分块的 `arch` 描述模型拓扑，消费者 **严禁** 
 | `context_v2` | 增量因果前文编码器、`Null-KV` 0 号槽与前文跨注意力注入 | 当 `manifest.context != null` 时 **必需** |
 | `gqa` | 分组查询注意力（`kv_heads < heads`） | 当任一模块 `kv_heads < heads` 时 **必需** |
 | `rmsnorm` | 主干残差使用 RMSNorm 替代 LayerNorm | 当任一模块 `norm == "rmsnorm"` 时 **必需** |
-| `olex_v1` | 模型包内置 `OLEX v1` 默认回退词库 | 仅当 `manifest.lexicon != null` 时 **必需** |
+| `olex_v1` | 模型包内置 `OLEX v1` 基础回退词库 | **必需**（OMP v2.0 强制要求提供 `manifest.lexicon` 与 `lexicon.olex`） |
 | `lexicon_rules_v1` | 模型包内置 `lexicon_rules.json` 默认回退规则 | 仅当 `manifest.lexicon.rules_path != null` 时 **必需** |
 
 ### 3.5 词表、音节规范与合法读音约束
@@ -256,11 +258,14 @@ OMP v2.0 使用显式分块的 `arch` 描述模型拓扑，消费者 **严禁** 
 - 每个数组 **必须** 非空，且全部元素 **必须** 满足 `4 <= tid < V`（严禁包含 `PAD/BOS/EOS/UNK`）。
 - 为避免古音异读越狱，生产者 **应当** 在导出前对 `legal` 执行现代汉语读音清洗，同时 **必须** 保证词表内每个可输入汉字至少保留 1 个合法读音映射。
 
-### 3.6 与独立词库包（OLP v1.0）及规则包（ORP v1.0）的解耦约定
+### 3.6 强制基础词库与独立词库包（OLP v1.0）/ 规则包（ORP v1.0）叠加契约
 
-- OMP v2.0 中 `manifest.lexicon` 为 **可选（OPTIONAL）** 字段：
-  - 若为 `null` 或省略，表示该包为纯神经模型包，消费者 **必须** 使用用户已安装的外部独立词库包（OLP）提供经典词库与音节校验；
-  - 若提供，则其结构与校验规则延续 OMP v1.0（`OLEX` 文件路径、SHA-256、体积、可选 `lexicon_rules.json` 与 `policy`），作为开箱即用的默认回退词库；当用户挂载独立 OLP 词库栈或 ORP 规则栈时，外部栈优先覆盖默认回退。
+- OMP v2.0 定位于**自包含、开箱即用**的输入法模型交付包：`manifest.lexicon`（非空对象）、`lexicon.olex`、能力标签 `"olex_v1"` 以及 `LICENSE-LEXICON.txt` 均为 **必需（REQUIRED）**；消费者在加载 OMP v2.0 模型包时，若缺失 `manifest.lexicon`、`olex_v1` 能力或 `lexicon.olex` 校验失败，**必须** 拒绝加载。
+- `manifest.lexicon` 的字段结构与完整性校验规则延续 OLEX 规范（`path`、`sha256`、`size_bytes`、`olex_version`、`required_sections`、`syllable_normalization: "otoha_pinyin_v1"`、`license`、可选 `rules_path`/`rules_sha256` 与 `policy`）。
+- **与外部 `OLP v1.0` / `ORP v1.0` 的叠加与回退**：
+  - 用户挂载独立 `OLP v1.0` 词库栈或 `ORP v1.0` 规则栈时，运行时通过 `LexiconStack` 自动以更高优先级覆盖或叠加在内置基础词库之上；
+  - 当用户停用或卸载所有外部 `OLP v1.0` 词库包时，运行时无缝零开销回退到模型包内置的基础 `lexicon.olex`，保证单字、全拼切分与离线输入始终可用。
+- **第三方纯 `Apache-2.0` 神经权重直取**：需要纯 `Apache-2.0` 集成（不引入 `GPL-3.0-or-later` 词库）的第三方商业项目、移动端或科研引擎，可以直接提取并消费包内独立的 `weights.safetensors`（连同 `arch`、`tokens`、`syllables`、`legal` 元数据）或上游发布的 BF16 源权重，在应用层接入自有非 GPL 词库或纯神经管线，无需受 GPL 词库条款约束。
 - 无论内置还是外部词库，音节匹配 **必须** 按 `otoha_pinyin_v1` 字符串完成，严禁假设外部词库与模型包使用相同的音节整数 ID。
 
 ---
@@ -561,24 +566,62 @@ $$y[m, n] = \left(\sum_{k=0}^{K-1} x[m, k] \cdot W_{\text{eff}}[k, n]\right) + b
 3. **跨层 KV 投影**：经 `ctx_cenc.final_norm` 后，分别通过 `ctx_cenc.enc_kv_projs.{l}` 与 `ctx_cenc.dec_kv_projs.{l}` 投影并按头拆分为新增的 `K/V`（**不施加 RoPE**）。
 4. **`Null-KV` 0 号槽**：若 `cross_attn_null_kv == true`，各注入层前文 KV 缓冲的 **0 号槽** 固化为 `K[0] = ctx_cenc.null_k[inj_idx]`、`V[0] = 0`；实际有效前文 KV 从 1 号槽起连续存放（总槽数 `1 + C`）。
 
+### 5.7 可选稀疏 `JumpReLU` 特征定制补丁（`sae_patch.safetensors`）
+
+为支持面向 AI Agent 与高级用户的机械可解释性（BatchTopK SAE）精准个性化定制，OMP v2.0 定义了可选的 **稀疏 `JumpReLU` 特征补丁** 格式 `sae_patch.safetensors`。该补丁按 `model_id` 与 `checkpoint_sha256` 严格单模型绑定（绝不跨模型复用），既可随定制模型包内嵌于目录根目录，也可在 Otoha Studio「推理引擎」页或通过 `otohactl model patch import <path>` 独立热挂载与切换；未加载补丁时运行时零额外开销。
+
+#### 5.7.1 元数据绑定与安全约束
+- 文件采用标准 SafeTensors 容器（与 §4.1 相同），总体积 **必须** `<= 16 MiB`。
+- 头部 `__metadata__` **必须** 包含以下字段：
+  - `"format"`：**必须** 固定为 `"otoha_sae_patch/1.0"`；
+  - `"checkpoint_sha256"`：64 位小写十六进制，加载时 **必须** 与当前模型 `manifest.checkpoint_sha256` 逐字节一致；不匹配时消费者 **必须** 拒绝挂载该补丁，防止将不同权重的 SAE 方向误用到当前模型；
+  - `"patch_name"`：补丁可读名称；
+  - `"edits_json"`：紧凑 JSON 字符串格式的编辑审计记录。
+
+#### 5.7.2 六大因果位点与张量约定
+补丁支持在 6 个固定规范位点挂载稀疏干预，每个启用位点允许 $1 \le r \le 32$ 条编辑特征（记对应位点维度为 $d$）：
+
+| 位点键名（`<site>`） | 模型挂接位置与语义 | 维度 $d$ |
+| :--- | :--- | :--- |
+| `ctx_enc_last` | 因果前文编码器 `final_norm` 后、`enc_kv_projs`/`dec_kv_projs` 前的逐有效前文 token 隐状态 `h_buf`（`h_buf += dy`） | `context.ctx_hidden` |
+| `enc_ctx_inj` | 拼音编码器末个前文注入层（`enc_ctx_layers[-1]`）的子层增量 `delta = out_proj(attn_out)`（仅当 `ctx_slots > 1` 或 `out_proj` 含偏置时触发，`x_buf += delta + dy`） | `arch.hidden` |
+| `dec_ctx_1` | 解码器第 1 层前文注入子层增量 `delta`（条件同上，`x_buf += delta + dy`） | `arch.hidden` |
+| `dec_ctx_3` | 解码器第 3 层前文注入子层增量 `delta`（条件同上，`x_buf += delta + dy`） | `arch.hidden` |
+| `dec_ffn_last` | 解码器末层（`decoder.layers - 1`）FFN 子层增量 `delta = ffn.down(ffn_act)`（`x_buf += delta + dy`） | `arch.hidden` |
+| `dec_engram` | 解码器 Engram 注入层的门控残差增量 `delta = x_after_engram - x_before_engram`（`x_buf += dy`） | `arch.hidden` |
+
+对每个启用的位点 `<site>`，补丁中 **必须** 同时提供以下 6 个 C 连续 `F32` 张量（未启用的位点直接省略）：
+- `<site>.w_enc`：`F32 [r, d]`（原始残差量纲下的所选特征编码器行向量）
+- `<site>.eff_bias`：`F32 [r]`（离线预折叠偏置 `b_enc - W_enc @ b_dec`）
+- `<site>.threshold`：`F32 [r]`（非负标定 JumpReLU 触发阈值 $\tau_i \ge 0$，含可选 `threshold_offset`）
+- `<site>.w_dec`：`F32 [r, d]`（原始残差量纲下的所选特征解码器方向向量）
+- `<site>.scale`：`F32 [r]`（乘性缩放系数 $\beta_i$，设 `-1.0` 且 `shift = 0.0` 即在触发时精确消融该特征）
+- `<site>.shift`：`F32 [r]`（加性偏置系数 $\gamma_i$）
+
+#### 5.7.3 精确前向干预语义
+在对应位点的原始输入向量 $y \in \mathbb{R}^d$ 上（只读读取未修改的 $y$，保证同位点多条特征严格顺序无关），对每条特征 $i \in [0, r)$：
+$$z_i = w_{\text{enc}, i}^\top y + \text{eff\_bias}_i$$
+$$\text{if } z_i > \text{threshold}_i: \quad \Delta y \mathrel{+}= (\text{scale}_i \cdot z_i + \text{shift}_i) \cdot w_{\text{dec}, i}$$
+计算完该位点全部特征后统一施加残差 $\Delta y$（`ctx_enc_last` 施加到 `h_buf`，其余 5 个子层增量位点叠加为 `x_buf += delta + dy`）。当所有特征均满足 $z_i \le \text{threshold}_i$ 时，输出严格零扰动（$\Delta y \equiv 0$）。
+
 ---
 
 ## 6. 许可证披露与合规验证清单
 
 ### 6.1 许可证披露要求
-- 当模型包为纯神经包时，`metadata.license` **必须** 等于 `components.neural_license`；
-- 当模型包同时内嵌不同许可证的 `lexicon.olex` 时，`metadata.license` **必须** 使用标准 SPDX 组合表达式（如 `"Apache-2.0 AND GPL-3.0-or-later"`），且归档内 **应当** 附带各自完整许可证文本与 `NOTICE`。
+- OMP v2.0 完整模型包强制内嵌 `lexicon.olex`：当神经权重与词库许可证相同时，`metadata.license` **必须** 等于 `components.neural_license`；当内嵌不同许可证的 `lexicon.olex` 时（如官方包的 `Apache-2.0` 神经权重 + `GPL-3.0-or-later` 词库），`metadata.license` **必须** 使用标准 SPDX 组合表达式（`"Apache-2.0 AND GPL-3.0-or-later"`），且归档内 **必须** 附带 `LICENSE-NEURAL.txt`、`LICENSE-LEXICON.txt` 与 `NOTICE`。
+- 第三方若仅按 `Apache-2.0` 消费神经权重，可直接提取 `weights.safetensors` 与词表/架构元数据，不携带 `lexicon.olex`。
 
 ### 6.2 生产者发布前一致性验收测试（Conformance Checklist）
 
 任意第三方或官方生产者发布 OMP v2.0 模型包前，**必须** 验证通过以下 8 项检查：
 
 1. **归档安全检验**：验证 `.omp` 可被流式解包且无路径穿越、符号链接或体积超限；
-2. **三级哈希检验**：`COMPLETE` → `manifest.json` → `weights.safetensors`（及可选 `lexicon.olex`）全部 SHA-256 精确匹配；
+2. **三级哈希检验**：`COMPLETE` → `manifest.json` → `weights.safetensors` 与必需 `lexicon.olex` 全部 SHA-256 精确匹配（若内嵌 `sae_patch.safetensors`，须验证其 `checkpoint_sha256` 绑定一致）；
 3. **SafeTensors 结构校验**：全部声明的必需张量存在、dtype 与 shape 精确符合 §4.5、无偏移越界或重叠；
 4. **0-ctx 数值等价检验**：FP32 参考导出包与 PyTorch 原模型在 `ctx = None` 下整句 logits 最大绝对误差 `< 1e-4`；
 5. **前文增量与退格等价检验**：冷预填 `7` token 与分块 `4 + 3` 追加及退格截断回 `4` token 的注入 KV 误差 `< 1e-5`；
 6. **多束批处理等价检验**：`beam = 3` 与 `beam = 5` 批处理解码与逐束 `beam = 1` 误差 `< 1e-4`；
 7. **量化包质量检验**：W8 / W4G32 / INT8-row / INT4-row 量化包在标准评测集上无 NaN、无覆盖率下降且 Top-1 精度在预期容差内；
-8. **非法包拒收检验**：篡改 `manifest.json` 任意 1 字节、修改 `required_capabilities` 塞入未知能力或截断 `weights.safetensors` 时，消费者 **必须** 明确报错拒绝加载。
+8. **非法包拒收检验**：篡改 `manifest.json` 任意 1 字节、缺失 `manifest.lexicon` / `olex_v1`、修改 `required_capabilities` 塞入未知能力或截断 `weights.safetensors` 时，消费者 **必须** 明确报错拒绝加载。
 

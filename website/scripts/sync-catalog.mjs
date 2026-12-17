@@ -132,6 +132,8 @@ async function main() {
         track: m.track,
         preferred: Boolean(m.preferred),
         recommended_for_track: Boolean(m.recommended_for_track),
+        deprecated: Boolean(m.deprecated),
+        superseded_by: m.superseded_by ?? null,
         published_at: m.published_at,
         min_runtime_version: m.min_runtime_version,
         required_capabilities: m.required_capabilities ?? [],

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Otoha 音羽输入法跨平台自托管安装与卸载脚本（Linux / macOS，不依赖系统包管理器）。
+# Otoha 音羽输入法 Linux（Fcitx5）自托管安装与卸载脚本（纯 Rust SIMD，零包管理器与 ONNX Runtime 依赖）。
 #
 # 用法：
 #   curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
@@ -8,11 +8,11 @@
 # 许可证：GPL-3.0-or-later
 set -eu
 
-OTOHA_DEFAULT_VERSION="0.4.2-rc.1"
-OTOHA_DEFAULT_MODEL_ID="otoha-20261205h"
-OTOHA_DEFAULT_MODEL_FILENAME="otoha-20261205h.omp"
-OTOHA_DEFAULT_MODEL_URL="https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp"
-OTOHA_DEFAULT_MODEL_SHA256="88787c3ff934dcd6dbaebfdbf577bb1b00b93c45226069dcb9e308a94938b9f0"
+OTOHA_DEFAULT_VERSION="0.5.0-rc.1"
+OTOHA_DEFAULT_MODEL_ID="otoha-v2-flash-1217-w4dec-i8"
+OTOHA_DEFAULT_MODEL_FILENAME="otoha-v2-flash-1217-w4dec-i8.omp"
+OTOHA_DEFAULT_MODEL_URL="https://otoha-updates.xyber-nova.space/models/otoha-v2-flash-1217-w4dec-i8.omp"
+OTOHA_DEFAULT_MODEL_SHA256="e5d945ef5ff455b2ff8110834065789214e04ba65b9ad2bdb088fedcb1546832"
 
 OTOHA_PRIMARY_RELEASE_BASE="${OTOHA_RELEASE_BASE_URL:-https://otoha-updates.xyber-nova.space/releases}"
 OTOHA_FALLBACK_RELEASE_BASE="https://github.com/sakura-madoromi/otoha-ime/releases/download"
@@ -28,16 +28,16 @@ DO_UNINSTALL=0
 
 usage() {
   cat <<'EOF'
-Otoha 音羽输入法安装程序（Linux / macOS）
+Otoha 音羽输入法安装程序（Linux Fcitx5）
 
 用法：
   install.sh [选项]
 
 选项：
   -y, --yes              跳过交互确认（通过管道执行时默认启用）
-  --version <ver>        指定安装版本号（默认：0.4.2-rc.1）
+  --version <ver>        指定安装版本号（默认：0.5.0-rc.1）
   --no-sudo              Linux 纯用户态安装（将 libotoha.so 放在 ~/.otoha/fcitx5 并写 environment.d）
-  --offline              纯离线模式（安装基础模型，关闭启动后自动联网追新）
+  --offline              纯离线模式（安装基础模型，关闭守护进程后台自动联网追新）
   --offline-dir <dir>    从本地目录读取离线归档与 .omp 基础模型包，不访问网络
   --uninstall            卸载由本脚本安装的 Otoha 程序、服务与插件（保留用户模型与词库）
   -h, --help             显示帮助信息
@@ -196,12 +196,35 @@ print_fcitx5_install_hint() {
   esac
 }
 
+cleanup_legacy_update_timer() {
+  xdg_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+  unit_dir="$xdg_config/systemd/user"
+  had_legacy=0
+  if [ -f "$unit_dir/otoha-update.timer" ] || [ -f "$unit_dir/otoha-update.service" ] || [ -L "$unit_dir/timers.target.wants/otoha-update.timer" ]; then
+    had_legacy=1
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now otoha-update.timer >/dev/null 2>&1 || true
+    systemctl --user stop otoha-update.service >/dev/null 2>&1 || true
+  fi
+  rm -f \
+    "$unit_dir/otoha-update.timer" \
+    "$unit_dir/otoha-update.service" \
+    "$unit_dir/timers.target.wants/otoha-update.timer"
+  if [ "$had_legacy" -eq 1 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+    log_info "已停用并清理旧版 systemd 定时任务 otoha-update.timer（v0.5.0 起已整合进 otoha-runtime 守护进程）。"
+  fi
+}
+
 has_any_installed_model() {
   xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
   for root in "$OTOHA_HOME/models" "$xdg_data/otoha/models"; do
     if [ -d "$root" ]; then
       for complete_file in "$root"/*/COMPLETE; do
-        if [ -f "$complete_file" ]; then
+        if [ -f "$complete_file" ] && grep -q '^spec=omp/2\.0$' "$complete_file" 2>/dev/null; then
           return 0
         fi
       done
@@ -214,7 +237,7 @@ ensure_linux_base_model() {
   runtime_bin="$1"
   work_dir="$2"
   if has_any_installed_model; then
-    log_info "已检测到现有可用模型，跳过重复下载基础模型包。"
+    log_info "已检测到现有 OMP v2.0 模型，跳过重复下载基础模型包。"
     return 0
   fi
   omp_file="$work_dir/$OTOHA_DEFAULT_MODEL_FILENAME"
@@ -223,7 +246,7 @@ ensure_linux_base_model() {
     [ -f "$src_omp" ] || die "离线目录缺少基础模型包：$src_omp"
     cp -f "$src_omp" "$omp_file"
   else
-    log_info "正在下载默认自包含基础模型包（$OTOHA_DEFAULT_MODEL_FILENAME，约 59 MiB）..."
+    log_info "正在下载默认自包含基础模型包（$OTOHA_DEFAULT_MODEL_FILENAME）..."
     download_file "$OTOHA_DEFAULT_MODEL_URL" "$omp_file" || die "基础模型包下载失败：$OTOHA_DEFAULT_MODEL_URL"
   fi
   actual_sha="$(calc_sha256 "$omp_file" | tr 'A-Z' 'a-z')"
@@ -267,6 +290,7 @@ uninstall_linux() {
   elif command -v otohactl >/dev/null 2>&1; then
     otohactl service uninstall >/dev/null 2>&1 || true
   fi
+  cleanup_legacy_update_timer
 
   manifest="$OTOHA_HOME/install-manifest.json"
   sys_addon=""
@@ -361,7 +385,7 @@ install_linux() {
   rm -rf "$rel_dir"
   mv "$tmp_rel" "$rel_dir"
 
-  # 原子翻转 current 软链并暴露到 ~/.local/bin（注意：mv -f 对已有目录软链会把源移进目标目录，必须用 -Tf 或 ln -sfn）
+  # 原子翻转 current 软链并暴露到 ~/.local/bin
   tmp_link="$OTOHA_HOME/.current.tmp.$$"
   rm -f "$tmp_link"
   ln -s "releases/$VERSION" "$tmp_link"
@@ -447,21 +471,24 @@ install_linux() {
 
   write_install_manifest "$install_mode" "$VERSION" "$recorded_addondir"
 
-  # 预解包自包含基础模型（已有模型时跳过重下）
+  # 升级时自动清理旧版 otoha-update.timer / otoha-update.service
+  cleanup_legacy_update_timer
+
+  # 预解包自包含基础模型（已有 OMP v2.0 模型时跳过重下）
   ensure_linux_base_model "$OTOHA_HOME/current/bin/otoha-runtime" "$work_dir"
 
-  # 配置启动后自动追新模型授权与后台托管服务（仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
+  # 配置后台自动追新模型授权（仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
   if [ "$OFFLINE_MODE" -eq 1 ]; then
     "$OTOHA_HOME/current/bin/otohactl" update deny --if-undecided >/dev/null 2>&1 || true
   else
     "$OTOHA_HOME/current/bin/otohactl" update consent --if-undecided --allow-check --auto-model=true >/dev/null 2>&1 || true
   fi
 
-  log_info "正在注册并启动后台推理服务与定时更新任务..."
+  log_info "正在注册并启动后台推理守护进程（otoha-worker.service）..."
   "$OTOHA_HOME/current/bin/otohactl" service install || log_warn "后台服务自动注册未完成，可稍后手动运行 otohactl service install"
 
   if [ "$OFFLINE_MODE" -eq 0 ]; then
-    log_info "已在后台异步检查并追新最新签名模型包（当前基础模型已可立即打字）..."
+    log_info "已在后台触发一次签名更新检查（当前基础模型已可立即打字）..."
     "$OTOHA_HOME/current/bin/otohactl" update tick >/dev/null 2>&1 &
   fi
 
@@ -478,7 +505,7 @@ install_linux() {
     fi
   fi
 
-  printf '\nOtoha 音羽输入法 v%s 安装完成！\n' "$VERSION"
+  printf '\nOtoha 音羽输入法 v%s 安装完成！（纯 Rust SIMD，零 ONNX Runtime 依赖）\n' "$VERSION"
   printf '  安装目录：%s\n' "$OTOHA_HOME"
   printf '  命令入口：%s/{otohactl,otoha-runtime,otoha-studio}\n' "$OTOHA_BIN_DIR"
   case ":${PATH:-}:" in
@@ -490,94 +517,6 @@ install_linux() {
   else
     printf '  后续步骤：打开 Fcitx5 配置添加「Otoha（音羽）」输入法，即可立即开始中文整句输入。\n'
   fi
-}
-
-uninstall_macos() {
-  target_app="$HOME/Library/Input Methods/Otoha.app"
-  log_info "正在卸载 macOS 自托管安装的 Otoha 音羽输入法..."
-  if [ -x "$target_app/Contents/MacOS/otohactl" ]; then
-    "$target_app/Contents/MacOS/otohactl" service uninstall >/dev/null 2>&1 || true
-  fi
-  uid="$(id -u)"
-  for label in space.xyber-nova.otoha.runtime space.xyber-nova.otoha.updater space.xyber-nova.otoha.studio; do
-    launchctl bootout "gui/${uid}/${label}" >/dev/null 2>&1 || true
-    rm -f "$HOME/Library/LaunchAgents/${label}.plist"
-  done
-  pkill -x Otoha >/dev/null 2>&1 || true
-  pkill -x otoha-runtime >/dev/null 2>&1 || true
-  rm -rf "$target_app"
-  rm -f \
-    "$HOME/Library/Caches/otoha/worker.sock" \
-    "$OTOHA_BIN_DIR/otoha-runtime" \
-    "$OTOHA_BIN_DIR/otohactl" \
-    "$OTOHA_BIN_DIR/otoha-studio"
-  log_info "已卸载 $target_app（用户配置与下载模型保留在 ~/.config/otoha 与 ~/.local/share/otoha）。"
-}
-
-install_macos() {
-  arch_raw="$(uname -m)"
-  case "$arch_raw" in
-    arm64|aarch64) arch="arm64" ;;
-    x86_64)
-      die "当前官方 macOS 预编译包仅提供 Apple Silicon (arm64) 架构；Intel Mac 请克隆仓库后运行 bash frontends/macos/build.sh 从源码编译安装。"
-      ;;
-    *) die "暂不支持的 macOS CPU 架构：$arch_raw" ;;
-  esac
-
-  log_info "检测到平台：macOS ($arch)"
-  work_dir="$(mktemp -d "${TMPDIR:-/tmp}/otoha-install.XXXXXX")"
-  trap 'rm -rf "$work_dir"' EXIT
-
-  tarball="Otoha-${VERSION}-macos-${arch}.tar.gz"
-  log_info "正在获取 Otoha v${VERSION} 自包含输入法包（$tarball）..."
-  fetch_release_asset "$VERSION" "$tarball" "$work_dir/$tarball"
-  fetch_release_asset "$VERSION" "SHA256SUMS.txt" "$work_dir/SHA256SUMS.txt"
-  verify_against_sha256sums "$work_dir/SHA256SUMS.txt" "$tarball" "$work_dir/$tarball"
-
-  stage_dir="$work_dir/extracted"
-  mkdir -p "$stage_dir"
-  tar -xzf "$work_dir/$tarball" -C "$stage_dir"
-  app_src="$stage_dir/Otoha.app"
-  [ -d "$app_src" ] || die "macOS 归档缺少 Otoha.app"
-
-  target_dir="$HOME/Library/Input Methods"
-  target_app="$target_dir/Otoha.app"
-  mkdir -p "$target_dir" "$OTOHA_BIN_DIR"
-
-  if [ -x "$target_app/Contents/MacOS/otohactl" ]; then
-    "$target_app/Contents/MacOS/otohactl" service stop >/dev/null 2>&1 || true
-  fi
-  pkill -x Otoha >/dev/null 2>&1 || true
-  pkill -x otoha-runtime >/dev/null 2>&1 || true
-  sleep 0.3
-
-  rm -rf "$target_app"
-  mv "$app_src" "$target_app"
-  ln -sf "$target_app/Contents/MacOS/otoha-runtime" "$OTOHA_BIN_DIR/otoha-runtime"
-  ln -sf "$target_app/Contents/MacOS/otohactl" "$OTOHA_BIN_DIR/otohactl"
-
-  if [ "$OFFLINE_MODE" -eq 1 ]; then
-    "$target_app/Contents/MacOS/otohactl" update deny --if-undecided >/dev/null 2>&1 || true
-  else
-    "$target_app/Contents/MacOS/otohactl" update consent --if-undecided --allow-check --auto-model=true >/dev/null 2>&1 || true
-  fi
-
-  log_info "正在注册 macOS launchd 后台推理与更新服务..."
-  "$target_app/Contents/MacOS/otohactl" service install || true
-
-  lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-  if [ -x "$lsreg" ]; then
-    "$lsreg" -f "$target_app" >/dev/null 2>&1 || true
-  fi
-  killall TextInputMenuAgent >/dev/null 2>&1 || true
-  killall TextInputSwitcher >/dev/null 2>&1 || true
-
-  if [ "$OFFLINE_MODE" -eq 0 ]; then
-    "$target_app/Contents/MacOS/otohactl" update tick >/dev/null 2>&1 &
-  fi
-
-  printf '\nOtoha 音羽输入法 v%s 安装完成！（已内置基础模型与 ONNX Runtime）\n' "$VERSION"
-  printf '  后续步骤：打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑… → + → 简体中文 → Otoha 音羽输入法」。\n'
 }
 
 while [ $# -gt 0 ]; do
@@ -605,12 +544,12 @@ need_cmd tar
 need_cmd uname
 
 os_name="$(uname -s)"
+if [ "$os_name" != "Linux" ]; then
+  die "自 v0.5.0-rc.1 起，官方仅维护并提供 Linux（Fcitx5）预编译便携包；Windows / macOS 前端源码骨架保留在仓库 frontends/ 目录供社区维护。"
+fi
+
 if [ "$DO_UNINSTALL" -eq 1 ]; then
-  case "$os_name" in
-    Linux) uninstall_linux ;;
-    Darwin) uninstall_macos ;;
-    *) die "不支持的操作系统：$os_name" ;;
-  esac
+  uninstall_linux
   exit 0
 fi
 
@@ -627,8 +566,4 @@ if [ "$ASSUME_YES" -eq 0 ]; then
   esac
 fi
 
-case "$os_name" in
-  Linux) install_linux ;;
-  Darwin) install_macos ;;
-  *) die "本脚本仅支持 Linux 与 macOS；Windows 请直接运行 Otoha-Setup-${VERSION}-x64.exe" ;;
-esac
+install_linux

@@ -1,6 +1,13 @@
 # Otoha 音羽输入法 — macOS 原生 InputMethodKit 版
 
-macOS 版采用 **原生 Swift `InputMethodKit` 极薄前端 + `otoha-runtime` 本地守护进程 + `otohactl` 统一控制面 + 按需启动的 `Otoha Studio` 图形薄壳** 架构，与系统输入法、鼠须管（Squirrel）及其他第三方输入法零冲突共存。
+> [!WARNING]
+> **Unmaintained / 停止官方维护（仅限社区认领）**
+>
+> 自 `v0.5.0-rc.1` 起，Otoha 官方精力全面聚焦于 **Linux Fcitx5** 单一主力平台。本目录保留早期 Swift / InputMethodKit 实验性前端源码骨架供社区开发者认领与继续推进，但**已移出官方 CI、Release 流水线与发版验证矩阵**，不提供预编译安装包，亦不保证当前主分支可直接编译或运行。
+>
+> 如需认领 macOS 平台维护，请参阅官网 [平台支持说明](https://otoha.xyber-nova.space/guide/platform-support) 或提交维护者认领 Issue。
+
+macOS 版采用 **原生 Swift `InputMethodKit` 极薄前端 + `otoha-runtime` 本地守护进程 + `otohactl` 控制面 + 按需启动的 `Otoha Studio` 图形薄壳** 架构，与系统输入法、鼠须管（Squirrel）及其他第三方输入法零冲突共存。
 
 ## 架构概览
 

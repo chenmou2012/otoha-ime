@@ -34,6 +34,8 @@ export interface ModelRelease {
   track: "flagship" | "lite" | string;
   preferred: boolean;
   recommended_for_track: boolean;
+  deprecated?: boolean;
+  superseded_by?: string | null;
   published_at: string;
   min_runtime_version: string;
   required_capabilities: string[];

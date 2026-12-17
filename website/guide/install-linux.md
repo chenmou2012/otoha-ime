@@ -63,7 +63,7 @@ sh install.sh --offline --offline-dir /path/to/offline-bundle
 2. 解压到版本化目录 `~/.otoha/releases/<ver>/`，原子更新 `~/.otoha/current` 及 `~/.local/bin/{otoha-runtime,otohactl,otoha-studio}` 软链。
 3. 将 Fcitx5 元数据与深浅主题写入 `~/.local/share/fcitx5/`。标准模式下仅对 `libotoha.so` 执行一次 `sudo install` 以便热重载；`--no-sudo` 模式将插件留在 `~/.otoha/fcitx5/` 并写入 `~/.config/environment.d/60-otoha-fcitx5.conf`（注销重登一次生效）。
 4. 校验并预解包内置基础 `.omp` 模型至 `~/.otoha/models/`。
-5. 注册并启动用户级 `systemd` 服务（`otoha-worker.service` 与 `otoha-update.timer`）；非离线模式下在后台触发一次 `otohactl update tick`，若有更新的签名模型则自动拉取至 `~/.local/share/otoha/models/` 并热切换。
+5. 注册并启动用户级 `systemd` 单守护进程（`otoha-worker.service`），并自动清理旧版本残留的 `otoha-update.timer`；非离线模式下在后台触发一次更新检查，若有更新的签名模型则自动拉取至 `~/.local/share/otoha/models/` 并热切换。
 
 ## 3. 在 Fcitx5 中启用并验证
 
@@ -85,7 +85,7 @@ otohactl doctor
 
 ### 升级程序与模型
 
-- **模型热更新**：由 `otoha-update.timer` 定期检测，或在 **Otoha Studio → 模型管理** / 终端运行 `otohactl model install` 拉取。新模型经过 OpenPGP 与 SHA-256 双重校验后存入 `~/.local/share/otoha/models/`，内置基础模型始终保留作为离线回退。
+- **模型热更新**：由守护进程内置的 `otoha-updater` 后台每 6 小时自动检测，或在 **Otoha Studio → 推理引擎** / 终端运行 `otohactl model install` 拉取。新模型经过 OpenPGP 与 SHA-256 双重校验后存入 `~/.local/share/otoha/models/`，内置基础模型始终保留作为离线回退。
 - **主程序原子升级**：在 **Otoha Studio → 更新与公告** 点击升级，或终端运行：
 
 ```bash

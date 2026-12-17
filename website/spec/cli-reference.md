@@ -7,8 +7,8 @@ description: otohactl 统一控制面命令行工具与 otoha-runtime 底层引�
 
 Otoha 将命令行操作拆分为两个职责清晰的可执行文件：
 
-- **`otohactl`**（日常管理入口）：负责服务托管、模型/词库/规则三包管理、配置读写、习惯学习、隐私模式、签名更新与体检。**Otoha Studio 本身也是通过调用 `otohactl` 完成管理操作**，因此 CLI 与图形界面行为完全一致。
-- **`otoha-runtime`**（底层离线推理引擎）：负责本地神经推理守护、离线测试与 `.omp` 解包，不含任何网络依赖，日常使用无需直接调用。
+- **`otohactl`**（零网络薄 CLI 入口）：直连 `otoha-runtime` Unix Socket 执行模型/SAE 补丁/词库/规则管理、配置读写、习惯学习、隐私模式、更新控制与体检，以及 Linux `systemd --user` 服务管理。**Otoha Studio 通过 `otoha-protocol` 同样直连同一守护进程套接字**，因此 CLI 与图形界面状态完全一致。
+- **`otoha-runtime`**（唯一常驻守护进程）：装配纯推理核心 `otoha-rt`、本地存储 `otoha-storage` 与隔离联网模块 `otoha-updater`，同时提供 `infer [--sae-patch <path>]`、`check`、`import`、`unpack-omp`、`benchmark` 等离线原语子命令。
 
 ## 全局参数与输出模式
 
@@ -50,33 +50,39 @@ otohactl --json status | jq -r '.active_model'
 | `otohactl service start` | 启动 `otoha-runtime` 后台服务 |
 | `otohactl service stop` | 平滑停止 `otoha-runtime` |
 | `otohactl service restart` | 平滑重启 `otoha-runtime` |
-| `otohactl service status` | 查看当前平台原生服务（`systemd --user` / Windows 任务 / `launchd`）与更新定时器状态 |
-| `otohactl service install [--enable-timer]` | 安装并启用平台原生服务定义；`--enable-timer` 同步启用后台定时更新（默认仅在已完成联网授权时开启） |
-| `otohactl service uninstall` | 停用并清理当前平台的原生服务与定时更新定义 |
-| `otohactl service reload-frontend [--restart]` | 安全重载输入法前端配置与主题；替换共享插件后加 `--restart` 执行完整重启（Linux 端自动兼容 KDE Wayland KWin 托管） |
-| `otohactl service uninstall-app` | Windows 端定位并经 UAC 拉起官方卸载向导 |
+| `otohactl service status` | 查看 Linux `systemd --user` 守护进程与内置后台轮询状态 |
+| `otohactl service install` | 安装并启用 Linux `systemd --user` 守护进程单元（`otoha-worker.service`） |
+| `otohactl service uninstall` | 停用并清理用户级 `systemd` 服务定义 |
+| `otohactl service reload-frontend [--restart]` | 安全重载 Fcitx5 前端配置与主题；替换共享插件后加 `--restart` 执行完整重启（自动兼容 KDE Wayland KWin 托管） |
 
 ## 三包资产管理：`model`、`lexicon` 与 `rule`
 
 Otoha V2 将神经模型（`.omp`）、领域扩展词库（`.olp`）与可编程规则包（`.orp`）分为三套对等子命令。
 
 ::: code-group
-```bash [模型（.omp）]
+```bash [模型（.omp）与 SAE 补丁]
 # 查看本地已安装模型 / 已验签在线目录
 otohactl model list
 otohactl model remote
 
-# 导入本地 .omp 归档或解压目录，并立即热切换
-otohactl model import ./otoha-20261205h.omp --switch
+# 导入本地 OMP v2.0 .omp 归档或解压目录，并立即热切换
+otohactl model import ./otoha-v2-flash-1217-w4dec-i8.omp --switch
 
 # 从签名目录下载官方首选模型（或指定 model_id）并激活
 otohactl model install
-otohactl model install otoha-20261205h --no-switch
+otohactl model install otoha-v2-pro-1215-w4i8 --no-switch
 
 # 热切换、回滚与解除钉选
 otohactl model switch <model_id>
 otohactl model rollback
 otohactl model unpin
+
+# 每模型绑定的稀疏 JumpReLU 特征补丁管理（sae_patch.safetensors）
+otohactl model patch list [--model <model_id>]
+otohactl model patch import ./my-fix.sae_patch.safetensors [--model <model_id>]
+otohactl model patch use <patch_id> [--model <model_id>]
+otohactl model patch disable [--model <model_id>]
+otohactl model patch remove <patch_id> [--model <model_id>]
 ```
 
 ```bash [词库包（.olp）]

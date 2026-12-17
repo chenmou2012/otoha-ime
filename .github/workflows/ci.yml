@@ -13,7 +13,7 @@ on:
 
 jobs:
   rust-runtime-linux:
-    name: Rust Runtime Tests, Clippy & Zero-Network Audit (Linux)
+    name: Rust Workspace Tests, Clippy & 6-Crate Zero-Network Audit (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,20 +21,34 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Audit otoha-runtime zero network dependencies
+      - name: Audit zero-network crates (otoha-rt, session, storage, protocol, ctl)
         run: |
-          tree_out="$(cargo tree --locked -p otoha-runtime)"
-          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|tokio|curl|ureq|surf|isahc|otoha-ctl)\b'; then
-            echo "错误：otoha-runtime 禁止引入任何 HTTP/网络/控制面依赖！"
+          set -euo pipefail
+          session_tree="$(cargo tree --locked -p otoha-session)"
+          if [[ "$(printf '%s\n' "$session_tree" | wc -l)" -ne 1 ]]; then
+            echo "错误：otoha-session 必须保持纯 std 零外部 crate 依赖！"
+            printf '%s\n' "$session_tree"
             exit 1
           fi
-          echo "OK: otoha-runtime 保持 100% 物理零网络依赖（纯本地加密 pgp 允许）"
-      - name: Run release consistency & zero-network audit
-        run: ./tools/check-release-consistency.sh --check-zero-net
-      - name: Run unit & integration tests (session, protocol, runtime, ctl)
-        run: cargo test --locked -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl
-      - name: Run clippy (session, protocol, runtime, ctl)
-        run: cargo clippy --locked --all-targets -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -- -D warnings
+          rt_tree="$(cargo tree --locked -p otoha-rt)"
+          if printf '%s\n' "$rt_tree" | grep -iE '\b(reqwest|hyper|rustls|native-tls|tokio|rusqlite|ort|libloading|curl|ureq|surf|isahc|otoha-updater)\b'; then
+            echo "错误：otoha-rt 禁止引入任何网络、异步、SQLite、ORT 或更新器依赖！"
+            exit 1
+          fi
+          for pkg in otoha-storage otoha-protocol otoha-ctl; do
+            tree_out="$(cargo tree --locked -p "$pkg")"
+            if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|native-tls|curl|ureq|surf|isahc|otoha-updater)\b'; then
+              echo "错误：${pkg} 禁止引入任何 HTTP/TLS/更新器网络依赖！"
+              exit 1
+            fi
+          done
+          echo "OK: otoha-rt / otoha-session / otoha-storage / otoha-protocol / otoha-ctl 保持编译期零网络依赖"
+      - name: Run release consistency check
+        run: ./tools/check-release-consistency.sh
+      - name: Run unit & integration tests (core workspace crates)
+        run: cargo test --locked -p otoha-rt -p otoha-session -p otoha-storage -p otoha-protocol -p otoha-updater -p otoha-runtime -p otoha-ctl
+      - name: Run clippy (core workspace crates)
+        run: cargo clippy --locked --all-targets -p otoha-rt -p otoha-session -p otoha-storage -p otoha-protocol -p otoha-updater -p otoha-runtime -p otoha-ctl -- -D warnings
       - name: Verify Studio TypeScript types match otoha-protocol (ts-rs zero-drift)
         run: |
           cargo test --locked -p otoha-protocol --features ts-export export_studio_ts_types
@@ -61,19 +75,14 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Build Vue 3 frontend
+      - name: Typecheck & build Vue 3 frontend
         working-directory: apps/studio
         run: |
           pnpm install --frozen-lockfile
+          pnpm typecheck
           pnpm build
-      - name: Audit otoha-studio zero direct network dependencies
-        run: |
-          tree_out="$(cargo tree --locked -p otoha-studio)"
-          if printf '%s\n' "$tree_out" | grep -iE '\b(reqwest|hyper|rustls|curl|ureq|surf|isahc|pgp|otoha-ctl)\b'; then
-            echo "错误：otoha-studio 禁止直接引入网络/验签依赖（请经 otohactl 子进程执行）！"
-            exit 1
-          fi
-          echo "OK: otoha-studio 保持零直接网络依赖"
+      - name: Audit otoha-studio zero network dependencies & full 6-crate audit
+        run: ./tools/check-release-consistency.sh --check-zero-net
       - name: Run Tauri Rust tests & clippy
         run: |
           cargo test --locked -p otoha-studio
@@ -119,115 +128,3 @@ jobs:
             -DBUILD_TESTING=ON
           cmake --build frontends/fcitx5/build
           ctest --test-dir frontends/fcitx5/build --output-on-failure
-
-  windows-compile-check:
-    name: Windows Runtime & Studio Compile Check
-    runs-on: windows-2022
-    env:
-      # 关闭 Debug 调试符号写入以显著降低 Windows NTFS PDB 磁盘 I/O 与编译耗时
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/studio/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: win-2022-ci-debug
-      - name: Build Vue 3 frontend (for Tauri embed check)
-        working-directory: apps/studio
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          pnpm install --frozen-lockfile
-          pnpm build
-      - name: Run full workspace tests on Windows
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --workspace
-      - name: Verify weasel-otoha.patch applies cleanly to rime/weasel 0.17.4
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          git clone --depth 1 --branch 0.17.4 https://github.com/rime/weasel.git "$env:RUNNER_TEMP\weasel-check"
-          git -C "$env:RUNNER_TEMP\weasel-check" apply --check "$env:GITHUB_WORKSPACE\packaging\windows\weasel-otoha.patch"
-          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\weasel-check"
-      - name: Run full workspace Clippy on Windows
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo clippy --locked --all-targets --workspace -- -D warnings
-
-  macos-compile-and-imk-test:
-    name: macOS Runtime, Studio, Swift IMK Build & IPC Smoke Test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/studio/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: macos-ci-debug
-      - name: Build Vue 3 frontend (for macOS Studio embed check)
-        working-directory: apps/studio
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-      - name: Run Rust tests & clippy on macOS
-        run: |
-          cargo test --locked -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -p otoha-studio
-          cargo clippy --locked --all-targets -p otoha-session -p otoha-protocol -p otoha-runtime -p otoha-ctl -p otoha-studio -- -D warnings
-      - name: Build otoha-runtime & otoha-session for Swift build and IPC smoke test
-        run: cargo build --locked -p otoha-runtime -p otoha-session
-      - name: Compile Swift InputMethodKit frontend
-        run: |
-          SDK_PATH="$(xcrun --show-sdk-path)"
-          swiftc \
-            -swift-version 5 \
-            -sdk "$SDK_PATH" \
-            -import-objc-header crates/otoha-session/include/otoha_session.h \
-            -framework Cocoa \
-            -framework InputMethodKit \
-            -framework Carbon \
-            frontends/macos/Sources/OtohaTypes.swift \
-            frontends/macos/Sources/OtohaIPC.swift \
-            frontends/macos/Sources/CandidatePanel.swift \
-            frontends/macos/Sources/OtohaSharedEngine.swift \
-            frontends/macos/Sources/OtohaInputController.swift \
-            frontends/macos/Sources/OtohaKeyHandler.swift \
-            frontends/macos/Sources/OtohaPanelAndTelemetry.swift \
-            frontends/macos/Sources/main.swift \
-            target/debug/libotoha_session.a \
-            -o "$RUNNER_TEMP/Otoha-macOS-CI"
-      - name: Compile & run macOS Swift IPC smoke test
-        run: |
-          SDK_PATH="$(xcrun --show-sdk-path)"
-          swiftc \
-            -swift-version 5 \
-            -sdk "$SDK_PATH" \
-            -import-objc-header crates/otoha-session/include/otoha_session.h \
-            -framework Cocoa \
-            frontends/macos/Sources/OtohaTypes.swift \
-            frontends/macos/Sources/OtohaIPC.swift \
-            frontends/macos/Tests/ipc_smoke_test.swift \
-            target/debug/libotoha_session.a \
-            -o "$RUNNER_TEMP/otoha-swift-smoke"
-          "$RUNNER_TEMP/otoha-swift-smoke" --runtime target/debug/otoha-runtime

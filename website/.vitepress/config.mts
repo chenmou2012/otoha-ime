@@ -11,7 +11,7 @@ const GITHUB_URL = "https://github.com/sakura-madoromi/otoha-ime";
 export default defineConfig({
   title: "Otoha 音羽输入法",
   description:
-    "为 Linux（Tier 1）打造的本地上下文感知中文神经整句输入法：纯 Rust Native SIMD 推理、物理断网零明文、OMP v2 + OLP + ORP 模块化生态，并开放招募 Windows / macOS 维护者。",
+    "为 Linux（Fcitx5）打造的本地上下文感知中文神经整句输入法：纯 Rust Native SIMD 推理、6-Crate 编译期零网络审计、OMP v2 + OLP + ORP 模块化生态与 AI Agent / SAE 模型定制。",
   lang: "zh-CN",
   cleanUrls: true,
   lastUpdated: true,
@@ -68,15 +68,15 @@ export default defineConfig({
       { text: "模型与评测", link: "/models/benchmarks", activeMatch: "^/models/" },
       { text: "开发者", link: "/spec/architecture", activeMatch: "^/(spec|security)/" },
       {
-        text: "v0.4.2-rc.1",
+        text: "v0.5.0-rc.1",
         items: [
           {
             text: "更新日志（Changelog）",
             link: "/changelog",
           },
           {
-            text: "GitHub Release v0.4.2-rc.1",
-            link: `${GITHUB_URL}/releases/tag/v0.4.2-rc.1`,
+            text: "GitHub Release v0.5.0-rc.1",
+            link: `${GITHUB_URL}/releases/tag/v0.5.0-rc.1`,
           },
           {
             text: "线上签名更新目录",
@@ -120,10 +120,11 @@ export default defineConfig({
       ],
       "/models/": [
         {
-          text: "模型、评测与许可",
+          text: "模型、评测与定制",
           items: [
             { text: "OtohaBench v1.5.1 实测评测", link: "/models/benchmarks" },
             { text: "模型选型与官方 .omp 卡", link: "/models/catalog" },
+            { text: "用 AI Agent + SAE 定制模型", link: "/models/sae-customization" },
             { text: "分层开源许可证指南", link: "/models/licensing" },
             { text: "核心概念与工作原理", link: "/guide/how-it-works" },
           ],
@@ -248,7 +249,7 @@ export default defineConfig({
 
     footer: {
       message:
-        "代码遵循 GPL-3.0-or-later，神经网络模型权重遵循 Apache-2.0 · Linux Tier 1 主力维护 · 推理进程 100% 本地物理断网",
+        "代码遵循 GPL-3.0-or-later，神经网络权重与 SAE 特征包遵循 Apache-2.0 · Linux Fcitx5 专注维护 · 6-Crate 编译期零网络审计",
       copyright: "Otoha 音羽输入法开源项目",
     },
   },

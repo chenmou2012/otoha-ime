@@ -9,12 +9,12 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 > 本文与仓库 [`docs/UPDATE_PROTOCOL.md`](https://github.com/sakura-madoromi/otoha-ime/blob/main/docs/UPDATE_PROTOCOL.md) 单源同步。配套 JSON Schema 见 [`schema/otoha-update-catalog.schema.json`](https://github.com/sakura-madoromi/otoha-ime/blob/main/schema/otoha-update-catalog.schema.json)。
 
 
-本规范定义 Otoha 控制面客户端（`otohactl`，包名 `crates/otoha-ctl`）与更新、公告、活跃度统计服务之间的 HTTPS 通信格式、离线验签顺序以及隐私隔离边界。协议不绑定特定云厂商，官方参考实现位于 [`services/update-server/`](https://github.com/sakura-madoromi/otoha-ime/tree/main/services/update-server)（Cloudflare Workers + D1），也可自行部署到其他 HTTPS 服务。
+本规范定义 Otoha 更新模块（`crates/otoha-updater`，装配于常驻守护进程 `otoha-runtime` 内的独立隔离 crate）与更新、公告、活跃度统计服务之间的 HTTPS 通信格式、离线验签顺序以及隐私隔离边界。协议不绑定特定云厂商，官方参考实现位于 [`services/update-server/`](https://github.com/sakura-madoromi/otoha-ime/tree/main/services/update-server)（Cloudflare Workers + D1），也可自行部署到其他 HTTPS 服务。
 
-## 1. 隐私与进程隔离约束
+## 1. 隐私与模块隔离约束
 
-1. 推理进程、输入法前端与图形面板均不直接联网。`otoha-runtime` 守护进程、`otoha-studio` 图形薄壳以及 `fcitx5-otoha` / Windows `OtohaWeasel` / macOS 前端不含 HTTP/TLS/OpenPGP 网络库，不发起直接网络连接。
-2. 首次联网必须显式同意。所有网络请求只在永不接触用户键入内容的独立控制面 `otohactl` 中发起（由系统原生定时器调用 `otohactl update tick` 或用户经 Studio / CLI 主动触发）；首次征得用户明确同意之前不发出任何请求。用户可变更新偏好保存在主配置 `config.json` 的 `updater` 节，而目录缓存、ETag、`last_verified_seq` 与 `client_id` 等运行态保存在 `updater_state.json`。
+1. **6 个核心与客户端 crate 编译期零网络**：推理核心 `otoha-rt`、会话状态机 `otoha-session`、本地持久化 `otoha-storage`、通信协议 `otoha-protocol`、命令行薄壳 `otoha-ctl` 与桌面控制面板 `otoha-studio` 均不含任何 HTTP/TLS 网络依赖（由 CI `cargo tree` 强制审计）。全仓所有联网逻辑严格收敛于独立隔离 crate `otoha-updater`。
+2. **首次联网必须显式同意**：`otoha-updater` 仅在用户显式勾选授权后才发起网络请求（由守护进程内置后台周期轮询任务或用户经 Studio / `otohactl` 主动触发），且该模块在代码依赖上与推理核心 `otoha-rt`、用户习惯学习库 `user_learning.db` 完全解耦，永不读取用户输入流或习惯库。用户可变更新偏好保存在主配置 `config.json` 的 `updater` 节，而目录缓存、ETag、`last_verified_seq` 与 `client_id` 等运行态保存在 `updater_state.json`。
 3. 只读目录与遥测接口分离。只开启「检查更新与官方公告」时，客户端只访问无设备标识的 `GET /v1/catalog`；只有用户额外开启「匿名活跃统计」后，才会每 UTC 自然日至多一次调用 `POST /v1/telemetry/heartbeat`。
 4. 遥测字段白名单与零 IP 落盘。心跳载荷仅包含可随时重置的本地随机 UUIDv4、操作系统、CPU 架构、软件版本、当前模型 ID 和更新通道；服务端拒绝多余字段，也不读取或记录客户端 IP、主机名、User-Agent 或任何打字数据。
 
@@ -54,7 +54,7 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 
 无需认证。响应带 `Cache-Control: public, max-age=300, stale-while-revalidate=600` 和 `ETag`，支持 `If-None-Match` 返回 `304 Not Modified`。响应体为已签名的 `SignedCatalogEnvelope` JSON。
 
-客户端轮询策略：用户在首次授权同意「检查更新与官方公告」后，由操作系统原生用户级定时器（Linux `systemd` `otoha-update.timer`（用户会话启动 2 分钟后首次执行、`OnUnitActiveSec=6h`）、macOS `launchd` `StartInterval=21600`、Windows Task Scheduler `\OtohaUpdater`（`PT6H`，经无黑窗 `otoha-launch.exe` 触发））定期拉起一次性进程 `otohactl update tick` 携带 `If-None-Match` 轮询目录（未变更时直接命中 `304` 零重复下载）；无需在后台常驻图形界面，用户亦可随时通过 Studio 或 `otohactl update run` 手动立即检查。匿名活跃心跳不受轮询频率影响，仍严格每 UTC 自然日至多发送 1 次。
+客户端轮询策略：用户在首次授权同意「检查更新与官方公告」后，由常驻守护进程 `otoha-runtime` 内置的 `otoha-updater` 后台周期轮询任务（每 6 小时携带 `If-None-Match` 轮询目录，未变更时直接命中 `304` 零重复下载）自动检查，无需额外的操作系统定时任务（如旧版 `otoha-update.timer`）或常驻图形界面；用户亦可随时通过 Studio 或 `otohactl update run` 手动立即检查。匿名活跃心跳不受轮询频率影响，仍严格每 UTC 自然日至多发送 1 次。
 
 ### 3.1.1 可选签名特性开关（`feature_flags`）
 
@@ -75,7 +75,7 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 `CatalogPayload` 在保持 `schema_version = 1` 不变的前提下，支持两个可选顶层节 `lexicons`（OLP v1.0，`.olp`）与 `rules`（ORP v1.0，`.orp`），随目录原文一并受离线 Ed25519 / OpenPGP 签名保护；旧版客户端自动忽略这两个字段。
 
 - **按逻辑 ID 唯一**：`lexicons.releases` 按 `lexicon_id` 唯一，`rules.releases` 按 `rule_id` 唯一，每个条目指向该逻辑包的当前官方发布版（带 SemVer `version`）。
-- **安装与自动更新策略**：用户主动安装官方 `.olp` / `.orp` 后自动启用并热挂载到 `otoha-runtime`；在用户开启 `auto_update_packs`（默认 `true`）且已同意检查更新时，后台 `otohactl update tick` 仅对**本地已安装**且兼容、未 `deprecated` 的官方 OLP / ORP 在发现更高 `version` 时自动下载校验并原子覆盖升级（保留原有启用状态与 ORP 参数覆盖）。
+- **安装与自动更新策略**：用户主动安装官方 `.olp` / `.orp` 后自动启用并热挂载到 `otoha-runtime`；在用户开启 `auto_update_packs`（默认 `true`）且已同意检查更新时，守护进程内置后台轮询仅对**本地已安装**且兼容、未 `deprecated` 的官方 OLP / ORP 在发现更高 `version` 时自动下载校验并原子覆盖升级（保留原有启用状态与 ORP 参数覆盖）。
 
 ### 3.2 `POST /v1/telemetry/heartbeat`（仅 Opt-in 用户每日至多 1 次）
 
@@ -112,11 +112,13 @@ description: "Otoha 客户端与更新服务之间的 HTTPS 通信契约、Ed255
 
 使用 `Authorization: Bearer <ADMIN_API_TOKEN>` 鉴权。返回近 `N` 天（默认 30，上限 90）的 DAU / WAU / MAU、次日（D1）/ 7 日（D7）/ 30 日（D30）留存率，以及按操作系统、软件版本与活跃模型的分布统计。
 
-## 4. 平台差异约定
+## 4. Linux 官方支持能力约定
 
-| 能力 | Windows | Linux |
-| :--- | :---: | :---: |
-| 定时 / 手动检测程序新版本与公告 | 支持（需 Opt-in） | 支持（需 Opt-in） |
-| 程序本体自动下载与 UAC 一键升级 | 支持（提示确认后提权） | 禁用（展示包管理器更新命令） |
-| 多版本 `.omp` 模型目录浏览与在线安装 | 支持（`%LOCALAPPDATA%\Otoha\models`） | 支持（`~/.local/share/otoha/models`） |
-| `.omp` 模型后台下载、热切换与一键回滚 | 支持（尊重手动钉选） | 支持（尊重手动钉选） |
+自 `v0.5.0-rc.1` 起，Otoha 官方仅维护 Linux（Fcitx5）平台：
+
+| 能力 | Linux（Fcitx5 便携安装） |
+| :--- | :---: |
+| 守护进程内置 6 小时周期 / 手动检测新版本与公告 | 支持（需用户 Opt-in） |
+| 程序本体原子槽位热升级与 5 秒健康自动回滚 | 支持（`~/.otoha/current` 槽位切换） |
+| 多版本 `.omp` / `.olp` / `.orp` 目录浏览与在线安装 | 支持（`~/.local/share/otoha/`） |
+| `.omp` 模型后台下载、热切换与一键回滚 | 支持（尊重手动钉选） |

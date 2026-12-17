@@ -58,8 +58,8 @@ otohactl doctor
 - 调整候选数、横竖排、标点顶屏、`Tab` 整句轮换与无痕隐私模式（ZDR）。
 
 <figure class="otoha-doc-figure">
-  <img src="/assets/screenshots/studio-models.png" alt="Otoha Studio 模型管理界面：官方模型库与已安装模型列表" />
-  <figcaption>Otoha Studio「模型管理」页：支持在线拉取或离线导入 .omp 模型并热切换</figcaption>
+  <img src="/assets/screenshots/studio-models.png" alt="Otoha Studio 推理引擎界面：官方模型库与已安装模型列表" />
+  <figcaption>Otoha Studio「推理引擎」页：支持在线拉取或离线导入 .omp 模型、SAE 补丁与扩展包</figcaption>
 </figure>
 
 ::: tip 关闭 Studio 窗口不影响打字
