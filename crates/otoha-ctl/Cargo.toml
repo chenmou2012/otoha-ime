@@ -1,9 +1,9 @@
 [package]
 name = "otoha-ctl"
-version = "0.4.2-rc.1"
+version = "0.5.0-rc.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Otoha 音羽输入法统一控制面、离线/在线模型管理、跨平台服务托管与更新验签工具"
+description = "Otoha 音羽输入法薄型命令行控制壳（直连本地 Unix Socket 守护进程 + Linux systemd --user 托管，零网络依赖）"
 
 [lib]
 name = "otoha_ctl"
@@ -13,43 +13,12 @@ path = "src/lib.rs"
 name = "otohactl"
 path = "src/bin/otohactl.rs"
 
-[[bin]]
-name = "otoha-launch"
-path = "src/bin/otoha_launch.rs"
-
 [dependencies]
-otoha-protocol = { path = "../otoha-protocol" }
 anyhow = "1"
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-futures-util = "0.3"
-pgp = { version = "0.21", default-features = false }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
-semver = "1"
+otoha-protocol = { path = "../otoha-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-tar = { version = "0.4", default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_System_Registry",
-    "Win32_System_Threading",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
-[dev-dependencies]
-rand = "0.8"
-rand_core = { version = "0.6", features = ["getrandom"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }

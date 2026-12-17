@@ -5,7 +5,7 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
-use super::{ServiceStatus, current_ctl_bin_string};
+use super::{DEFAULT_UPDATE_POLL_INTERVAL_SECS, ServiceStatus, current_ctl_bin_string};
 use crate::ipc;
 use anyhow::{Context, Result, bail};
 use std::{
@@ -18,14 +18,10 @@ use std::{
 
 const WORKER_SERVICE_TEMPLATE: &str =
     include_str!("../../../../packaging/systemd/otoha-worker.service");
-const UPDATE_SERVICE_TEMPLATE: &str =
-    include_str!("../../../../packaging/systemd/otoha-update.service");
-const UPDATE_TIMER_TEMPLATE: &str =
-    include_str!("../../../../packaging/systemd/otoha-update.timer");
 
 pub const WORKER_UNIT: &str = "otoha-worker.service";
-pub const UPDATE_SERVICE_UNIT: &str = "otoha-update.service";
-pub const UPDATE_TIMER_UNIT: &str = "otoha-update.timer";
+const LEGACY_UPDATE_SERVICE_UNIT: &str = "otoha-update.service";
+const LEGACY_UPDATE_TIMER_UNIT: &str = "otoha-update.timer";
 
 fn is_executable_file(path: &Path) -> bool {
     path.metadata()
@@ -270,8 +266,8 @@ pub fn query_status(runtime_online: bool) -> ServiceStatus {
         runtime_online,
         runtime_service_installed: unit_exists_anywhere(WORKER_UNIT),
         runtime_service_enabled: is_unit_enabled(WORKER_UNIT),
-        update_timer_installed: unit_exists_anywhere(UPDATE_TIMER_UNIT),
-        update_timer_enabled: is_unit_enabled(UPDATE_TIMER_UNIT),
+        background_updater_active: runtime_online,
+        update_poll_interval_secs: DEFAULT_UPDATE_POLL_INTERVAL_SECS,
         runtime_bin,
         ctl_bin: current_ctl_bin_string(),
     }
@@ -308,36 +304,38 @@ fn is_packaged_worker_bin(abs: &str) -> bool {
     )
 }
 
-fn is_packaged_ctl_bin(abs: &str) -> bool {
-    abs == "/usr/bin/otohactl"
-}
-
 fn ensure_absolute_exec(path: &Path, label: &str) -> Result<String> {
     if !path.is_absolute() || !is_executable_file(path) {
-        bail!("未找到可执行的 {label} 绝对路径（当前候选：{}）", path.display());
+        bail!(
+            "未找到可执行的 {label} 绝对路径（当前候选：{}）",
+            path.display()
+        );
     }
     Ok(path.to_string_lossy().into_owned())
 }
 
-pub fn install_services(enable_timer: bool) -> Result<String> {
+pub fn install_services() -> Result<String> {
     let runtime_bin = locate_runtime_bin()?;
     let runtime_abs = ensure_absolute_exec(&runtime_bin, "otoha-runtime")?;
-    let ctl_path = stable_otoha_current_bin("otohactl")
-        .unwrap_or_else(|| PathBuf::from(current_ctl_bin_string()));
-    let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
-
     let use_sys_worker = is_packaged_worker_bin(&runtime_abs);
-    let use_sys_ctl = is_packaged_ctl_bin(&ctl_abs);
     let worker_content = WORKER_SERVICE_TEMPLATE.replace(
         "/usr/bin/otoha-runtime",
         &escape_systemd_exec_path(&runtime_abs),
     );
-    let update_svc_content =
-        UPDATE_SERVICE_TEMPLATE.replace("/usr/bin/otohactl", &escape_systemd_exec_path(&ctl_abs));
-
     sync_user_unit(WORKER_UNIT, &worker_content, use_sys_worker)?;
-    sync_user_unit(UPDATE_SERVICE_UNIT, &update_svc_content, use_sys_ctl)?;
-    sync_user_unit(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE, use_sys_ctl)?;
+
+    // 自动清理旧版独立更新定时器（v0.5 起由 otoha-runtime 内建 6h 后台轮询替代）
+    if has_systemd_user_bus() {
+        let _ = run_systemctl(&["disable", "--now", LEGACY_UPDATE_TIMER_UNIT]);
+    }
+    if let Some(dir) = user_systemd_dir() {
+        for legacy in [LEGACY_UPDATE_TIMER_UNIT, LEGACY_UPDATE_SERVICE_UNIT] {
+            let p = dir.join(legacy);
+            if p.is_file() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
 
     if !has_systemd_user_bus() {
         return Ok("已写入用户级 systemd 单元文件（当前会话未检测到 systemd --user，跳过立即启用）".to_owned());
@@ -345,25 +343,16 @@ pub fn install_services(enable_timer: bool) -> Result<String> {
 
     run_systemctl(&["daemon-reload"])?;
     run_systemctl(&["enable", "--force", "--now", WORKER_UNIT])?;
-    if enable_timer {
-        run_systemctl(&["enable", "--force", "--now", UPDATE_TIMER_UNIT])?;
-    } else {
-        let _ = run_systemctl(&["disable", "--now", UPDATE_TIMER_UNIT]);
-    }
-    Ok(if enable_timer {
-        "已通过 systemd --user 启用 otoha-worker.service 与 otoha-update.timer".to_owned()
-    } else {
-        "已通过 systemd --user 启用 otoha-worker.service（更新定时器保持未启用直至完成授权）".to_owned()
-    })
+    Ok("已通过 systemd --user 启用 otoha-worker.service（内建 6h 后台更新轮询）".to_owned())
 }
 
 pub fn uninstall_services() -> Result<String> {
     if has_systemd_user_bus() {
-        let _ = run_systemctl(&["disable", "--now", UPDATE_TIMER_UNIT]);
+        let _ = run_systemctl(&["disable", "--now", LEGACY_UPDATE_TIMER_UNIT]);
         let _ = run_systemctl(&["disable", "--now", WORKER_UNIT]);
     }
     if let Some(dir) = user_systemd_dir() {
-        for unit in [UPDATE_TIMER_UNIT, UPDATE_SERVICE_UNIT, WORKER_UNIT] {
+        for unit in [LEGACY_UPDATE_TIMER_UNIT, LEGACY_UPDATE_SERVICE_UNIT, WORKER_UNIT] {
             let p = dir.join(unit);
             if p.is_file() {
                 let _ = fs::remove_file(p);
@@ -373,31 +362,7 @@ pub fn uninstall_services() -> Result<String> {
     if has_systemd_user_bus() {
         let _ = run_systemctl(&["daemon-reload"]);
     }
-    Ok("已停用并清理用户级 systemd 服务与定时器".to_owned())
-}
-
-pub fn sync_update_timer(enabled: bool) -> Result<String> {
-    if !has_systemd_user_bus() {
-        return Ok("当前会话未检测到 systemd --user，已跳过定时器同步".to_owned());
-    }
-    if enabled {
-        let ctl_path = stable_otoha_current_bin("otohactl")
-            .unwrap_or_else(|| PathBuf::from(current_ctl_bin_string()));
-        let ctl_abs = ensure_absolute_exec(&ctl_path, "otohactl")?;
-        let use_sys_ctl = is_packaged_ctl_bin(&ctl_abs);
-        let update_svc_content = UPDATE_SERVICE_TEMPLATE
-            .replace("/usr/bin/otohactl", &escape_systemd_exec_path(&ctl_abs));
-        sync_user_unit(UPDATE_SERVICE_UNIT, &update_svc_content, use_sys_ctl)?;
-        sync_user_unit(UPDATE_TIMER_UNIT, UPDATE_TIMER_TEMPLATE, use_sys_ctl)?;
-        run_systemctl(&["daemon-reload"])?;
-        run_systemctl(&["enable", "--force", "--now", UPDATE_TIMER_UNIT])?;
-        Ok(format!("已启用 {UPDATE_TIMER_UNIT}"))
-    } else {
-        if unit_exists_anywhere(UPDATE_TIMER_UNIT) {
-            let _ = run_systemctl(&["disable", "--now", UPDATE_TIMER_UNIT]);
-        }
-        Ok(format!("已停用 {UPDATE_TIMER_UNIT}"))
-    }
+    Ok("已停用并清理用户级 systemd 服务".to_owned())
 }
 
 /// 运行中 Fcitx5 进程的关键状态快照（供安全重启与 `otohactl doctor` 共用）。

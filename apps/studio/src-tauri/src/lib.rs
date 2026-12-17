@@ -1,4 +1,4 @@
-//! Otoha Studio Tauri 2 主后端入口：零网络依赖的纯薄 GUI 外壳，控制面逻辑统一委托 `otohactl`。
+//! Otoha Studio Tauri 2 主后端入口：零网络依赖的纯薄 GUI 外壳，直连 `otoha-runtime` 本地 Unix Socket。
 //!
 //! 许可证：GPL-3.0-or-later
 
@@ -25,11 +25,10 @@ pub fn run() {
 
             setup_tray(app)?;
 
-            // 启动阶段委托 `otohactl service ensure` 保障本地推理引擎在线，不再维护独立后台轮询循环
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = ctl::run_json(&["service", "ensure"], None).await;
+                    let _ = ctl::ensure_runtime_online().await;
                     let h2 = handle.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || sync_tray(&h2)).await;
                     let _ = handle.emit("otoha-state-changed", ());
@@ -39,7 +38,6 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 默认关闭窗口直接退出释放 WebView 内存；仅在用户开启「最小化到系统托盘」时隐藏至托盘
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && prefs::should_minimize_to_tray()
             {
@@ -55,6 +53,10 @@ pub fn run() {
             commands::list_models,
             commands::switch_model,
             commands::import_model,
+            commands::list_sae_patches,
+            commands::import_sae_patch,
+            commands::activate_sae_patch,
+            commands::remove_sae_patch,
             commands::list_lexicon_packs,
             commands::import_lexicon_pack,
             commands::download_lexicon_pack,
@@ -94,8 +96,7 @@ pub fn run() {
             commands::rollback_previous_model,
             commands::unpin_model,
             commands::download_app_update,
-            commands::apply_windows_app_update,
-            commands::launch_windows_uninstaller,
+            commands::apply_app_update,
             commands::dismiss_announcement,
             commands::open_external_url,
             commands::save_share_card_file,
@@ -109,12 +110,5 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("构建 Otoha Studio 桌面应用失败")
-        .run(|app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                tray::show_main_window(app);
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
-        });
+        .run(|_app, _event| {});
 }
