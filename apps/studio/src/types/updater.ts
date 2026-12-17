@@ -1,4 +1,4 @@
-/** 与 crates/otoha-ctl/src/updater/types.rs 严格对齐的更新、多版本目录与遥测类型定义。 */
+/** 与 crates/otoha-updater/src/types.rs 严格对齐的更新、多版本目录与遥测类型定义。 */
 
 export interface MirrorUrl {
   name: string;
@@ -116,15 +116,6 @@ export interface AnnouncementEntry {
   dismissible: boolean;
 }
 
-export interface ShortLexiconOnlyFlag {
-  enabled: boolean;
-  max_chars?: number;
-}
-
-export interface CatalogFeatureFlags {
-  short_lexicon_only?: ShortLexiconOnlyFlag | null;
-}
-
 export interface CatalogPayload {
   schema_version: number;
   catalog_seq: number;
@@ -146,7 +137,7 @@ export interface CatalogPayload {
     releases: RuleReleaseEntry[];
   };
   announcements: AnnouncementEntry[];
-  feature_flags?: CatalogFeatureFlags;
+  feature_flags?: Record<string, unknown> | null;
 }
 
 export interface HeartbeatPayload {
@@ -214,10 +205,11 @@ export interface UpdaterSettingsPatch {
 
 export interface UpdaterStateSnapshot {
   app_version: string;
-  os: "windows" | "linux" | "macos" | string;
+  os: "linux" | string;
   arch: string;
   can_auto_update_app: boolean;
-  can_uninstall_from_studio: boolean;
+  background_poller_active: boolean;
+  poll_interval_secs: number;
   endpoint_configured: boolean;
   effective_endpoint: string;
   checking: boolean;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 词库与短语页：提供自定义短语、自动学习词条管理、快捷工具与内置经典词库详情。 */
+/** 词库与短语页：专注管理自定义短语、内置输入快捷工具与本地自学习短语。 */
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
@@ -17,10 +17,8 @@ import {
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
-import ExtensionPacksSection from "../components/lexicon/ExtensionPacksSection.vue";
+import { INFERENCE_CENTER_TITLE } from "../composables/navigation";
 import type {
-  InstalledLexiconPack,
-  InstalledRulePack,
   LearnedEntry,
   LearningStatus,
   LexiconInfo,
@@ -28,7 +26,6 @@ import type {
   ToolsConfig,
   UserPhrase,
 } from "../types/runtime";
-import type { UpdateProgressEvent, UpdaterStateSnapshot } from "../types/updater";
 
 const props = defineProps<{
   config: RuntimeConfig | null;
@@ -39,42 +36,23 @@ const props = defineProps<{
   learnedTotal: number;
   learnedPrivacyBlocked: boolean;
   loadingLearned: boolean;
-  lexiconPacks: InstalledLexiconPack[];
-  rulePacks: InstalledRulePack[];
-  loadingPacks: boolean;
-  updaterState: UpdaterStateSnapshot | null;
-  updateProgress: UpdateProgressEvent | null;
-  checkingUpdates: boolean;
-  activeSection?: "phrases" | "learned" | "packs";
+  activeSection?: "phrases" | "learned";
   saving: boolean;
   online: boolean;
 }>();
 
 const emit = defineEmits<{
-  (e: "update:active-section", section: "phrases" | "learned" | "packs"): void;
+  (e: "update:active-section", section: "phrases" | "learned"): void;
   (e: "update-tools", tools: ToolsConfig): void;
   (e: "save-phrases", phrases: UserPhrase[]): void;
   (e: "import-phrases", rawText: string, merge: boolean): void;
   (e: "refresh-learned", query: string): void;
   (e: "forget-learned", pinyinKey: string, word: string, query: string): void;
   (e: "clear-learning", includeStats: boolean): void;
-  (e: "refresh-packs"): void;
-  (e: "check-updates"): void;
-  (e: "import-lexicon", sourcePath: string, autoEnable: boolean): void;
-  (e: "download-lexicon", lexiconId: string, autoEnable: boolean): void;
-  (e: "remove-lexicon", lexiconId: string): void;
-  (e: "toggle-lexicon", lexiconId: string, enabled: boolean): void;
-  (e: "move-lexicon", lexiconId: string, direction: "up" | "down"): void;
-  (e: "import-rule", sourcePath: string, autoEnable: boolean): void;
-  (e: "download-rule", ruleId: string, autoEnable: boolean): void;
-  (e: "remove-rule", ruleId: string): void;
-  (e: "toggle-rule", ruleId: string, enabled: boolean): void;
-  (e: "move-rule", ruleId: string, direction: "up" | "down"): void;
-  (e: "save-rule-settings", ruleId: string, values: Record<string, unknown>): void;
   (e: "notify", message: string): void;
 }>();
 
-const section = ref<"phrases" | "learned" | "packs">(props.activeSection ?? "phrases");
+const section = ref<"phrases" | "learned">(props.activeSection ?? "phrases");
 watch(
   () => props.activeSection,
   (next) => {
@@ -82,19 +60,16 @@ watch(
   },
 );
 
-const SECTION_OPTIONS: { value: "phrases" | "learned" | "packs"; label: string }[] = [
-  { value: "phrases", label: "自定义短语" },
-  { value: "learned", label: "自动学习词条" },
-  { value: "packs", label: "扩展词库与规则" },
+const SECTION_OPTIONS: { value: "phrases" | "learned"; label: string }[] = [
+  { value: "phrases", label: "自定义短语与工具" },
+  { value: "learned", label: "自学习短语" },
 ];
 
-function switchSection(next: "phrases" | "learned" | "packs") {
+function switchSection(next: "phrases" | "learned") {
   section.value = next;
   emit("update:active-section", next);
   if (next === "learned") {
     emit("refresh-learned", learnedQuery.value);
-  } else if (next === "packs") {
-    emit("refresh-packs");
   }
 }
 
@@ -368,7 +343,7 @@ function submitImport() {
       <div>
         <h1 class="text-[18px] font-bold tracking-tight text-text">词库与短语</h1>
         <p class="mt-0.5 text-xs text-text-muted">
-          管理个人自定义短语、本地自动学习词条与输入快捷工具，经典词库随模型自动加载
+          管理个人自定义短语、内置输入快捷工具与本地自学习短语
         </p>
       </div>
       <SegmentedControl
@@ -377,33 +352,6 @@ function submitImport() {
         @update:model-value="(v) => switchSection(v)"
       />
     </div>
-
-    <!-- 官方扩展词库包（OLP）与规则包（ORP）管理 -->
-    <ExtensionPacksSection
-      v-if="section === 'packs'"
-      :config="config"
-      :lexicon-packs="lexiconPacks"
-      :rule-packs="rulePacks"
-      :updater-state="updaterState"
-      :update-progress="updateProgress"
-      :checking-updates="checkingUpdates"
-      :loading-packs="loadingPacks"
-      :saving="saving"
-      :online="online"
-      @refresh-packs="emit('refresh-packs')"
-      @check-updates="emit('check-updates')"
-      @import-lexicon="(p, en) => emit('import-lexicon', p, en)"
-      @download-lexicon="(id, en) => emit('download-lexicon', id, en)"
-      @remove-lexicon="(id) => emit('remove-lexicon', id)"
-      @toggle-lexicon="(id, en) => emit('toggle-lexicon', id, en)"
-      @move-lexicon="(id, dir) => emit('move-lexicon', id, dir)"
-      @import-rule="(p, en) => emit('import-rule', p, en)"
-      @download-rule="(id, en) => emit('download-rule', id, en)"
-      @remove-rule="(id) => emit('remove-rule', id)"
-      @toggle-rule="(id, en) => emit('toggle-rule', id, en)"
-      @move-rule="(id, dir) => emit('move-rule', id, dir)"
-      @save-rule-settings="(id, vals) => emit('save-rule-settings', id, vals)"
-    />
 
     <!-- 自动学习词条管理 -->
     <section v-if="section === 'learned'" class="panel-surface overflow-hidden">
@@ -789,7 +737,7 @@ function submitImport() {
         </div>
       </div>
       <div v-else class="px-4 py-5 text-center text-xs text-text-muted">
-        经典词库随 .omp 模型包一同加载，请先前往「模型管理」下载或导入模型。
+        经典词库随 .omp 模型包一同加载，请先前往「{{ INFERENCE_CENTER_TITLE }}」下载或导入模型。
       </div>
     </DisclosureSection>
     </template>

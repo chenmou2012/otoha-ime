@@ -6,7 +6,12 @@ import { Moon, PanelLeftClose, PanelLeftOpen, RotateCw, Search, Sun } from "luci
 import { isTauriEnv } from "./composables/useApi";
 import { useTheme } from "./composables/useTheme";
 import { useDashboardLayout } from "./composables/useDashboardLayout";
-import { ALL_NAV_ITEMS, SCHEME_LABELS, type NavTab } from "./composables/navigation";
+import {
+  ALL_NAV_ITEMS,
+  INFERENCE_CENTER_TITLE,
+  SCHEME_LABELS,
+  type NavTab,
+} from "./composables/navigation";
 import { useRuntimeStore } from "./composables/useRuntimeStore";
 import { useUpdaterStore } from "./composables/useUpdaterStore";
 import AppSidebar from "./components/layout/AppSidebar.vue";
@@ -33,7 +38,8 @@ const {
 } = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
-const lexiconSection = ref<"phrases" | "learned" | "packs">("phrases");
+const lexiconSection = ref<"phrases" | "learned">("phrases");
+const inferenceSection = ref<"omp" | "olp" | "orp">("omp");
 const sidebarCollapsed = ref(false);
 const paletteOpen = ref(false);
 const savingCount = ref(0);
@@ -120,10 +126,10 @@ function handleSelectTab(tab: NavTab) {
   else if (tab === "lexicon") {
     void runtime.refreshPhrases();
     void runtime.refreshLearnedEntries();
-    void runtime.refreshExtensionPacks();
-    void updater.refreshUpdater();
   } else if (tab === "models") {
     void runtime.refreshModels();
+    void runtime.refreshSaePatches();
+    void runtime.refreshExtensionPacks();
     void updater.refreshUpdater();
   } else if (tab === "preferences") {
     void runtime.refreshCore();
@@ -138,16 +144,45 @@ function openLearnedTab() {
   handleSelectTab("lexicon");
 }
 
+function openInferenceSection(sec: "omp" | "olp" | "orp") {
+  inferenceSection.value = sec;
+  handleSelectTab("models");
+}
+
 const paletteCommands = computed<PaletteCommand[]>(() => {
   const cmds: PaletteCommand[] = ALL_NAV_ITEMS.map((item) => ({
     id: `nav:${item.id}`,
     group: "页面",
     label: item.label,
     hint: `/${item.code}`,
-    keywords: `${item.id} ${item.code} ${item.group}`,
+    keywords:
+      item.id === "models"
+        ? `${item.id} ${item.code} ${item.group} omp sae patch 模型 补丁 推理`
+        : `${item.id} ${item.code} ${item.group}`,
     active: activeTab.value === item.id,
     run: () => handleSelectTab(item.id),
   }));
+
+  cmds.push(
+    {
+      id: "nav:inference-olp",
+      group: "页面",
+      label: `${INFERENCE_CENTER_TITLE} · 扩展词库包（OLP）`,
+      hint: "/olp",
+      keywords: "olp lexicon pack 词库 扩展包",
+      active: activeTab.value === "models" && inferenceSection.value === "olp",
+      run: () => openInferenceSection("olp"),
+    },
+    {
+      id: "nav:inference-orp",
+      group: "页面",
+      label: `${INFERENCE_CENTER_TITLE} · 规则扩展包（ORP）`,
+      hint: "/orp",
+      keywords: "orp rule pack rhai 规则 扩展包",
+      active: activeTab.value === "models" && inferenceSection.value === "orp",
+      run: () => openInferenceSection("orp"),
+    },
+  );
 
   if (runtime.online.value) {
     for (const [id, label] of Object.entries(SCHEME_LABELS)) {
@@ -306,6 +341,9 @@ onMounted(async () => {
           void runtime.refreshStats();
         } else if (activeTab.value === "lexicon") {
           void runtime.refreshLearnedEntries();
+        } else if (activeTab.value === "models") {
+          void runtime.refreshSaePatches();
+          void runtime.refreshExtensionPacks();
         } else if (activeTab.value === "preferences") {
           void runtime.refreshAppModes();
           void runtime.refreshTraceStatus();
@@ -531,12 +569,6 @@ onBeforeUnmount(() => {
             :learned-total="runtime.learnedTotal.value"
             :learned-privacy-blocked="runtime.learnedPrivacyBlocked.value"
             :loading-learned="runtime.loadingLearned.value"
-            :lexicon-packs="runtime.lexiconPacks.value"
-            :rule-packs="runtime.rulePacks.value"
-            :loading-packs="runtime.loadingPacks.value"
-            :updater-state="updater.updaterState.value"
-            :update-progress="updater.updateProgress.value"
-            :checking-updates="updater.checkingUpdates.value"
             :active-section="lexiconSection"
             :saving="saving"
             :online="runtime.online.value"
@@ -549,7 +581,43 @@ onBeforeUnmount(() => {
               (pk, w, q) => runtime.handleForgetLearnedEntry(pk, w, q)
             "
             @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
+            @notify="notify"
+          />
+
+          <ModelsView
+            v-else-if="activeTab === 'models'"
+            :active-section="inferenceSection"
+            :models="runtime.models.value"
+            :active-model-id="runtime.activeModelId.value"
+            :model-ready="runtime.modelReady.value"
+            :runtime-version="runtime.status.value?.runtime_version ?? '0.5.0-rc.1'"
+            :config="runtime.config.value"
+            :sae-patches="runtime.saePatches.value"
+            :loading-sae-patches="runtime.loadingSaePatches.value"
+            :lexicon-packs="runtime.lexiconPacks.value"
+            :rule-packs="runtime.rulePacks.value"
+            :loading-packs="runtime.loadingPacks.value"
+            :updater-state="updater.updaterState.value"
+            :update-progress="updater.updateProgress.value"
+            :checking-updates="updater.checkingUpdates.value"
+            :loading="runtime.loadingModels.value"
+            :saving="saving"
+            :online="runtime.online.value"
+            @update:active-section="(s) => (inferenceSection = s)"
+            @refresh="runtime.refreshModels"
+            @refresh-sae-patches="() => runtime.refreshSaePatches()"
             @refresh-packs="runtime.refreshExtensionPacks"
+            @switch-model="runtime.handleSwitchModel"
+            @import-model="runtime.handleImportModel"
+            @import-sae-patch="(mid, p, act) => runtime.handleImportSaePatch(mid, p, act)"
+            @activate-sae-patch="(mid, pid) => runtime.handleActivateSaePatch(mid, pid)"
+            @remove-sae-patch="(mid, pid) => runtime.handleRemoveSaePatch(mid, pid)"
+            @patch-config="
+              (p) => runtime.patchConfig(p, '解码参数已实时生效')
+            "
+            @download-model="updater.handleDownloadOnlineModel"
+            @rollback-model="updater.handleRollbackModel"
+            @unpin-model="updater.handleUnpinModel"
             @check-updates="updater.handleCheckUpdates"
             @import-lexicon="(p, en) => runtime.handleImportLexiconPack(p, en)"
             @download-lexicon="(id, en) => runtime.handleDownloadLexiconPack(id, en)"
@@ -562,39 +630,6 @@ onBeforeUnmount(() => {
             @toggle-rule="(id, en) => runtime.handleToggleRulePack(id, en)"
             @move-rule="(id, dir) => runtime.handleMoveRulePack(id, dir)"
             @save-rule-settings="(id, vals) => runtime.handleSaveRulePackSettings(id, vals)"
-            @notify="notify"
-          />
-
-          <ModelsView
-            v-else-if="activeTab === 'models'"
-            :models="runtime.models.value"
-            :active-model-id="runtime.activeModelId.value"
-            :active-backend="runtime.status.value?.inference_backend ?? runtime.config.value?.effective_inference_backend ?? ''"
-            :model-ready="runtime.modelReady.value"
-            :runtime-version="runtime.status.value?.runtime_version ?? '0.4.2-rc.1'"
-            :config="runtime.config.value"
-            :updater-state="updater.updaterState.value"
-            :update-progress="updater.updateProgress.value"
-            :checking-updates="updater.checkingUpdates.value"
-            :loading="runtime.loadingModels.value"
-            :saving="saving"
-            :online="runtime.online.value"
-            @refresh="runtime.refreshModels"
-            @switch-model="runtime.handleSwitchModel"
-            @import-model="runtime.handleImportModel"
-            @patch-config="
-              (p) =>
-                runtime.patchConfig(
-                  p,
-                  p.inference_backend !== undefined
-                    ? `推理后端已切换为 ${p.inference_backend === 'ort' ? 'ONNX Runtime' : '原生 Rust SIMD'}`
-                    : '解码参数已实时生效',
-                )
-            "
-            @download-model="updater.handleDownloadOnlineModel"
-            @rollback-model="updater.handleRollbackModel"
-            @unpin-model="updater.handleUnpinModel"
-            @check-updates="updater.handleCheckUpdates"
           />
 
           <PreferencesView
@@ -668,8 +703,7 @@ onBeforeUnmount(() => {
             @patch-settings="updater.handlePatchUpdaterSettings"
             @reset-telemetry-id="updater.handleResetTelemetryId"
             @download-app="updater.handleDownloadAppUpdate"
-            @apply-windows-update="updater.handleApplyWindowsUpdate"
-            @launch-windows-uninstall="updater.handleLaunchWindowsUninstall"
+            @apply-app-update="updater.handleApplyAppUpdate"
             @open-url="updater.handleOpenExternalUrl"
             @notify="notify"
           />
@@ -701,12 +735,12 @@ onBeforeUnmount(() => {
             }}</span>
           </span>
           <span v-else-if="runtime.online.value && !runtime.modelReady.value" class="truncate text-warning">
-            尚未加载模型（请在「模型管理」中导入或下载）
+            尚未加载模型（请在「{{ INFERENCE_CENTER_TITLE }}」中导入或下载）
           </span>
           <span v-else class="text-error">后台推理服务离线</span>
         </div>
         <span class="mono-num shrink-0">
-          {{ runtime.online.value ? `本地引擎 v${runtime.status.value?.runtime_version ?? "0.4.2-rc.1"}` : "离线" }}
+          {{ runtime.online.value ? `本地引擎 v${runtime.status.value?.runtime_version ?? "0.5.0-rc.1"}` : "离线" }}
         </span>
       </footer>
     </div>

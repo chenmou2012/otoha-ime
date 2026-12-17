@@ -55,7 +55,7 @@ const bars = computed(() => {
 
     <div class="px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between text-[11px] text-text-muted">
-        <span>单次 ONNX 延迟分布（ms）</span>
+        <span>单次神经推理延迟分布（ms）</span>
         <span>P99 {{ overview.p99_latency_ms.toFixed(1) }}ms · AVG {{ overview.avg_latency_ms.toFixed(1) }}ms</span>
       </div>
       <div class="flex h-24 items-end gap-1 border-b border-border pb-1">

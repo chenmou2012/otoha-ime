@@ -26,6 +26,8 @@ export interface NavItem {
   icon: typeof LayoutDashboard;
 }
 
+export const INFERENCE_CENTER_TITLE = "推理引擎";
+
 export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "概览",
@@ -38,7 +40,7 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { id: "schemes", label: "输入方案", code: "pinyin", group: "输入设置", icon: Keyboard },
       { id: "lexicon", label: "词库与短语", code: "olex", group: "输入设置", icon: BookOpen },
-      { id: "models", label: "模型管理", code: "onnx", group: "输入设置", icon: Cpu },
+      { id: "models", label: INFERENCE_CENTER_TITLE, code: "omp", group: "输入设置", icon: Cpu },
       { id: "preferences", label: "手感与隐私", code: "cfg", group: "输入设置", icon: SlidersHorizontal },
     ],
   },

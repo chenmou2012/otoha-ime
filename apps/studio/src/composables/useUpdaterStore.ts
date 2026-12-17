@@ -207,25 +207,13 @@ export function useUpdaterStore(deps: UpdaterStoreDeps) {
     }
   }
 
-  async function handleApplyWindowsUpdate(version: string) {
+  async function handleApplyAppUpdate(version: string) {
     saving.value = true;
     try {
-      const res = await api.applyWindowsAppUpdate(version);
-      notify(res.message || "正在启动升级向导...");
+      const res = await api.applyAppUpdate(version);
+      notify(res.message || "正在应用升级并重启...");
     } catch (e) {
-      notify(`启动升级失败：${String(e)}`);
-    } finally {
-      saving.value = false;
-    }
-  }
-
-  async function handleLaunchWindowsUninstall() {
-    saving.value = true;
-    try {
-      const res = await api.launchWindowsUninstaller();
-      notify(res.message || "正在启动卸载向导...");
-    } catch (e) {
-      notify(`启动卸载失败：${String(e)}`);
+      notify(`应用升级失败：${String(e)}`);
     } finally {
       saving.value = false;
     }
@@ -265,8 +253,7 @@ export function useUpdaterStore(deps: UpdaterStoreDeps) {
     handleRollbackModel,
     handleUnpinModel,
     handleDownloadAppUpdate,
-    handleApplyWindowsUpdate,
-    handleLaunchWindowsUninstall,
+    handleApplyAppUpdate,
     handleDismissAnnouncement,
     handleOpenExternalUrl,
   };

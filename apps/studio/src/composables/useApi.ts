@@ -7,6 +7,7 @@ import type {
   DoublePinyinDef,
   InstalledLexiconPack,
   InstalledRulePack,
+  InstalledSaePatch,
   LearnedEntry,
   LearningStatus,
   ModelInfo,
@@ -34,6 +35,7 @@ export interface StudioSnapshotPayload {
   status: StatusPayload | null;
   config: { config_version: number; config: RuntimeConfig; model_id?: string } | null;
   models: { active_model_id: string; models: ModelInfo[] } | null;
+  sae_patches?: { ok: boolean; patches: InstalledSaePatch[] } | null;
   lexicon_packs?: { ok: boolean; packs: InstalledLexiconPack[] } | null;
   rule_packs?: { ok: boolean; packs: InstalledRulePack[] } | null;
   schemes: { ok: boolean; active_scheme: string; schemes: SchemeMeta[] } | null;
@@ -72,6 +74,36 @@ export const api = {
       "import_model",
       { sourcePath },
     ),
+  listSaePatches: (modelId?: string | null) =>
+    call<{ ok: boolean; patches: InstalledSaePatch[]; error?: string }>("list_sae_patches", {
+      modelId: modelId ?? null,
+    }),
+  importSaePatch: (modelId: string, sourcePath: string, autoActivate = true) =>
+    call<{
+      ok: boolean;
+      patch?: InstalledSaePatch;
+      patches?: InstalledSaePatch[];
+      error?: string;
+    }>("import_sae_patch", {
+      modelId,
+      sourcePath,
+      autoActivate,
+    }),
+  activateSaePatch: (modelId: string, patchId: string | null) =>
+    call<{
+      ok: boolean;
+      model_id?: string;
+      active_patch_id?: string | null;
+      patches?: InstalledSaePatch[];
+      error?: string;
+    }>("activate_sae_patch", { modelId, patchId }),
+  removeSaePatch: (modelId: string, patchId: string) =>
+    call<{
+      ok: boolean;
+      removed?: boolean;
+      patches?: InstalledSaePatch[];
+      error?: string;
+    }>("remove_sae_patch", { modelId, patchId }),
   listLexiconPacks: () =>
     call<{ ok: boolean; packs: InstalledLexiconPack[] }>("list_lexicon_packs"),
   importLexiconPack: (sourcePath: string, autoEnable = true) =>
@@ -186,10 +218,8 @@ export const api = {
   unpinModel: () => call<UpdaterStateSnapshot>("unpin_model"),
   downloadAppUpdate: (version: string) =>
     call<UpdaterStateSnapshot>("download_app_update", { version }),
-  applyWindowsAppUpdate: (version: string) =>
-    call<{ ok: boolean; message?: string }>("apply_windows_app_update", { version }),
-  launchWindowsUninstaller: () =>
-    call<{ ok: boolean; message?: string }>("launch_windows_uninstaller"),
+  applyAppUpdate: (version: string) =>
+    call<{ ok: boolean; message?: string }>("apply_app_update", { version }),
   dismissAnnouncement: (id: string) =>
     call<UpdaterStateSnapshot>("dismiss_announcement", { id }),
   openExternalUrl: (url: string) =>

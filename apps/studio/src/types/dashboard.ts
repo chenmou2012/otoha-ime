@@ -48,8 +48,8 @@ export interface ServiceStatusSnapshot {
   runtime_online: boolean;
   runtime_service_installed: boolean;
   runtime_service_enabled: boolean;
-  update_timer_installed: boolean;
-  update_timer_enabled: boolean;
+  background_updater_active: boolean;
+  update_poll_interval_secs: number;
   runtime_bin: string;
   ctl_bin: string;
 }

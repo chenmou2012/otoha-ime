@@ -9,6 +9,7 @@ import type {
   DoublePinyinDef,
   InstalledLexiconPack,
   InstalledRulePack,
+  InstalledSaePatch,
   LearnedEntry,
   LearningStatus,
   ModelInfo,
@@ -41,6 +42,8 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   const loadingTrace = ref(false);
   const models = ref<ModelInfo[]>([]);
   const activeModelId = ref("");
+  const saePatches = ref<InstalledSaePatch[]>([]);
+  const loadingSaePatches = ref(false);
   const lexiconPacks = ref<InstalledLexiconPack[]>([]);
   const rulePacks = ref<InstalledRulePack[]>([]);
   const loadingPacks = ref(false);
@@ -84,6 +87,9 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     if (snap.models) {
       activeModelId.value = snap.models.active_model_id || activeModelId.value;
       models.value = snap.models.models ?? [];
+    }
+    if (snap.sae_patches?.patches) {
+      saePatches.value = snap.sae_patches.patches;
     }
     if (snap.lexicon_packs?.packs) {
       lexiconPacks.value = snap.lexicon_packs.packs;
@@ -402,6 +408,93 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       // 忽略瞬时失败
     } finally {
       loadingModels.value = false;
+    }
+  }
+
+  async function refreshSaePatches(modelId?: string | null) {
+    if (!online.value) return;
+    loadingSaePatches.value = true;
+    try {
+      const res = await api.listSaePatches(modelId);
+      if (res.ok) {
+        saePatches.value = res.patches ?? [];
+      }
+    } catch {
+      // 忽略瞬时失败
+    } finally {
+      loadingSaePatches.value = false;
+    }
+  }
+
+  async function handleImportSaePatch(
+    modelId: string,
+    sourcePath: string,
+    autoActivate = true,
+  ) {
+    const clean = sourcePath.trim();
+    if (!clean) return;
+    saving.value = true;
+    try {
+      const res = await api.importSaePatch(modelId, clean, autoActivate);
+      if (res.ok) {
+        if (res.patches) saePatches.value = res.patches;
+        await refreshCore();
+        await refreshSaePatches();
+        const label = res.patch?.patch_name || res.patch?.patch_id || "SAE 补丁";
+        notify(
+          autoActivate
+            ? `已导入并挂载补丁「${label}」（仅绑定模型 ${modelId}）`
+            : `已导入补丁「${label}」（仅绑定模型 ${modelId}）`,
+        );
+      } else {
+        notify(res.error || "SAE 补丁校验失败");
+      }
+    } catch (e) {
+      notify(`导入 SAE 补丁失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleActivateSaePatch(modelId: string, patchId: string | null) {
+    saving.value = true;
+    try {
+      const res = await api.activateSaePatch(modelId, patchId);
+      if (res.ok) {
+        if (res.patches) saePatches.value = res.patches;
+        await refreshCore();
+        await refreshSaePatches();
+        notify(
+          patchId
+            ? `已为模型 ${modelId} 挂载 SAE 补丁：${patchId}`
+            : `已停用模型 ${modelId} 的 SAE 特征补丁`,
+        );
+      } else {
+        notify(res.error || "切换 SAE 补丁失败");
+      }
+    } catch (e) {
+      notify(`切换 SAE 补丁失败：${String(e)}`);
+    } finally {
+      saving.value = false;
+    }
+  }
+
+  async function handleRemoveSaePatch(modelId: string, patchId: string) {
+    saving.value = true;
+    try {
+      const res = await api.removeSaePatch(modelId, patchId);
+      if (res.ok) {
+        if (res.patches) saePatches.value = res.patches;
+        await refreshCore();
+        await refreshSaePatches();
+        notify(`已删除模型 ${modelId} 的外挂 SAE 补丁：${patchId}`);
+      } else {
+        notify(res.error || "删除 SAE 补丁失败");
+      }
+    } catch (e) {
+      notify(`删除 SAE 补丁失败：${String(e)}`);
+    } finally {
+      saving.value = false;
     }
   }
 
@@ -732,6 +825,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) {
         await refreshCore();
         await refreshModels();
+        await refreshSaePatches();
         notify(`已切换模型：${modelId}`);
       } else {
         notify(res.error || "模型切换失败");
@@ -750,6 +844,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
       if (res.ok) {
         await refreshCore();
         await refreshModels();
+        await refreshSaePatches();
         notify(
           res.auto_activated
             ? `已导入并热激活模型包：${res.model_id ?? ""}`
@@ -839,6 +934,8 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     loadingTrace,
     models,
     activeModelId,
+    saePatches,
+    loadingSaePatches,
     lexiconPacks,
     rulePacks,
     loadingPacks,
@@ -871,6 +968,10 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     handleClearTraceData,
     handleOpenTraceDir,
     refreshModels,
+    refreshSaePatches,
+    handleImportSaePatch,
+    handleActivateSaePatch,
+    handleRemoveSaePatch,
     refreshExtensionPacks,
     handleImportLexiconPack,
     handleDownloadLexiconPack,

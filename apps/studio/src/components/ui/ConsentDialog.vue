@@ -63,14 +63,14 @@ function submitOffline() {
 
       <div class="space-y-3.5 px-5 py-4 text-xs leading-relaxed text-text-secondary">
         <p class="rounded-[6px] border border-signal/35 bg-signal-bg px-3.5 py-2.5 text-xs text-text">
-          打字推理引擎与输入法前端本身<strong>永不联网</strong>，也不会采集任何输入的文字。以下开关仅控制独立控制面 <code class="font-mono">otohactl</code> 的更新检测与可选统计。
+          核心打字推理库与输入法前端本身<strong>永不联网</strong>，也不会采集任何输入的文字。以下开关仅控制守护进程内独立隔离的更新模块（<code class="font-mono">otoha-updater</code>）的更新检测与可选统计。
         </p>
 
         <p
           v-if="props.modelReady === false"
           class="rounded-[6px] border border-primary/35 bg-primary-bg px-3.5 py-2.5 text-xs text-text"
         >
-          检测到本地尚未安装神经模型包（<code class="font-mono">.omp</code>）。保持前两项开启并点击确认，将立即从签名官方源下载并激活推荐模型（约 59 MiB）；若选择完全离线，稍后也可导入本地模型文件。
+          检测到本地尚未安装神经模型包（<code class="font-mono">.omp</code>）。保持前两项开启并点击确认，将立即从签名官方源下载并激活推荐模型（约 55 MiB）；若选择完全离线，稍后也可导入本地模型文件。
         </p>
 
         <div class="divide-y divide-border-subtle rounded-[6px] border border-border bg-bg-sunken/40">
@@ -135,10 +135,10 @@ function submitOffline() {
             class="mt-2 overflow-x-auto rounded-[6px] border border-border bg-bg-sunken p-2.5 font-mono text-[11px] text-text-secondary"
           >{
   "client_id": "&lt;本地可重置随机 UUID&gt;",
-  "os": "windows | linux | macos",
+  "os": "linux",
   "arch": "x86_64 | aarch64",
-  "app_version": "0.4.2-rc.1",
-  "model_id": "otoha-20261202y",
+  "app_version": "0.5.0-rc.1",
+  "model_id": "otoha-v2-flash-1217-w4dec-i8",
   "channel": "stable"
 }</pre>
         </div>

@@ -10,6 +10,7 @@ export {
   type BracePunctMode,
   type ConfigPatch,
   type DoublePinyinDef,
+  type InstalledSaePatch,
   type KeyCapMeta,
   type LearnedEntry,
   type LearningStatus,
@@ -56,7 +57,6 @@ export interface StatusPayload {
   vocabulary_version: string;
   format_version: number;
   step: number;
-  inference_backend?: "native" | "ort" | string;
   enabled: boolean;
   input_scheme: string;
   scheme_uses_semicolon: boolean;

@@ -105,14 +105,6 @@ export type TraceStatus = { enabled: boolean, active: boolean, paused_by_privacy
 
 export type RuntimeConfig = { enabled: boolean, active_model_id: string, 
 /**
- * 神经推理后端偏好：`native`（默认，纯 Rust SIMD 原生后端）或 `ort`（ONNX Runtime）。
- */
-inference_backend: string, 
-/**
- * 派生只读字段：当前实际运行中的推理后端名称（`"native"`、`"ort"` 或待机空串）。
- */
-effective_inference_backend: string, 
-/**
  * 当前活跃输入方案：`full_pinyin` | `flypy` | `zrm` | `mspy` | `sogou` | `abc` | `ziguang` | `jiajia` | `custom`
  */
 input_scheme: string, 
@@ -253,11 +245,15 @@ enabled_rule_packs: Array<string>,
  */
 rule_pack_settings: Record<string, Record<string, unknown>>, 
 /**
- * 在线更新与遥测用户偏好（`otoha-runtime` 仅存储不联网，由 `otohactl` 消费）。
+ * 每个 OMP 模型独立的活跃 SAE 稀疏特征补丁选择（`model_id -> patch_id`；`"__none__"` 表示禁用，`"__embedded__"` 表示使用模型内嵌补丁）。
+ */
+active_sae_patches: Record<string, string>, 
+/**
+ * 在线更新与遥测用户偏好（由守护进程内置 `otoha-updater` 消费）。
  */
 updater: UpdaterConfig, };
 
-export type ConfigPatch = { enabled?: boolean, inference_backend?: string, input_scheme?: string, beam_width?: number, beam_prune_gap?: number, beam_prune_gap_auto?: boolean, max_segmentation_paths?: number, second_sentence_margin?: number, second_sentence_margin_auto?: boolean, max_word_candidates?: number, partial_completion_enabled?: boolean, abbr_pinyin_enabled?: boolean, sentence_cycle_key?: "tab" | "grave" | "off", sentence_cycle_diff_badge?: boolean, sentence_cycle_hint_margin?: number, sentence_cycle_hint_delay_ms?: number, traditional_chinese?: boolean, punct_auto_commit?: boolean, punct_auto_commit_keys?: Array<string>, smart_number_punct?: boolean, comma_period_paging?: boolean, select_char_brackets?: boolean, brace_punct_mode?: BracePunctMode, candidate_nav_mode?: "horizontal" | "vertical", candidate_page_size?: number, inline_preedit?: boolean, candidate_underline?: boolean, tools_enabled?: ToolsConfig, stats_enabled?: boolean, learning_enabled?: boolean, context_disambiguation_enabled?: boolean, privacy_mode?: boolean, auto_app_mode_enabled?: boolean, app_mode_overrides?: Record<string, "zh" | "en">, excluded_apps?: Array<string>, stats_excluded_apps?: Array<string>, trace_capture?: TraceCaptureConfigPatch, enabled_lexicon_packs?: Array<string>, enabled_rule_packs?: Array<string>, rule_pack_settings?: Record<string, Record<string, unknown>>, updater?: UpdaterConfigPatch, };
+export type ConfigPatch = { enabled?: boolean, input_scheme?: string, beam_width?: number, beam_prune_gap?: number, beam_prune_gap_auto?: boolean, max_segmentation_paths?: number, second_sentence_margin?: number, second_sentence_margin_auto?: boolean, max_word_candidates?: number, partial_completion_enabled?: boolean, abbr_pinyin_enabled?: boolean, sentence_cycle_key?: "tab" | "grave" | "off", sentence_cycle_diff_badge?: boolean, sentence_cycle_hint_margin?: number, sentence_cycle_hint_delay_ms?: number, traditional_chinese?: boolean, punct_auto_commit?: boolean, punct_auto_commit_keys?: Array<string>, smart_number_punct?: boolean, comma_period_paging?: boolean, select_char_brackets?: boolean, brace_punct_mode?: BracePunctMode, candidate_nav_mode?: "horizontal" | "vertical", candidate_page_size?: number, inline_preedit?: boolean, candidate_underline?: boolean, tools_enabled?: ToolsConfig, stats_enabled?: boolean, learning_enabled?: boolean, context_disambiguation_enabled?: boolean, privacy_mode?: boolean, auto_app_mode_enabled?: boolean, app_mode_overrides?: Record<string, "zh" | "en">, excluded_apps?: Array<string>, stats_excluded_apps?: Array<string>, trace_capture?: TraceCaptureConfigPatch, enabled_lexicon_packs?: Array<string>, enabled_rule_packs?: Array<string>, rule_pack_settings?: Record<string, Record<string, unknown>>, updater?: UpdaterConfigPatch, };
 
 export type LearnedEntry = { pinyin_key: string, word: string, abbr_key: string, explicit_count: number, default_count: number, required_count: number, reject_count: number, consecutive_rejects: number, 
 /**
@@ -314,4 +310,10 @@ finals: Record<string, string[]>, };
 export type KeyCapMeta = { key: string, initial: string, finals: Array<string>, };
 
 export type SchemeMeta = { id: string, name: string, kind: "full_pinyin" | "double_pinyin", description: string, uses_semicolon: boolean, zero_initial_hint: string, keymap: Array<KeyCapMeta>, };
+
+export type InstalledSaePatch = { patch_id: string, model_id: string, patch_name: string, checkpoint_sha256: string, 
+/**
+ * 补丁来源：`"external"`（用户外挂管理目录）或 `"embedded"`（模型包内嵌 `sae_patch.safetensors`）。
+ */
+source: "external" | "embedded", active: boolean, sites: Array<string>, total_features: number, size_bytes: number, edits_json: string | null, imported_at: string | null, };
 

@@ -14,8 +14,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-vue-next";
-import DisclosureSection from "../ui/DisclosureSection.vue";
 import ToggleSwitch from "../ui/ToggleSwitch.vue";
 import type {
   InstalledLexiconPack,
@@ -30,17 +30,23 @@ import type {
   UpdaterStateSnapshot,
 } from "../../types/updater";
 
-const props = defineProps<{
-  config: RuntimeConfig | null;
-  lexiconPacks: InstalledLexiconPack[];
-  rulePacks: InstalledRulePack[];
-  updaterState: UpdaterStateSnapshot | null;
-  updateProgress: UpdateProgressEvent | null;
-  checkingUpdates: boolean;
-  loadingPacks: boolean;
-  saving: boolean;
-  online: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    mode?: "all" | "lexicon" | "rule";
+    config: RuntimeConfig | null;
+    lexiconPacks: InstalledLexiconPack[];
+    rulePacks: InstalledRulePack[];
+    updaterState: UpdaterStateSnapshot | null;
+    updateProgress: UpdateProgressEvent | null;
+    checkingUpdates: boolean;
+    loadingPacks: boolean;
+    saving: boolean;
+    online: boolean;
+  }>(),
+  {
+    mode: "all",
+  },
+);
 
 const emit = defineEmits<{
   (e: "refresh-packs"): void;
@@ -58,10 +64,15 @@ const emit = defineEmits<{
   (e: "save-rule-settings", ruleId: string, values: Record<string, unknown>): void;
 }>();
 
+const showOlpImport = ref(false);
+const showOrpImport = ref(false);
 const localOlpPath = ref("");
 const localOrpPath = ref("");
 const expandedSettingsPackId = ref<string | null>(null);
 const settingsDraft = reactive<Record<string, unknown>>({});
+
+const showLexiconSection = computed(() => props.mode === "all" || props.mode === "lexicon");
+const showRuleSection = computed(() => props.mode === "all" || props.mode === "rule");
 
 const ROLE_LABELS: Record<string, string> = {
   base: "基础词库",
@@ -107,13 +118,13 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-const packProgress = computed(() =>
-  props.updateProgress &&
-  (props.updateProgress.kind === "lexicon" || props.updateProgress.kind === "rule") &&
-  props.updateProgress.stage !== "done"
-    ? props.updateProgress
-    : null,
-);
+const packProgress = computed(() => {
+  const prog = props.updateProgress;
+  if (!prog || prog.stage === "done") return null;
+  if (props.mode === "lexicon") return prog.kind === "lexicon" ? prog : null;
+  if (props.mode === "rule") return prog.kind === "rule" ? prog : null;
+  return prog.kind === "lexicon" || prog.kind === "rule" ? prog : null;
+});
 
 const enabledLexiconOrder = computed(() => props.config?.enabled_lexicon_packs ?? []);
 const enabledRuleOrder = computed(() => props.config?.enabled_rule_packs ?? []);
@@ -318,6 +329,7 @@ function submitLocalOlp() {
   if (!path) return;
   emit("import-lexicon", path, true);
   localOlpPath.value = "";
+  showOlpImport.value = false;
 }
 
 function submitLocalOrp() {
@@ -325,6 +337,7 @@ function submitLocalOrp() {
   if (!path) return;
   emit("import-rule", path, true);
   localOrpPath.value = "";
+  showOrpImport.value = false;
 }
 
 function isFirstEnabled(id: string, list: string[]): boolean {
@@ -341,8 +354,19 @@ function isLastEnabled(id: string, list: string[]): boolean {
   <div class="space-y-4">
     <!-- 顶部同步与下载进度条 -->
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-panel px-4 py-2.5 text-xs">
-      <div class="text-text-secondary">
-        官方扩展词库（<code class="font-mono text-text">.olp</code>）与可编程规则（<code class="font-mono text-text">.orp</code>）均经离线签名目录校验；启用顺序决定叠加优先级（靠前优先）。
+      <div class="flex flex-wrap items-center gap-2 text-text-secondary">
+        <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[11px] font-semibold text-primary">
+          跨模型通用
+        </span>
+        <span v-if="mode === 'lexicon'">
+          扩展词库包（<code class="font-mono text-text">.olp</code>）跨 OMP 模型自动叠加生效，卸载后自动回退模型内置基础词库；启用顺序决定优先级（靠前优先）。
+        </span>
+        <span v-else-if="mode === 'rule'">
+          可编程规则包（<code class="font-mono text-text">.orp</code>）在沙箱内运行且跨 OMP 模型通用，脚本超预算自动安全熔断；启用顺序决定执行优先级。
+        </span>
+        <span v-else>
+          官方扩展词库（<code class="font-mono text-text">.olp</code>）与可编程规则（<code class="font-mono text-text">.orp</code>）跨模型通用且经离线签名校验；启用顺序决定叠加优先级（靠前优先）。
+        </span>
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <button
@@ -384,19 +408,62 @@ function isLastEnabled(id: string, list: string[]): boolean {
     </div>
 
     <!-- 官方扩展词库包（OLP） -->
-    <section class="panel-surface overflow-hidden">
+    <section v-if="showLexiconSection" class="panel-surface overflow-hidden">
       <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <Package class="h-4 w-4 text-primary" />
           <h2 class="text-[13px] font-semibold text-text">扩展词库包（OLP）</h2>
+          <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+            跨模型通用
+          </span>
           <span class="mono-num text-xs text-text-muted">
             已安装 {{ lexiconPacks.length }} · 已启用 {{ enabledLexiconOrder.length }}
           </span>
         </div>
+        <button
+          type="button"
+          :disabled="!online || saving"
+          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-3 py-1 text-xs font-semibold text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
+          @click="showOlpImport = !showOlpImport"
+        >
+          <FolderInput class="h-3.5 w-3.5" />
+          导入本地 .olp
+        </button>
       </header>
 
+      <!-- 本地 .olp 手动导入条 -->
+      <div
+        v-if="showOlpImport"
+        class="flex flex-wrap items-center gap-2 border-b border-border bg-bg-sunken/60 px-4 py-3"
+      >
+        <input
+          v-model="localOlpPath"
+          type="text"
+          placeholder="输入本地 .olp 文件或已解包目录绝对路径…"
+          class="min-w-[220px] flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:border-primary"
+          @keydown.enter.prevent="submitLocalOlp"
+        />
+        <button
+          type="button"
+          :disabled="!online || saving || !localOlpPath.trim()"
+          class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="submitLocalOlp"
+        >
+          <FolderInput class="h-3.5 w-3.5" />
+          校验并导入启用
+        </button>
+        <button
+          type="button"
+          class="rounded-[6px] border border-border p-1.5 text-text-muted hover:text-text"
+          title="取消"
+          @click="showOlpImport = false"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+
       <div v-if="mergedLexicons.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
-        当前尚未安装扩展词库包，官方目录也暂未收录可用词库包；可点击右上角同步目录或在下方导入本地 <code class="font-mono">.olp</code> 文件。
+        当前尚未安装扩展词库包，官方目录也暂未收录可用词库包；可点击右上角「同步官方目录」或「导入本地 .olp」。
       </div>
 
       <div v-else class="divide-y divide-border-subtle">
@@ -515,44 +582,65 @@ function isLastEnabled(id: string, list: string[]): boolean {
         </div>
       </div>
 
-      <div class="border-t border-border-subtle">
-        <DisclosureSection title="从本地路径导入 .olp 词库包" summary="支持 .olp 归档或已解包目录">
-          <div class="flex flex-wrap items-center gap-2 px-4 py-3">
-            <input
-              v-model="localOlpPath"
-              type="text"
-              placeholder="输入本地 .olp 文件或目录绝对路径…"
-              class="min-w-0 flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:border-primary"
-              @keydown.enter.prevent="submitLocalOlp"
-            />
-            <button
-              type="button"
-              :disabled="!online || saving || !localOlpPath.trim()"
-              class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-              @click="submitLocalOlp"
-            >
-              <FolderInput class="h-3.5 w-3.5" />
-              导入并启用
-            </button>
-          </div>
-        </DisclosureSection>
-      </div>
     </section>
 
     <!-- 官方可编程规则包（ORP） -->
-    <section class="panel-surface overflow-hidden">
+    <section v-if="showRuleSection" class="panel-surface overflow-hidden">
       <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <Sparkles class="h-4 w-4 text-primary" />
           <h2 class="text-[13px] font-semibold text-text">可编程规则包（ORP）</h2>
+          <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+            跨模型通用
+          </span>
           <span class="mono-num text-xs text-text-muted">
             已安装 {{ rulePacks.length }} · 已启用 {{ enabledRuleOrder.length }}
           </span>
         </div>
+        <button
+          type="button"
+          :disabled="!online || saving"
+          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-3 py-1 text-xs font-semibold text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
+          @click="showOrpImport = !showOrpImport"
+        >
+          <FolderInput class="h-3.5 w-3.5" />
+          导入本地 .orp
+        </button>
       </header>
 
+      <!-- 本地 .orp 手动导入条 -->
+      <div
+        v-if="showOrpImport"
+        class="flex flex-wrap items-center gap-2 border-b border-border bg-bg-sunken/60 px-4 py-3"
+      >
+        <input
+          v-model="localOrpPath"
+          type="text"
+          placeholder="输入本地 .orp 文件或已解包目录绝对路径…"
+          class="min-w-[220px] flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:border-primary"
+          @keydown.enter.prevent="submitLocalOrp"
+        />
+        <button
+          type="button"
+          :disabled="!online || saving || !localOrpPath.trim()"
+          class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          @click="submitLocalOrp"
+        >
+          <FolderInput class="h-3.5 w-3.5" />
+          校验并导入启用
+        </button>
+        <button
+          type="button"
+          class="rounded-[6px] border border-border p-1.5 text-text-muted hover:text-text"
+          title="取消"
+          @click="showOrpImport = false"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+
       <div v-if="mergedRules.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
-        当前尚未安装规则包，官方目录也暂未收录可用规则包；可在下方导入本地 <code class="font-mono">.orp</code> 归档。
+        当前尚未安装规则包，官方目录也暂未收录可用规则包；可点击右上角「同步官方目录」或「导入本地 .orp」。
       </div>
 
       <div v-else class="divide-y divide-border-subtle">
@@ -787,28 +875,6 @@ function isLastEnabled(id: string, list: string[]): boolean {
         </div>
       </div>
 
-      <div class="border-t border-border-subtle">
-        <DisclosureSection title="从本地路径导入 .orp 规则包" summary="支持 .orp 归档或已解包目录">
-          <div class="flex flex-wrap items-center gap-2 px-4 py-3">
-            <input
-              v-model="localOrpPath"
-              type="text"
-              placeholder="输入本地 .orp 文件或目录绝对路径…"
-              class="min-w-0 flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:border-primary"
-              @keydown.enter.prevent="submitLocalOrp"
-            />
-            <button
-              type="button"
-              :disabled="!online || saving || !localOrpPath.trim()"
-              class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-              @click="submitLocalOrp"
-            >
-              <FolderInput class="h-3.5 w-3.5" />
-              导入并启用
-            </button>
-          </div>
-        </DisclosureSection>
-      </div>
     </section>
   </div>
 </template>

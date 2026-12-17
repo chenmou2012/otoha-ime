@@ -1,8 +1,7 @@
 <script setup lang="ts">
-/** 更新与公告页：首屏聚焦当前版本、有效公告与两项核心开关，其余策略、历史版本、遥测载荷与卸载入口均渐进折叠。 */
+/** 更新与公告页：首屏聚焦当前版本、守护进程内置轮询状态、有效公告与核心开关，其余策略、历史版本与遥测载荷均渐进折叠。 */
 import { computed, ref, watch } from "vue";
 import {
-  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -10,11 +9,11 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  Trash2,
 } from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
+import { INFERENCE_CENTER_TITLE } from "../composables/navigation";
 import type { ServiceStatusSnapshot } from "../types/dashboard";
 import type {
   HeartbeatPayload,
@@ -37,13 +36,11 @@ const emit = defineEmits<{
   (e: "patch-settings", patch: UpdaterSettingsPatch): void;
   (e: "reset-telemetry-id"): void;
   (e: "download-app", version: string): void;
-  (e: "apply-windows-update", version: string): void;
-  (e: "launch-windows-uninstall"): void;
+  (e: "apply-app-update", version: string): void;
   (e: "open-url", url: string): void;
   (e: "notify", msg: string): void;
 }>();
 
-const showUninstallConfirm = ref(false);
 const copiedCmd = ref<string | null>(null);
 const endpointInput = ref("");
 
@@ -69,9 +66,39 @@ const appReleases = computed(() => props.state?.catalog?.apps.releases ?? []);
 const preferredApp = computed(() => props.state?.preferred_app_release ?? null);
 const stagedApp = computed(() => props.state?.staged_app_update ?? null);
 const assetKey = computed(() =>
-  props.state ? `${props.state.os}-${props.state.arch}` : "windows-x86_64",
+  props.state ? `${props.state.os}-${props.state.arch}` : "linux-x86_64",
 );
 const isChecking = computed(() => props.checking || Boolean(props.state?.checking));
+
+function formatPollInterval(secs: number | undefined): string {
+  if (!secs || secs <= 0) return "";
+  if (secs % 3600 === 0) return `每 ${secs / 3600} 小时`;
+  if (secs % 60 === 0) return `每 ${secs / 60} 分钟`;
+  return `每 ${secs} 秒`;
+}
+
+const backgroundPollStatusLabel = computed(() => {
+  if (!props.state?.settings.update_check_enabled) {
+    return "已关闭（离线模式）";
+  }
+  const active =
+    props.state.background_poller_active ??
+    props.serviceStatus?.background_updater_active ??
+    false;
+  const intervalSecs =
+    props.state.poll_interval_secs ||
+    props.serviceStatus?.update_poll_interval_secs ||
+    21600;
+  const intervalText = formatPollInterval(intervalSecs);
+  if (!active) {
+    return props.serviceStatus && !props.serviceStatus.runtime_online
+      ? "待机（守护进程离线）"
+      : "待机（守护进程内置轮询未激活）";
+  }
+  return intervalText
+    ? `守护进程内置轮询已启用（${intervalText}）`
+    : "守护进程内置轮询已启用";
+});
 
 const appDownloadProgress = computed(() =>
   props.progress?.kind === "app" ? props.progress : null,
@@ -112,7 +139,7 @@ function saveCustomEndpoint() {
       <div>
         <h1 class="text-[18px] font-bold tracking-tight text-text">更新与公告</h1>
         <p class="mt-0.5 text-xs text-text-muted">
-          所有更新目录与公告均经离线签名校验，核心打字引擎始终物理断网
+          所有更新目录与公告均经离线签名校验，核心打字推理库编译期零网络依赖
         </p>
       </div>
       <button
@@ -181,13 +208,7 @@ function saveCustomEndpoint() {
             </div>
             <div class="text-[11px] text-text-muted">
               当前 v{{ state.app_version }} · 最近检测：{{ formatTime(state.last_checked_at) }}
-              <template v-if="serviceStatus">
-                · 后台定时更新：{{
-                  serviceStatus.update_timer_enabled
-                    ? `已启用（${serviceStatus.manager}）`
-                    : `未启用（${serviceStatus.manager}）`
-                }}
-              </template>
+              · 后台自动检查：{{ backgroundPollStatusLabel }}
             </div>
           </div>
 
@@ -220,7 +241,7 @@ function saveCustomEndpoint() {
           </div>
         </div>
 
-        <!-- 已下载待安装的程序升级包（Windows / Linux / macOS 统一入口） -->
+        <!-- 已下载待安装的程序升级包（Linux 便携原子槽位热更） -->
         <div
           v-if="state.can_auto_update_app && stagedApp"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-signal/40 bg-signal-bg px-3.5 py-2.5 text-xs"
@@ -232,34 +253,29 @@ function saveCustomEndpoint() {
             type="button"
             :disabled="saving"
             class="rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-            @click="emit('apply-windows-update', stagedApp.version)"
+            @click="emit('apply-app-update', stagedApp.version)"
           >
-            {{ state.os === "windows" ? "立即安装（UAC）" : "立即升级并重启" }}
+            立即升级并重启
           </button>
         </div>
 
-        <!-- 非自托管安装模式（如本地源码调试构建或 Windows 便携版）的升级提示 -->
+        <!-- 非自托管安装模式（如本地源码调试构建）的升级提示 -->
         <div
           v-if="!state.can_auto_update_app && state.app_update_available"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
         >
-          <template v-if="state.os === 'windows'">
-            <span>当前为便携或开发构建，请前往发布页下载最新 Windows 安装包升级（模型支持在「模型管理」直接热更新）。</span>
-          </template>
-          <template v-else>
-            <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「模型管理」直接热更新）：</span>
-            <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-              <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
-              <button
-                type="button"
-                class="text-text-muted hover:text-primary"
-                @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
-              >
-                <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
-                <Copy v-else class="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </template>
+          <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
+          <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
+            <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
+            <button
+              type="button"
+              class="text-text-muted hover:text-primary"
+              @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
+            >
+              <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
+              <Copy v-else class="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         <!-- 下载进度条 -->
@@ -377,14 +393,14 @@ function saveCustomEndpoint() {
           <div v-if="state.can_auto_update_app" class="flex items-center justify-between gap-4 px-4 py-3">
             <div>
               <div class="text-[13px] font-semibold text-text">
-                {{ state.os === "windows" ? "后台预下载 Windows 安装包" : "后台预下载程序升级包" }}
+                后台预下载程序升级包
               </div>
               <div class="mt-0.5 text-xs text-text-muted">静默下载校验完成，仍需您点击确认后才执行安装</div>
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_download_app_update"
               :disabled="saving || !state.settings.update_check_enabled"
-              :label="state.os === 'windows' ? '后台预下载 Windows 安装包' : '后台预下载程序升级包'"
+              label="后台预下载程序升级包"
               @update:model-value="(v) => emit('patch-settings', { auto_download_app_update: v })"
             />
           </div>
@@ -512,48 +528,6 @@ function saveCustomEndpoint() {
                 </tbody>
               </table>
             </div>
-          </div>
-        </div>
-      </DisclosureSection>
-
-      <!-- Windows 卸载入口（独立折叠危险区） -->
-      <DisclosureSection
-        v-if="state.can_uninstall_from_studio"
-        title="卸载 Otoha 音羽输入法"
-        summary="不会影响系统已安装的官方小狼毫"
-        tone="danger"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
-          <div class="max-w-xl text-text-secondary">
-            将按序停止 Otoha 后台服务并注销独立输入法，卸载向导中可自行选择是否保留已下载的模型与个人词库；也可在 Windows「设置 → 应用」中卸载。
-          </div>
-          <div v-if="!showUninstallConfirm">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1.5 rounded-[6px] border border-error/50 bg-error/10 px-3.5 py-1.5 text-xs font-semibold text-error hover:bg-error hover:text-text-on-color"
-              @click="showUninstallConfirm = true"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-              启动卸载向导
-            </button>
-          </div>
-          <div v-else class="flex flex-wrap items-center gap-2 rounded-[6px] border border-error/50 bg-error/10 px-3 py-2">
-            <AlertTriangle class="h-3.5 w-3.5 text-error" />
-            <span class="text-xs text-text">确认启动卸载向导并退出 Studio？</span>
-            <button
-              type="button"
-              class="rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:text-text"
-              @click="showUninstallConfirm = false"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              class="rounded-[4px] bg-error px-3 py-1 text-xs font-semibold text-text-on-color hover:opacity-90"
-              @click="emit('launch-windows-uninstall')"
-            >
-              确认卸载
-            </button>
           </div>
         </div>
       </DisclosureSection>
