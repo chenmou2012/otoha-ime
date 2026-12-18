@@ -265,18 +265,23 @@ function saveCustomEndpoint() {
           </button>
         </div>
 
-        <!-- 非自托管安装模式提示 -->
+        <!-- 非自托管安装模式提示（macOS 引导使用 Homebrew Cask，Linux 沿用官方安装脚本） -->
         <div
           v-if="!state.can_auto_update_app && state.app_update_available"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken/70 px-3.5 py-2.5 text-xs text-text-secondary"
         >
-          <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
+          <span v-if="state.os === 'macos'">
+            macOS 发行版请通过 Homebrew 或 GitHub Releases 升级程序本体（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：
+          </span>
+          <span v-else>
+            当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：
+          </span>
           <div class="inline-flex items-center gap-2 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-            <span>curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh</span>
+            <span>{{ state.os === "macos" ? "brew upgrade --cask chenmou2012/otoha/otoha" : "curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh" }}</span>
             <button
               type="button"
               class="text-text-muted hover:text-primary"
-              @click="copyText('install_sh_hint', 'curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh')"
+              @click="copyText('install_sh_hint', state.os === 'macos' ? 'brew upgrade --cask chenmou2012/otoha/otoha' : 'curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh')"
             >
               <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
               <Copy v-else class="h-3.5 w-3.5" />

@@ -1,9 +1,11 @@
-//! Linux `otoha-runtime` 生命周期管理与 `systemd --user` 服务托管入口。
+//! `otoha-runtime` 生命周期管理与平台服务托管入口（Linux `systemd --user` / macOS `launchd`）。
 //!
 //! 许可证：GPL-3.0-or-later
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 use crate::{ipc, notify};
 use anyhow::{Result, bail};
@@ -37,16 +39,24 @@ pub fn spawn_platform_worker(endpoint: &str) -> Result<()> {
     {
         linux::spawn_worker(endpoint)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::spawn_worker(endpoint)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = endpoint;
-        bail!("当前操作系统暂不支持自动拉起 otoha-runtime（仅官方维护的 Linux 平台支持）")
+        bail!("当前操作系统暂不支持自动拉起 otoha-runtime")
     }
 }
 
 pub fn stop_runtime(endpoint: &str) -> Result<String> {
     #[cfg(target_os = "linux")]
     if let Ok(Some(msg)) = linux::stop_via_systemd(endpoint) {
+        return Ok(msg);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(Some(msg)) = macos::stop_via_launchd(endpoint) {
         return Ok(msg);
     }
 
@@ -66,6 +76,10 @@ pub fn stop_runtime(endpoint: &str) -> Result<String> {
 pub fn restart_runtime(endpoint: &str) -> Result<String> {
     #[cfg(target_os = "linux")]
     if let Ok(Some(msg)) = linux::restart_via_systemd(endpoint) {
+        return Ok(msg);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(Some(msg)) = macos::restart_via_launchd(endpoint) {
         return Ok(msg);
     }
 
@@ -152,7 +166,11 @@ pub fn query_service_status(endpoint: &str) -> ServiceStatus {
     {
         linux::query_status(runtime_online)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::query_status(runtime_online)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         ServiceStatus {
             platform: std::env::consts::OS.to_owned(),
@@ -173,7 +191,11 @@ pub fn install_services() -> Result<String> {
     {
         linux::install_services()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::install_services()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         bail!("当前操作系统暂不支持原生服务注册")
     }
@@ -184,7 +206,11 @@ pub fn uninstall_services() -> Result<String> {
     {
         linux::uninstall_services()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::uninstall_services()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         bail!("当前操作系统暂不支持原生服务卸载")
     }
