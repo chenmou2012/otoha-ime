@@ -1078,7 +1078,7 @@ impl UpdaterService {
         F: FnMut(UpdateProgressEvent),
     {
         if !can_auto_update_app() {
-            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh";
+            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh";
             return Err(anyhow::Error::new(UpdaterError::unsupported(msg)));
         }
 
@@ -1173,7 +1173,7 @@ impl UpdaterService {
     /// 对照已验签目录二次校验本地暂存程序包后执行 Linux 原子槽位升级与 5s 健康检查回滚。
     pub fn apply_staged_app_update(&self, version: &str, relaunch_studio: bool) -> Result<String> {
         if !can_auto_update_app() {
-            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh";
+            let msg = "当前安装方式不支持内建自动更新，请使用官方安装脚本升级：curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh";
             return Err(anyhow::Error::new(UpdaterError::unsupported(msg)));
         }
         let (staged, auth_asset, telemetry) = {

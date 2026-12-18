@@ -1,8 +1,8 @@
 {
   "catalog_seq": 4,
   "published_at": "2026-12-05T08:52:20Z",
-  "update_api_base": "https://otoha-api.xyber-nova.space",
-  "r2_mirror_base": "https://otoha-updates.xyber-nova.space",
+  "update_api_base": "https://api.otoha.madoromi.dev",
+  "r2_mirror_base": "https://dl.otoha.madoromi.dev",
   "pgp_keys": [
     {
       "role": "发版主签名密钥",
@@ -21,16 +21,16 @@
     "published_at": "2026-12-05T08:52:20Z",
     "notes": "全平台安装包内置基础模型升级至 otoha-20261205h，单字固定按词库字频排序（移除 short_lexicon 配置项）；推理运行时接入模型清单 5 项推荐解码参数（beam_width=0 自动跟随推荐）、纯 Rust 多架构 SIMD 分发、多束融合投影与零拷贝 KV Cache，单核长句 P95 降低 21%–25%；修复 Windows Weasel 选中部分前缀候选时顶部编码行重复拼接原始后缀与尾随 `^` 的问题，并归集 VC++ 2015–2022 应用本地运行库；新增跨发行版 install.sh、便携原子热更新与回滚、软模糊音先验、中英混输、本地纠错学习与严格隐私模式（ZDR）。",
     "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.2-rc.1",
-    "linux_aur_cmd": "curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh",
+    "linux_aur_cmd": "curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh",
     "windows": {
       "filename": "Otoha-Setup-0.4.2-rc.1-x64.exe",
       "size_bytes": 73809502,
       "sha256": "cde9f9fde7521645d15a1516ef353fbe3ce4b135a81bf20033e3efd5462cfa93",
-      "sha256_url": "https://otoha-updates.xyber-nova.space/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.sha256",
+      "sha256_url": "https://dl.otoha.madoromi.dev/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.sha256",
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.exe",
+          "url": "https://dl.otoha.madoromi.dev/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.exe",
           "priority": 1,
           "region": "global"
         },
@@ -75,7 +75,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261205h.omp",
           "priority": 1,
           "region": "global"
         },
@@ -118,7 +118,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261202y.omp",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261202y.omp",
           "priority": 1,
           "region": "global"
         }
@@ -155,7 +155,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261202a.omp",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261202a.omp",
           "priority": 1,
           "region": "global"
         }
@@ -191,7 +191,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261129a-pro.omp",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261129a-pro.omp",
           "priority": 1,
           "region": "global"
         }

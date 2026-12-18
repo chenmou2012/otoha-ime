@@ -5,7 +5,7 @@
 
 import { defineConfig } from "vitepress";
 
-const SITE_URL = "https://otoha.xyber-nova.space";
+const SITE_URL = "https://otoha.madoromi.dev";
 const GITHUB_URL = "https://github.com/sakura-madoromi/otoha-ime";
 
 export default defineConfig({
@@ -80,7 +80,7 @@ export default defineConfig({
           },
           {
             text: "线上签名更新目录",
-            link: "https://otoha-api.xyber-nova.space/v1/catalog",
+            link: "https://api.otoha.madoromi.dev/v1/catalog",
           },
           {
             text: "提交问题与反馈",

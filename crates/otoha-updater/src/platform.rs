@@ -70,5 +70,5 @@ pub fn apply_platform_app_update(
 
 /// 返回 Linux 通用安装脚本升级提示命令。
 pub fn linux_upgrade_command_hint() -> &'static str {
-    "curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh"
+    "curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh"
 }

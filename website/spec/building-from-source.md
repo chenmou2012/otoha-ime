@@ -32,7 +32,7 @@ env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KE
 cargo build --locked --release -p otoha-session
 
 # 3. 向唯一联网控制面 otohactl 注入官方更新地址与受信任 OpenPGP 公钥编译
-OTOHA_UPDATE_BASE_URL="https://otoha-api.xyber-nova.space" \
+OTOHA_UPDATE_BASE_URL="https://api.otoha.madoromi.dev" \
 OTOHA_UPDATE_PGP_KEYS_JSON="$(< packaging/otoha-release-keys.json)" \
   cargo build --locked --release -p otoha-ctl --bin otohactl
 ```

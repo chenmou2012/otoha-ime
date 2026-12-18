@@ -62,7 +62,7 @@ jobs:
           env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON -u OTOHA_GITHUB_VARS_JSON \
             cargo build --release --locked -p otoha-ctl -p otoha-studio -p otoha-session
           # 2. 仅向装配了 otoha-updater 的单守护进程 otoha-runtime 注入更新基址与受信任 OpenPGP 公钥环
-          UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
+          UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://api.otoha.madoromi.dev}"
           PGP_JSON="$(python3 - <<'PY'
           import json, os, re
           pgp = {}

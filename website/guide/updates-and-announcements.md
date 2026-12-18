@@ -18,7 +18,7 @@ Otoha 遵循**默认离线、先授权后联网**原则。全部 6 个核心与�
 
 ## 2. 离线签名目录与资产校验
 
-`otoha-updater` 从 `https://otoha-api.xyber-nova.space/v1/catalog` 获取的并非明文 JSON，而是附带分离数字签名（OpenPGP / Ed25519）的信封：
+`otoha-updater` 从 `https://api.otoha.madoromi.dev/v1/catalog` 获取的并非明文 JSON，而是附带分离数字签名（OpenPGP / Ed25519）的信封：
 
 1. 用编译内置在二进制中的官方主公钥离线验证签名，确认内容未被中间节点篡改；
 2. 校验单调递增的 `catalog_seq` 防止降级重放攻击；

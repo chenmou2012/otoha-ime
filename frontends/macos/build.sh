@@ -30,7 +30,7 @@ done
 
 echo "[1/5] 编译 otoha-runtime、otoha-session 与控制面 otohactl（release）..."
 KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
-RT_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
+RT_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://api.otoha.madoromi.dev}"
 RT_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
 if [[ -z "$RT_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
   RT_PGP_KEYS="$(< "$KEYS_JSON")"

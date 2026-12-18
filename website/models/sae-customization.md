@@ -168,10 +168,10 @@ otoha-v2-flash-1217-sae/
 
 | 资产 | 适用模型与规格 | 体积 | 许可证 | 下载地址与 SHA-256 |
 | :--- | :--- | :---: | :---: | :--- |
-| **`otoha-v2-flash-1217-sae.tar.zst`** | `Otoha V2 Flash 1217`（`40.3M` · 6 位点 `12,022` 活特征 · $R^2$ `0.817–0.935`） | `12.61 MiB` | `Apache-2.0` | `https://otoha-updates.xyber-nova.space/sae/otoha-v2-flash-1217-sae.tar.zst`<br>`91e6d588a718201e4018b520f899a3045430e5fe6da34f8ad8a4f24e1d7ee797` |
-| **`m261216flash-soup-best-ptbf16.pt`** | `Otoha V2 Flash 1217` BF16 源权重 | `77.4 MiB` | `Apache-2.0` | `https://otoha-updates.xyber-nova.space/sae/m261216flash-soup-best-ptbf16.pt`<br>`d6b10f3b11652728580f3775a5cd31c355e3f149b71004206bf7de31da28d02f` |
-| **`otoha-v2-pro-1215-sae.tar.zst`** | `Otoha V2 Pro 1215`（`98.7M` · 6 位点 `21,519` 活特征 · $R^2$ `0.847–0.990`） | `43.50 MiB` | `Apache-2.0` | `https://otoha-updates.xyber-nova.space/sae/otoha-v2-pro-1215-sae.tar.zst`<br>`e35ae716352479ccc92045b3044ef606cacadb0dbc5d2365b451c932a081a86b` |
-| **`m261212pro-soup-best-ptbf16.pt`** | `Otoha V2 Pro 1215` BF16 源权重 | `189.9 MiB` | `Apache-2.0` | `https://otoha-updates.xyber-nova.space/sae/m261212pro-soup-best-ptbf16.pt`<br>`45a612aab04e741f3b4f788d98c3c004ac6f942e20c4207bf34832093c11286d` |
+| **`otoha-v2-flash-1217-sae.tar.zst`** | `Otoha V2 Flash 1217`（`40.3M` · 6 位点 `12,022` 活特征 · $R^2$ `0.817–0.935`） | `12.61 MiB` | `Apache-2.0` | `https://dl.otoha.madoromi.dev/sae/otoha-v2-flash-1217-sae.tar.zst`<br>`91e6d588a718201e4018b520f899a3045430e5fe6da34f8ad8a4f24e1d7ee797` |
+| **`m261216flash-soup-best-ptbf16.pt`** | `Otoha V2 Flash 1217` BF16 源权重 | `77.4 MiB` | `Apache-2.0` | `https://dl.otoha.madoromi.dev/sae/m261216flash-soup-best-ptbf16.pt`<br>`d6b10f3b11652728580f3775a5cd31c355e3f149b71004206bf7de31da28d02f` |
+| **`otoha-v2-pro-1215-sae.tar.zst`** | `Otoha V2 Pro 1215`（`98.7M` · 6 位点 `21,519` 活特征 · $R^2$ `0.847–0.990`） | `43.50 MiB` | `Apache-2.0` | `https://dl.otoha.madoromi.dev/sae/otoha-v2-pro-1215-sae.tar.zst`<br>`e35ae716352479ccc92045b3044ef606cacadb0dbc5d2365b451c932a081a86b` |
+| **`m261212pro-soup-best-ptbf16.pt`** | `Otoha V2 Pro 1215` BF16 源权重 | `189.9 MiB` | `Apache-2.0` | `https://dl.otoha.madoromi.dev/sae/m261212pro-soup-best-ptbf16.pt`<br>`45a612aab04e741f3b4f788d98c3c004ac6f942e20c4207bf34832093c11286d` |
 
 ### `features.jsonl` 单行 Schema
 

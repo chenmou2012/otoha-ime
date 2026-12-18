@@ -87,7 +87,7 @@ if ($HasPrebuiltRust) {
     # 仅在编译 otohactl.exe 时注入更新服务地址与受信任 OpenPGP 公钥环
     $KeysJsonPath = Join-Path $RepoRoot "packaging\otoha-release-keys.json"
     if ([string]::IsNullOrWhiteSpace($SavedUrl)) {
-      $env:OTOHA_UPDATE_BASE_URL = "https://otoha-api.xyber-nova.space"
+      $env:OTOHA_UPDATE_BASE_URL = "https://api.otoha.madoromi.dev"
     } else {
       $env:OTOHA_UPDATE_BASE_URL = $SavedUrl.Trim().TrimEnd('/')
     }

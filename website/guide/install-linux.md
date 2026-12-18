@@ -40,15 +40,15 @@ sudo zypper install -y fcitx5 fcitx5-configtool
 ::: code-group
 
 ```bash [标准安装（推荐）]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh
 ```
 
 ```bash [无 root / 不可变发行版]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --no-sudo
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh -s -- --no-sudo
 ```
 
 ```bash [纯离线（不追新）]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --offline
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh -s -- --offline
 ```
 
 ```bash [空气隔离目录安装]
@@ -99,7 +99,7 @@ otohactl update download-app <版本号> && otohactl update apply
 ### 卸载
 
 ```bash
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --uninstall
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh -s -- --uninstall
 ```
 
 卸载会停用并清理 `systemd --user` 服务、`~/.otoha/`、`~/.local/bin/` 软链与 Fcitx5 插件文件。个人配置与用户模型保留在 `~/.config/otoha` 和 `~/.local/share/otoha`，需要彻底清空时请手动删除。

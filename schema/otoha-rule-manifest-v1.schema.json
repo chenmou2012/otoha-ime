@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://otoha.xyber-nova.space/schema/otoha-rule-manifest-v1.schema.json",
+  "$id": "https://otoha.madoromi.dev/schema/otoha-rule-manifest-v1.schema.json",
   "title": "Otoha Rule Package (ORP v1.0) Manifest Schema",
   "type": "object",
   "required": [

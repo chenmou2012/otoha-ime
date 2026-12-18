@@ -267,11 +267,11 @@ function saveCustomEndpoint() {
         >
           <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
           <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-            <span>curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh</span>
+            <span>curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh</span>
             <button
               type="button"
               class="text-text-muted hover:text-primary"
-              @click="copyText('install_sh_hint', 'curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh')"
+              @click="copyText('install_sh_hint', 'curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh')"
             >
               <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
               <Copy v-else class="h-3.5 w-3.5" />

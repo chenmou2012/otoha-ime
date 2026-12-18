@@ -2,7 +2,7 @@
   "model_id": "otoha-v2-flash-1217-w4dec-i8",
   "display_name": "Otoha V2 Flash 1217 (W4Dec+I8)",
   "omp_filename": "otoha-v2-flash-1217-w4dec-i8.omp",
-  "download_url": "https://otoha-updates.xyber-nova.space/models/otoha-v2-flash-1217-w4dec-i8.omp",
+  "download_url": "https://dl.otoha.madoromi.dev/models/otoha-v2-flash-1217-w4dec-i8.omp",
   "size_bytes": 41581917,
   "sha256": "e5d945ef5ff455b2ff8110834065789214e04ba65b9ad2bdb088fedcb1546832",
   "min_runtime_version": "0.5.0-rc.1"

@@ -5,7 +5,7 @@
  *
  * 用法：
  *   node scripts/sync-catalog.mjs --from ../packaging/dist/catalog.prod.json
- *   node scripts/sync-catalog.mjs --endpoint https://otoha-api.xyber-nova.space/v1/catalog
+ *   node scripts/sync-catalog.mjs --endpoint https://api.otoha.madoromi.dev/v1/catalog
  *
  * 许可证：GPL-3.0-or-later
  */
@@ -37,7 +37,7 @@ async function loadCatalog(args) {
     const resolved = path.resolve(process.cwd(), args.from);
     return JSON.parse(fs.readFileSync(resolved, "utf8"));
   }
-  const url = args.endpoint ?? "https://otoha-api.xyber-nova.space/v1/catalog";
+  const url = args.endpoint ?? "https://api.otoha.madoromi.dev/v1/catalog";
   const resp = await fetch(url, { headers: { Accept: "application/json" } });
   if (!resp.ok) {
     throw new Error(`拉取更新目录失败（HTTP ${resp.status}）：${url}`);
@@ -64,7 +64,7 @@ async function filterMirrors(mirrors, shouldCheck) {
     // 默认仅保留优先镜像，或在未探测时保留全部 Cloudflare R2 及主程序 GitHub Releases 链接
     return sorted.filter(
       (m) =>
-        m.url.startsWith("https://otoha-updates.xyber-nova.space/") ||
+        m.url.startsWith("https://dl.otoha.madoromi.dev/") ||
         m.url.includes("/releases/download/v"),
     );
   }
@@ -92,9 +92,9 @@ async function main() {
     catalog_seq: catalog.catalog_seq,
     published_at: catalog.published_at,
     update_api_base:
-      existing.update_api_base ?? "https://otoha-api.xyber-nova.space",
+      existing.update_api_base ?? "https://api.otoha.madoromi.dev",
     r2_mirror_base:
-      existing.r2_mirror_base ?? "https://otoha-updates.xyber-nova.space",
+      existing.r2_mirror_base ?? "https://dl.otoha.madoromi.dev",
     pgp_keys: existing.pgp_keys ?? [
       {
         role: "发版主签名密钥",
@@ -119,7 +119,7 @@ async function main() {
             filename: winAsset.filename,
             size_bytes: winAsset.size_bytes,
             sha256: winAsset.sha256,
-            sha256_url: `https://otoha-updates.xyber-nova.space/releases/v${appRelease.version}/${winAsset.filename.replace(/\.exe$/i, ".sha256")}`,
+            sha256_url: `https://dl.otoha.madoromi.dev/releases/v${appRelease.version}/${winAsset.filename.replace(/\.exe$/i, ".sha256")}`,
             mirrors: await filterMirrors(winAsset.mirrors, Boolean(args.checkMirrors)),
           }
         : null,

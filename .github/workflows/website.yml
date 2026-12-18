@@ -46,3 +46,33 @@ jobs:
       - name: Build static site with strict dead-link check
         working-directory: website
         run: pnpm build
+
+      - name: Upload built site artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: otoha-website-dist
+          path: website/.vitepress/dist
+          retention-days: 1
+
+  deploy-pages:
+    name: Deploy to Cloudflare Pages (otoha.madoromi.dev)
+    needs: website-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Download built site artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: otoha-website-dist
+          path: dist
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=otoha-website --branch=main --commit-dirty=true

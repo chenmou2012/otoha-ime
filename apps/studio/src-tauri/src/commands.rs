@@ -1027,7 +1027,7 @@ mod tests {
         assert!(validate_share_card_payload("empty.png", b"").is_err());
 
         assert!(validate_external_url("https://github.com/sakura-madoromi/otoha-ime").is_ok());
-        assert!(validate_external_url("  https://otoha-api.xyber-nova.space/docs  ").is_ok());
+        assert!(validate_external_url("  https://api.otoha.madoromi.dev/docs  ").is_ok());
         assert!(validate_external_url("https://").is_err());
         assert!(validate_external_url("https:///path").is_err());
         assert!(validate_external_url("https://?q=1").is_err());

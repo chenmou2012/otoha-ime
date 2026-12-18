@@ -19,7 +19,7 @@ description: Otoha 音羽输入法 Linux（Fcitx5）发版完整操作手册：�
 | 统一安装脚本 `install.sh` | `tools/install.sh`（同步至 `website/public/install.sh`） | Cloudflare R2 `install.sh` + 官网 + GitHub Release | 与 `packaging/default-model.json` 一致性校验 |
 | 官方 OMP v2.0 模型包（`.omp`） | `tools/pack_omp.py --check-bin target/release/otoha-runtime` | Cloudflare R2 `models/` + 签名目录 | `.omp.sha256` + 更新目录 OpenPGP 签名 |
 | 官方 SAE 特征数据包（可选扩展） | `Otoha-5M/scripts/sae/export_public_sae_bundle.py` | Cloudflare R2 `sae/`（不写入普通用户自动更新队列） | `.tar.zst.sha256` + 官网校验表 |
-| 更新与统计 Worker | `services/update-server/`（仅后端变更时部署） | Cloudflare Workers（`otoha-api.xyber-nova.space`） | 本地隔离配置部署，严禁将真实 `wrangler.toml` 入库 |
+| 更新与统计 Worker | `services/update-server/`（仅后端变更时部署） | Cloudflare Workers（`api.otoha.madoromi.dev`） | 本地隔离配置部署，严禁将真实 `wrangler.toml` 入库 |
 | 签名更新目录与公告 | `services/update-server/tools/sign-catalog.mjs` | `PUT /v1/admin/catalog`（D1 + 边缘缓存） | 单调递增 `catalog_seq` + OpenPGP 主钥分离签名 |
 | 官网与下载页数据 | `website/scripts/sync-catalog.mjs` + VitePress | `website/data/releases.json` | 与签名目录单源同步 + VitePress 零死链构建 |
 
@@ -107,7 +107,7 @@ ln -s "$PWD/services/update-server/node_modules" "$tmp_dir/node_modules"
 # 将本地保存的生产 wrangler.toml 写入 "$tmp_dir/wrangler.toml"（权限 0600）后部署：
 (cd "$tmp_dir" && ./node_modules/.bin/wrangler deploy)
 rm -rf "$tmp_dir"
-curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://otoha-api.xyber-nova.space/v1/catalog
+curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://api.otoha.madoromi.dev/v1/catalog
 ```
 
 ## 5. 第三步：同步 Linux 便携包至 Cloudflare R2 并转正 GitHub Release
@@ -148,8 +148,8 @@ gh release download vX.Y.Z -D "$rel_dir"
     --cache-control "public, max-age=300"
 )
 
-curl -fsSI "https://otoha-updates.xyber-nova.space/releases/vX.Y.Z/otoha-X.Y.Z-linux-x86_64.tar.gz"
-curl -fsSL "https://otoha-updates.xyber-nova.space/releases/vX.Y.Z/SHA256SUMS.txt"
+curl -fsSI "https://dl.otoha.madoromi.dev/releases/vX.Y.Z/otoha-X.Y.Z-linux-x86_64.tar.gz"
+curl -fsSL "https://dl.otoha.madoromi.dev/releases/vX.Y.Z/SHA256SUMS.txt"
 
 gh release edit vX.Y.Z \
   --draft=false \
@@ -164,7 +164,7 @@ gh release edit vX.Y.Z \
 
 1. 拉取当前线上目录作为基线：
    ```bash
-   curl -fsSL https://otoha-api.xyber-nova.space/v1/catalog -o /tmp/catalog-live.json
+   curl -fsSL https://api.otoha.madoromi.dev/v1/catalog -o /tmp/catalog-live.json
    ```
 2. 基于 `payload` 构造新目录文件 `/tmp/catalog-vX.Y.Z.json`：
    - **严格递增 `catalog_seq`**（`原序号 + 1`），更新 `published_at` 为当前 UTC ISO-8601 时间；
@@ -181,7 +181,7 @@ gh release edit vX.Y.Z \
    OTOHA_ADMIN_TOKEN="<你的 ADMIN_API_TOKEN>" \
    node services/update-server/tools/sign-catalog.mjs publish \
      --in /tmp/signed-catalog-vX.Y.Z.json \
-     --endpoint https://otoha-api.xyber-nova.space
+     --endpoint https://api.otoha.madoromi.dev
    ```
 
 ## 7. 第五步：同步官网数据与收尾提交

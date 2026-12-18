@@ -2,7 +2,7 @@
 # Otoha 音羽输入法 Linux（Fcitx5）自托管安装与卸载脚本（纯 Rust SIMD，零包管理器与 ONNX Runtime 依赖）。
 #
 # 用法：
-#   curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
+#   curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh
 #   sh install.sh [--yes] [--version <ver>] [--no-sudo] [--offline] [--offline-dir <dir>] [--uninstall]
 #
 # 许可证：GPL-3.0-or-later
@@ -11,20 +11,20 @@ set -eu
 OTOHA_DEFAULT_VERSION="0.5.0-rc.1"
 OTOHA_DEFAULT_MODEL_ID="otoha-v2-flash-1217-w4dec-i8"
 OTOHA_DEFAULT_MODEL_FILENAME="otoha-v2-flash-1217-w4dec-i8.omp"
-OTOHA_DEFAULT_MODEL_URL="https://otoha-updates.xyber-nova.space/models/otoha-v2-flash-1217-w4dec-i8.omp"
+OTOHA_DEFAULT_MODEL_URL="https://dl.otoha.madoromi.dev/models/otoha-v2-flash-1217-w4dec-i8.omp"
 OTOHA_DEFAULT_MODEL_SHA256="e5d945ef5ff455b2ff8110834065789214e04ba65b9ad2bdb088fedcb1546832"
 
 OTOHA_DEFAULT_LEXICON_CULTURE_ID="otoha-culture-zh"
 OTOHA_DEFAULT_LEXICON_CULTURE_FILENAME="otoha-culture-zh.olp"
-OTOHA_DEFAULT_LEXICON_CULTURE_URL="https://otoha-updates.xyber-nova.space/lexicons/otoha-culture-zh.olp"
+OTOHA_DEFAULT_LEXICON_CULTURE_URL="https://dl.otoha.madoromi.dev/lexicons/otoha-culture-zh.olp"
 OTOHA_DEFAULT_LEXICON_CULTURE_SHA256="eb30c96fdb49cc2497ce13cbdac018ed424e2905217f09b8b39fbe52b8d32919"
 
 OTOHA_DEFAULT_LEXICON_BASE_ID="otoha-base-zh-max"
 OTOHA_DEFAULT_LEXICON_BASE_FILENAME="otoha-base-zh-max.olp"
-OTOHA_DEFAULT_LEXICON_BASE_URL="https://otoha-updates.xyber-nova.space/lexicons/otoha-base-zh-max.olp"
+OTOHA_DEFAULT_LEXICON_BASE_URL="https://dl.otoha.madoromi.dev/lexicons/otoha-base-zh-max.olp"
 OTOHA_DEFAULT_LEXICON_BASE_SHA256="c1fc8d7f5f646003c3c1b31f86d17841884393f1f732c46038508c30510ce800"
 
-OTOHA_PRIMARY_RELEASE_BASE="${OTOHA_RELEASE_BASE_URL:-https://otoha-updates.xyber-nova.space/releases}"
+OTOHA_PRIMARY_RELEASE_BASE="${OTOHA_RELEASE_BASE_URL:-https://dl.otoha.madoromi.dev/releases}"
 OTOHA_FALLBACK_RELEASE_BASE="https://github.com/sakura-madoromi/otoha-ime/releases/download"
 OTOHA_HOME="${OTOHA_HOME:-$HOME/.otoha}"
 OTOHA_BIN_DIR="${OTOHA_BIN_DIR:-$HOME/.local/bin}"

@@ -20,15 +20,15 @@ Otoha（音羽）是一款本地运行的上下文感知中文神经整句输入
 ::: code-group
 
 ```bash [Linux (Tier 1 · 标准)]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh
 ```
 
 ```bash [Linux (不可变系统 / 无 root)]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --no-sudo
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh -s -- --no-sudo
 ```
 
 ```bash [Linux (纯离线安装)]
-curl -fsSL https://otoha-updates.xyber-nova.space/install.sh | sh -s -- --offline
+curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh -s -- --offline
 ```
 
 :::
