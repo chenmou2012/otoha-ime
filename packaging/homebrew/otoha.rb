@@ -50,6 +50,10 @@ cask "otoha" do
   }
 
   zap trash: [
+    "~/.config/otoha",
+    "~/.local/share/otoha",
+    "~/.local/state/otoha",
+    "~/.cache/otoha",
     "~/Library/Application Support/otoha",
     "~/Library/Caches/otoha",
     "~/Library/Logs/otoha",

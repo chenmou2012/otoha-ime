@@ -33,7 +33,14 @@ rm -f "$LOCAL_BIN/otoha-runtime" "$LOCAL_BIN/otohactl"
 
 if [[ "$PURGE" -eq 1 ]]; then
   echo "==> 已指定 --purge，正在清理本地配置、缓存与学习数据..."
-  rm -rf "$HOME/Library/Application Support/otoha" "$HOME/Library/Caches/otoha" "$HOME/Library/Logs/otoha"
+  rm -rf \
+    "$HOME/.config/otoha" \
+    "$HOME/.local/share/otoha" \
+    "$HOME/.local/state/otoha" \
+    "$HOME/.cache/otoha" \
+    "$HOME/Library/Application Support/otoha" \
+    "$HOME/Library/Caches/otoha" \
+    "$HOME/Library/Logs/otoha"
 fi
 
 killall TextInputMenuAgent 2>/dev/null || true
@@ -41,5 +48,5 @@ killall TextInputSwitcher 2>/dev/null || true
 
 echo "卸载完成。"
 if [[ "$PURGE" -eq 0 ]]; then
-  echo "提示：已保留 ~/Library/Application Support/otoha 中的模型与配置；如需彻底清理请附加 --purge 参数。"
+  echo "提示：已保留 ~/.config/otoha 与 ~/.local/share/otoha 中的模型与配置；如需彻底清理请附加 --purge 参数。"
 fi
