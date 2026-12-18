@@ -35,7 +35,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             cmake ninja-build g++ pkg-config \
-            libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev nlohmann-json3-dev \
+            libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev fcitx5-modules-dev nlohmann-json3-dev \
+            libwayland-dev libxcb1-dev libxcb-ewmh-dev libxcb-icccm4-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v4
         with:
@@ -100,6 +101,14 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DBUILD_TESTING=OFF
           cmake --build frontends/fcitx5/build
+      - name: Build native fcitx5-otoha-ui Fluent 2 candidate plugin
+        run: |
+          cargo build --release --locked -p otoha-ui-renderer
+          cmake -S frontends/fcitx5-ui -B frontends/fcitx5-ui/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=OFF
+          cmake --build frontends/fcitx5-ui/build
       - name: Package lean Linux portable tarball
         run: |
           set -euo pipefail
@@ -119,6 +128,10 @@ jobs:
           cp frontends/fcitx5/build/libotoha.so "$STAGE/lib/fcitx5/libotoha.so"
           cp frontends/fcitx5/otoha-addon.conf "$STAGE/share/fcitx5/addon/otoha.conf"
           cp frontends/fcitx5/otoha-im.conf "$STAGE/share/fcitx5/inputmethod/otoha.conf"
+          if [[ -f frontends/fcitx5-ui/build/libotohaui.so ]]; then
+            cp frontends/fcitx5-ui/build/libotohaui.so "$STAGE/lib/fcitx5/libotohaui.so"
+            cp frontends/fcitx5-ui/otohaui-addon.conf "$STAGE/share/fcitx5/addon/otohaui.conf"
+          fi
           for theme_dir in packaging/fcitx5-themes/otoha-light packaging/fcitx5-themes/otoha-dark; do
             if [[ -d "$theme_dir" ]]; then
               cp -r "$theme_dir" "$STAGE/share/fcitx5/themes/"

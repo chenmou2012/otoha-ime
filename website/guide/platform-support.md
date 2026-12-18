@@ -24,7 +24,13 @@ description: Otoha 音羽输入法平台维护边界说明：Linux（Fcitx5）�
 
 Linux 桌面生态长期缺少兼顾**本地隐私、上下文整句精度与毫秒级手感**的现代中文输入法。聚焦 Linux（Fcitx5 5.1+）后，我们可以把全部工程精力投入到真正决定日常打字体验的能力上：
 
-- **Wayland 与 X11 原生极光悬浮面板**：独立 `otoha-dark` / `otoha-light` 主题，内置神经底线与低分差 `⇥` 轻提示。
+- **Fluent 2 流畅动效候选框与经典主题双轨并存**：新增独立纯 Rust 光栅化 UI 插件 `fcitx5-otoha-ui`（与 Otoha Studio 同源的中性石墨 / 云白 Mica 材质、焦点胶囊滑动与 Tab 差异字微动效），同时完整保留 `otoha-dark` / `otoha-light` 静态主题供 `classicui` 使用。
+
+::: info 流畅动效候选框的桌面环境支持边界
+完整的候选框复杂动效（呼出上浮、焦点胶囊平滑滑动、窗口尺寸形变与 Tab 差异字微动效）目前在 **KDE Plasma Wayland** 与 **X11 / XWayland** 环境下提供完整原生支持，安装后默认自动启用，并可在 **Otoha Studio → 手感与隐私** 中随时一键切回经典 UI。
+
+在 **GNOME Wayland**、**Hyprland / Sway / Niri** 等其他 Wayland 合成器环境下，由于合成器输入法弹窗协议差异，插件将自动回退至 Fcitx5 经典无动效 UI（`classicui` / `kimpanel`），**完全不影响正常打字与上下文整句推理**。
+:::
 - **环绕文本（Surrounding Text）直连**：直接从支持的桌面应用获取光标前文，驱动 V2 上下文编码器完成实时语境消歧。
 - **单守护进程与零外部推理库依赖**：彻底移除 ONNX Runtime（`libonnxruntime.so`）与 `otoha-update.timer`，单守护进程 `otoha-runtime` 统一托管纯 Rust SIMD 推理与可选后台轮询。
 - **零发行版打包依赖的一键部署**：通过 `install.sh` 覆盖 Arch、Ubuntu、Debian、Fedora、openSUSE 及不可变系统（Fedora Silverblue、Bazzite、SteamOS、NixOS `--no-sudo`），并具备原子槽位热升级与 5 秒健康自动回滚。

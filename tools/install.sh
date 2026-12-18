@@ -376,14 +376,14 @@ uninstall_linux() {
   if [ -f "$manifest" ]; then
     sys_addon="$(sed -n 's/^[[:space:]]*"fcitx5_addon_dir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n1)"
     install_mode="$(sed -n 's/^[[:space:]]*"install_mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n1)"
-    if [ "$install_mode" = "system_addon" ] && [ -n "$sys_addon" ] && [ -f "$sys_addon/libotoha.so" ]; then
+    if [ "$install_mode" = "system_addon" ] && [ -n "$sys_addon" ] && { [ -f "$sys_addon/libotoha.so" ] || [ -f "$sys_addon/libotohaui.so" ]; }; then
       if [ -w "$sys_addon" ]; then
-        rm -f "$sys_addon/libotoha.so"
+        rm -f "$sys_addon/libotoha.so" "$sys_addon/libotohaui.so"
       elif [ "$NO_SUDO" -eq 0 ] && command -v sudo >/dev/null 2>&1; then
-        log_info "正在移除系统插件 $sys_addon/libotoha.so（需要 sudo 权限）..."
-        sudo rm -f "$sys_addon/libotoha.so" || log_warn "未能移除 $sys_addon/libotoha.so，请手动删除"
+        log_info "正在移除系统插件 $sys_addon/libotoha{,ui}.so（需要 sudo 权限）..."
+        sudo rm -f "$sys_addon/libotoha.so" "$sys_addon/libotohaui.so" || log_warn "未能移除 $sys_addon 下的 Otoha 插件，请手动删除"
       else
-        log_warn "请手动删除系统插件：sudo rm -f $sys_addon/libotoha.so"
+        log_warn "请手动删除系统插件：sudo rm -f $sys_addon/libotoha.so $sys_addon/libotohaui.so"
       fi
     fi
   fi
@@ -395,6 +395,7 @@ uninstall_linux() {
     "$OTOHA_BIN_DIR/otohactl" \
     "$OTOHA_BIN_DIR/otoha-studio" \
     "$xdg_data/fcitx5/addon/otoha.conf" \
+    "$xdg_data/fcitx5/addon/otohaui.conf" \
     "$xdg_data/fcitx5/inputmethod/otoha.conf" \
     "$xdg_data/applications/otoha-studio.desktop" \
     "$xdg_data/icons/hicolor/scalable/apps/otoha-studio.svg" \
@@ -494,6 +495,9 @@ install_linux() {
   if [ -f "$rel_dir/share/fcitx5/addon/otoha.conf" ]; then
     cp -f "$rel_dir/share/fcitx5/addon/otoha.conf" "$xdg_data/fcitx5/addon/otoha.conf"
   fi
+  if [ -f "$rel_dir/share/fcitx5/addon/otohaui.conf" ]; then
+    cp -f "$rel_dir/share/fcitx5/addon/otohaui.conf" "$xdg_data/fcitx5/addon/otohaui.conf"
+  fi
   if [ -f "$rel_dir/share/fcitx5/inputmethod/otoha.conf" ]; then
     cp -f "$rel_dir/share/fcitx5/inputmethod/otoha.conf" "$xdg_data/fcitx5/inputmethod/otoha.conf"
   fi
@@ -513,8 +517,9 @@ install_linux() {
       "$xdg_data/icons/hicolor/scalable/apps/otoha-studio.svg"
   fi
 
-  # 安装 Fcitx5 共享插件 libotoha.so
+  # 安装 Fcitx5 共享插件 libotoha.so（及可选流畅候选框 libotohaui.so）
   so_src="$rel_dir/lib/fcitx5/libotoha.so"
+  ui_so_src="$rel_dir/lib/fcitx5/libotohaui.so"
   sys_addondir="$(detect_fcitx5_sys_addondir || true)"
   install_mode="user_only"
   recorded_addondir="$OTOHA_HOME/fcitx5"
@@ -524,11 +529,17 @@ install_linux() {
     if [ "$NO_SUDO" -eq 0 ] && [ -n "$sys_addondir" ]; then
       if [ -w "$sys_addondir" ]; then
         install -Dm755 "$so_src" "$sys_addondir/libotoha.so"
+        if [ -f "$ui_so_src" ]; then
+          install -Dm755 "$ui_so_src" "$sys_addondir/libotohaui.so"
+        fi
         install_mode="system_addon"
         recorded_addondir="$sys_addondir"
       elif command -v sudo >/dev/null 2>&1; then
-        log_info "正在将 Fcitx5 插件 libotoha.so 安装到 $sys_addondir（仅此单文件需 sudo，便于免注销热重载）..."
+        log_info "正在将 Fcitx5 插件安装到 $sys_addondir（需要一次 sudo，便于免注销热重载）..."
         if sudo install -Dm755 "$so_src" "$sys_addondir/libotoha.so"; then
+          if [ -f "$ui_so_src" ]; then
+            sudo install -Dm755 "$ui_so_src" "$sys_addondir/libotohaui.so" || log_warn "libotohaui.so 安装失败，将自动回退经典 UI"
+          fi
           install_mode="system_addon"
           recorded_addondir="$sys_addondir"
         else
@@ -540,6 +551,9 @@ install_linux() {
     if [ "$install_mode" = "user_only" ]; then
       mkdir -p "$OTOHA_HOME/fcitx5" "$xdg_config/environment.d"
       install -Dm755 "$so_src" "$OTOHA_HOME/fcitx5/libotoha.so"
+      if [ -f "$ui_so_src" ]; then
+        install -Dm755 "$ui_so_src" "$OTOHA_HOME/fcitx5/libotohaui.so"
+      fi
       if [ -n "$sys_addondir" ]; then
         printf 'FCITX_ADDON_DIRS=%s:%s\n' "$OTOHA_HOME/fcitx5" "$sys_addondir" > "$xdg_config/environment.d/60-otoha-fcitx5.conf"
       else

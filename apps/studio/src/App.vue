@@ -34,8 +34,13 @@ const {
   persist: persistUiPrefs,
   minimizeToTray,
   autostartTray,
+  fluentUiEnabled,
+  fluentUiTheme,
+  fluentUiFontSize,
+  fluentUiReducedMotion,
   setMinimizeToTray,
   setAutostartTray,
+  setFluentUiPrefs,
 } = useDashboardLayout();
 
 const activeTab = ref<NavTab>("dashboard");
@@ -646,6 +651,10 @@ onBeforeUnmount(() => {
                 :loading-trace="runtime.loadingTrace.value"
                 :minimize-to-tray="minimizeToTray"
                 :autostart-tray="autostartTray"
+                :fluent-ui-enabled="fluentUiEnabled"
+                :fluent-ui-theme="fluentUiTheme"
+                :fluent-ui-font-size="fluentUiFontSize"
+                :fluent-ui-reduced-motion="fluentUiReducedMotion"
                 :saving="saving"
                 :online="runtime.online.value"
                 @patch-config="
@@ -692,6 +701,20 @@ onBeforeUnmount(() => {
                         notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
                       )
                       .catch((e) => notify(`更新开机自启失败：${String(e)}`))
+                "
+                @update-fluent-ui="
+                  (patch) =>
+                    void setFluentUiPrefs(patch)
+                      .then(() =>
+                        notify(
+                          patch.enabled !== undefined
+                            ? patch.enabled
+                              ? '已启用 Fluent 2 流畅候选框（KDE Wayland / X11 即时生效）'
+                              : '已切回 Fcitx5 经典静态 UI'
+                            : '流畅候选框偏好已保存并同步',
+                        ),
+                      )
+                      .catch((e) => notify(`保存候选框偏好失败：${String(e)}`))
                 "
               />
 

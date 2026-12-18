@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/otoha-protocol",
     "crates/otoha-session",
+    "crates/otoha-ui-renderer",
     "crates/otoha-rt",
     "crates/otoha-storage",
     "crates/otoha-updater",

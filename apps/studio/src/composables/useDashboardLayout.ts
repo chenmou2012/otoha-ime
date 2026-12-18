@@ -171,6 +171,10 @@ function normalizeLayout(raw: WidgetLayoutItem[] | null | undefined): WidgetLayo
 const layout = ref<WidgetLayoutItem[]>(loadLocalFallback());
 const minimizeToTray = ref(false);
 const autostartTray = ref(false);
+const fluentUiEnabled = ref(true);
+const fluentUiTheme = ref<"auto" | "dark" | "light">("auto");
+const fluentUiFontSize = ref(15);
+const fluentUiReducedMotion = ref(false);
 const initialized = ref(false);
 
 function loadLocalFallback(): WidgetLayoutItem[] {
@@ -222,6 +226,10 @@ export function useDashboardLayout() {
         dashboard_layout: layout.value,
         minimize_to_tray: minimizeToTray.value,
         autostart_tray: autostartTray.value,
+        fcitx5_fluent_ui_enabled: fluentUiEnabled.value,
+        fcitx5_fluent_ui_theme: fluentUiTheme.value,
+        fcitx5_fluent_ui_font_size: fluentUiFontSize.value,
+        fcitx5_fluent_ui_reduced_motion: fluentUiReducedMotion.value,
       };
       try {
         await api.saveStudioUiPrefs(prefs);
@@ -243,6 +251,25 @@ export function useDashboardLayout() {
         }
         minimizeToTray.value = Boolean(prefs.minimize_to_tray);
         autostartTray.value = Boolean(prefs.autostart_tray);
+        if (typeof prefs.fcitx5_fluent_ui_enabled === "boolean") {
+          fluentUiEnabled.value = prefs.fcitx5_fluent_ui_enabled;
+        }
+        if (
+          prefs.fcitx5_fluent_ui_theme === "auto" ||
+          prefs.fcitx5_fluent_ui_theme === "dark" ||
+          prefs.fcitx5_fluent_ui_theme === "light"
+        ) {
+          fluentUiTheme.value = prefs.fcitx5_fluent_ui_theme;
+        }
+        if (
+          typeof prefs.fcitx5_fluent_ui_font_size === "number" &&
+          Number.isFinite(prefs.fcitx5_fluent_ui_font_size)
+        ) {
+          fluentUiFontSize.value = Math.min(22, Math.max(12, Math.round(prefs.fcitx5_fluent_ui_font_size)));
+        }
+        if (typeof prefs.fcitx5_fluent_ui_reduced_motion === "boolean") {
+          fluentUiReducedMotion.value = prefs.fcitx5_fluent_ui_reduced_motion;
+        }
         const alreadyMigrated = localStorage.getItem(LEGACY_MIGRATION_FLAG) === "1";
         if (!alreadyMigrated) {
           // 激进迁移旧版 12 模块默认布局至精简 5 模块，仅执行一次并立即落盘
@@ -337,16 +364,50 @@ export function useDashboardLayout() {
     }
   };
 
+  const setFluentUiPrefs = async (patch: {
+    enabled?: boolean;
+    themeMode?: "auto" | "dark" | "light";
+    fontSize?: number;
+    reducedMotion?: boolean;
+  }) => {
+    const prev = {
+      enabled: fluentUiEnabled.value,
+      themeMode: fluentUiTheme.value,
+      fontSize: fluentUiFontSize.value,
+      reducedMotion: fluentUiReducedMotion.value,
+    };
+    if (patch.enabled !== undefined) fluentUiEnabled.value = patch.enabled;
+    if (patch.themeMode !== undefined) fluentUiTheme.value = patch.themeMode;
+    if (patch.fontSize !== undefined) {
+      fluentUiFontSize.value = Math.min(22, Math.max(12, Math.round(patch.fontSize)));
+    }
+    if (patch.reducedMotion !== undefined) fluentUiReducedMotion.value = patch.reducedMotion;
+    try {
+      await persist(true);
+    } catch (e) {
+      fluentUiEnabled.value = prev.enabled;
+      fluentUiTheme.value = prev.themeMode;
+      fluentUiFontSize.value = prev.fontSize;
+      fluentUiReducedMotion.value = prev.reducedMotion;
+      throw e;
+    }
+  };
+
   return {
     layout,
     minimizeToTray,
     autostartTray,
+    fluentUiEnabled,
+    fluentUiTheme,
+    fluentUiFontSize,
+    fluentUiReducedMotion,
     visibleWidgets,
     activePreset,
     hydrateFromDisk,
     persist,
     setMinimizeToTray,
     setAutostartTray,
+    setFluentUiPrefs,
     toggleWidget,
     setWidgetEnabled,
     cycleWidgetSpan,

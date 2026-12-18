@@ -87,6 +87,9 @@ versions: dict[str, str] = {
     "crates/otoha-session/Cargo.toml": extract_regex(
         "crates/otoha-session/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
     ),
+    "crates/otoha-ui-renderer/Cargo.toml": extract_regex(
+        "crates/otoha-ui-renderer/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
+    ),
     "crates/otoha-storage/Cargo.toml": extract_regex(
         "crates/otoha-storage/Cargo.toml", r'^version\s*=\s*"([^"]+)"', "package.version"
     ),
@@ -110,6 +113,12 @@ versions: dict[str, str] = {
     ),
     "frontends/fcitx5/otoha-addon.conf": extract_regex(
         "frontends/fcitx5/otoha-addon.conf", r"^Version=([^\s]+)", "Addon Version"
+    ),
+    "frontends/fcitx5-ui/CMakeLists.txt": extract_regex(
+        "frontends/fcitx5-ui/CMakeLists.txt", r"project\(fcitx5-otoha-ui\s+VERSION\s+([^\s\)]+)", "CMake VERSION"
+    ),
+    "frontends/fcitx5-ui/otohaui-addon.conf": extract_regex(
+        "frontends/fcitx5-ui/otohaui-addon.conf", r"^Version=([^\s]+)", "UI Addon Version"
     ),
     "tools/install.sh": extract_regex(
         "tools/install.sh", r'^OTOHA_DEFAULT_VERSION="([^"]+)"', "OTOHA_DEFAULT_VERSION"
@@ -170,6 +179,7 @@ if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", canonical):
 canonical_numeric = canonical.split("-", 1)[0]
 numeric_only_keys = {
     "frontends/fcitx5/CMakeLists.txt",
+    "frontends/fcitx5-ui/CMakeLists.txt",
 }
 
 print(f"==> 基准版本号：{canonical}（纯数字核心：{canonical_numeric}）")
@@ -336,7 +346,7 @@ print("\n==> 全部发版一致性检查项通过！")
 PY
 
 if [[ "$check_zero_net" -eq 1 ]]; then
-  echo "==> 检查 6-crate 编译期零网络依赖边界（全仓仅 otoha-updater 允许含网络栈）..."
+  echo "==> 检查 7-crate 编译期零网络依赖边界（全仓仅 otoha-updater 允许含网络栈）..."
   session_tree="$(cd "$repo_root" && cargo tree -p otoha-session --locked)"
   if [[ "$(printf '%s\n' "$session_tree" | wc -l)" -ne 1 ]]; then
     echo "错误：otoha-session 必须保持零外部 crate 依赖（仅限 std），检测到额外依赖：" >&2
@@ -352,7 +362,7 @@ if [[ "$check_zero_net" -eq 1 ]]; then
   fi
   echo "  [OK      ] otoha-rt 纯推理核心零网络/零异步/零 ORT 审计通过"
 
-  for pkg in otoha-storage otoha-protocol otoha-ctl otoha-studio; do
+  for pkg in otoha-ui-renderer otoha-storage otoha-protocol otoha-ctl otoha-studio; do
     pkg_tree="$(cd "$repo_root" && cargo tree -p "$pkg" --locked)"
     if printf '%s\n' "$pkg_tree" | grep -iE '\b(reqwest|hyper|rustls|native-tls|curl|ureq|surf|isahc|otoha-updater)\b'; then
       echo "错误：检测到 ${pkg} 引入了网络或更新器依赖！" >&2

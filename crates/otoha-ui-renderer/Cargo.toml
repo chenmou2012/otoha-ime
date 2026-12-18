@@ -1,0 +1,17 @@
+[package]
+name = "otoha-ui-renderer"
+version = "0.5.0-rc.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Otoha 纯 Rust Fluent 2 候选框动效、排版与光栅化渲染静态库（零网络依赖、C99 ABI）"
+
+[lib]
+name = "otoha_ui_renderer"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+cosmic-text = "0.13"
+tiny-skia = "0.11"
+
+[dev-dependencies]
+png = "0.17"

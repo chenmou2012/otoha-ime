@@ -40,6 +40,10 @@ export interface StudioUiPrefs {
   dashboard_layout: WidgetLayoutItem[];
   minimize_to_tray?: boolean;
   autostart_tray?: boolean;
+  fcitx5_fluent_ui_enabled?: boolean;
+  fcitx5_fluent_ui_theme?: "auto" | "dark" | "light";
+  fcitx5_fluent_ui_font_size?: number;
+  fcitx5_fluent_ui_reduced_motion?: boolean;
 }
 
 export interface ServiceStatusSnapshot {

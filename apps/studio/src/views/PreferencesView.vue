@@ -2,6 +2,7 @@
 /** 手感与隐私设置页主编排视图：聚合隐私与学习、日常手感、高级选项、OpenPGP 诊断采集与 Studio 托盘分区。 */
 import AppearanceSection from "../components/preferences/AppearanceSection.vue";
 import DecodingContextSection from "../components/preferences/DecodingContextSection.vue";
+import FluentUiSection, { type FluentUiThemeMode } from "../components/preferences/FluentUiSection.vue";
 import LearningSection from "../components/preferences/LearningSection.vue";
 import TraceCaptureSection from "../components/preferences/TraceCaptureSection.vue";
 import TrayBehaviorSection from "../components/preferences/TrayBehaviorSection.vue";
@@ -23,6 +24,10 @@ defineProps<{
   loadingTrace?: boolean;
   minimizeToTray?: boolean;
   autostartTray?: boolean;
+  fluentUiEnabled?: boolean;
+  fluentUiTheme?: FluentUiThemeMode;
+  fluentUiFontSize?: number;
+  fluentUiReducedMotion?: boolean;
   saving: boolean;
   online: boolean;
 }>();
@@ -40,6 +45,15 @@ const emit = defineEmits<{
   (e: "open-trace-dir"): void;
   (e: "toggle-minimize-to-tray", enabled: boolean): void;
   (e: "toggle-autostart-tray", enabled: boolean): void;
+  (
+    e: "update-fluent-ui",
+    patch: {
+      enabled?: boolean;
+      themeMode?: FluentUiThemeMode;
+      fontSize?: number;
+      reducedMotion?: boolean;
+    },
+  ): void;
   (e: "notify", msg: string): void;
 }>();
 </script>
@@ -99,6 +113,15 @@ const emit = defineEmits<{
         @notify="(m) => emit('notify', m)"
       />
     </template>
+
+    <FluentUiSection
+      :enabled="fluentUiEnabled ?? true"
+      :theme-mode="fluentUiTheme ?? 'auto'"
+      :font-size="fluentUiFontSize ?? 15"
+      :reduced-motion="fluentUiReducedMotion ?? false"
+      :saving="saving"
+      @update="(p) => emit('update-fluent-ui', p)"
+    />
 
     <TrayBehaviorSection
       :minimize-to-tray="minimizeToTray"

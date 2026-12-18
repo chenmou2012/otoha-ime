@@ -81,6 +81,12 @@ otohactl doctor
   <figcaption>Arch Linux KDE Wayland 下原生 Fcitx5（otoha-light 主题）打字候选框</figcaption>
 </figure>
 
+::: info 关于流畅动效候选框（`fcitx5-otoha-ui`）的桌面支持说明
+安装包同时附带自研的 Fluent 2 流畅动效候选框插件 `libotohaui.so`：
+- **KDE Plasma Wayland** 与 **X11 / XWayland**：默认自动启用，提供完整的呼出上浮、焦点胶囊平滑滑动、分数缩放与 Tab 差异字微动效，并自动跟随 Otoha Studio 深浅主题（可在 **Otoha Studio → 手感与隐私** 一键切回经典 UI 或开启减弱动态效果）。
+- **其他 Wayland 合成器（如 GNOME Wayland、Hyprland / Sway 等）**：自动回退至 Fcitx5 经典无动效 UI（`classicui` / `kimpanel`），不影响正常打字。
+:::
+
 ## 4. 升级与卸载
 
 ### 升级程序与模型
