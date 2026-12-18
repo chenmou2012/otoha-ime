@@ -1,6 +1,6 @@
 {
-  "catalog_seq": 6,
-  "published_at": "2026-12-18T07:23:48Z",
+  "catalog_seq": 8,
+  "published_at": "2026-12-18T13:06:59Z",
   "update_api_base": "https://api.otoha.madoromi.dev",
   "r2_mirror_base": "https://dl.otoha.madoromi.dev",
   "pgp_keys": [
@@ -16,11 +16,11 @@
     }
   ],
   "app": {
-    "version": "0.5.0-rc.1",
+    "version": "0.5.0-rc.2",
     "channel": "stable",
-    "published_at": "2026-12-18T07:23:48Z",
-    "notes": "Linux（Fcitx5）官方发版全面切换至纯 Rust SIMD 原生推理引擎（零 ONNX Runtime 依赖，便携包 14.46 MiB）与 OMP v2.0 + OLP v1.0 + ORP v1.0 模块化生态；默认指向 Otoha V2 Flash 1217 (W4Dec+I8) 上下文消歧模型并配套 Pro 1215 (W4+I8) 高速旗舰与官方默认 OLP 词库组合；Otoha Studio 升级为「推理引擎」控制中心，新增每模型稀疏 JumpReLU SAE 特征补丁管理；全线迁移至 otoha.madoromi.dev 域名族。",
-    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.5.0-rc.1",
+    "published_at": "2026-12-18T13:06:59Z",
+    "notes": "新增纯 Rust Fluent 2 原生候选框插件 fcitx5-otoha-ui（KDE Plasma Wayland / X11 支持临界阻尼弹簧、光标跟随、轻翻页动效、悬停高亮、简体回退链锁定与 X11 DPI 缩放/长预编辑防溢出）；Otoha Studio 升级为 WinUI 3 / Fluent 2 视觉体系；新增双拼紧凑原码预编辑模式、双拼显式单引号中英混输，并修复分号双拼顶屏边界与安装后自动重启守护进程。",
+    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.5.0-rc.2",
     "linux_aur_cmd": "curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh",
     "windows": null
   },
