@@ -20,9 +20,7 @@ use crate::tokens::{SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, SHADOW_BOTTOM, ThemeM
 #[derive(Debug, Clone, Copy)]
 pub struct OtohaUiConfig {
     pub theme: u8,
-    pub layout_vertical: u8,
     pub reduced_motion: u8,
-    pub show_preedit: u8,
     pub font_size_px: f32,
     pub scale_factor: f32,
 }
@@ -108,9 +106,7 @@ impl OtohaUiRenderer {
 
     pub fn set_config(&mut self, cfg: RenderConfig) {
         let changed = self.config.theme != cfg.theme
-            || self.config.layout_vertical != cfg.layout_vertical
             || self.config.reduced_motion != cfg.reduced_motion
-            || self.config.show_preedit != cfg.show_preedit
             || (self.config.font_size_px - cfg.font_size_px).abs() > 0.05
             || (self.config.scale_factor - cfg.scale_factor).abs() > 0.005;
         self.config = cfg;
@@ -119,7 +115,7 @@ impl OtohaUiRenderer {
         }
     }
 
-    /// 立即重置隐藏（跳过 75ms 退场淡出，用于 suspend 切换回 classicui 或销毁前清理）。
+    /// 立即重置隐藏（跳过 75ms 退场淡出，用于 suspend 切换回 classicui 或 Wayland 上屏防位移）。
     pub fn reset_immediate(&mut self) {
         self.snapshot = PanelSnapshot::default();
         self.layout = PanelLayout::empty();
@@ -130,7 +126,7 @@ impl OtohaUiRenderer {
     pub fn update_snapshot(&mut self, snap: PanelSnapshot, now_ms: u64) {
         let has_content = snap.visible
             && (!snap.candidates.is_empty()
-                || (self.config.show_preedit && !snap.preedit.is_empty())
+                || !snap.preedit.is_empty()
                 || !snap.aux_up.is_empty()
                 || !snap.aux_down.is_empty());
 
@@ -320,9 +316,7 @@ pub unsafe extern "C" fn otoha_ui_set_config(
         } else {
             ThemeMode::Dark
         },
-        layout_vertical: c.layout_vertical != 0,
         reduced_motion: c.reduced_motion != 0,
-        show_preedit: c.show_preedit != 0,
         font_size_px: if c.font_size_px.is_finite() && c.font_size_px > 0.0 {
             c.font_size_px.clamp(11.0, 28.0)
         } else {
@@ -578,10 +572,8 @@ mod tests {
         let mut r = OtohaUiRenderer::new();
         r.set_config(RenderConfig {
             theme: ThemeMode::Dark,
-            layout_vertical: false,
             reduced_motion: false,
-            show_preedit: true,
-            font_size_px: 15.0,
+            font_size_px: 17.5,
             scale_factor: 2.0,
         });
 
@@ -628,19 +620,17 @@ mod tests {
             save_pixmap_png(pix, &format!("tab_diff_dark_{dt}ms.png"));
         }
 
-        // 3. 竖排 + 浅色主题 + 高亮第 2 项
+        // 3. 浅色主题 + 减弱动态效果 + 高亮第 2 项
         r.set_config(RenderConfig {
             theme: ThemeMode::Light,
-            layout_vertical: true,
             reduced_motion: true,
-            show_preedit: true,
-            font_size_px: 15.0,
+            font_size_px: 17.5,
             scale_factor: 2.0,
         });
         r.update_snapshot(sample_snapshot("今天天气真不错", "2/3 · 气→汽", 1), 800);
         let m_light = r.measure(800);
         assert_eq!(m_light.needs_next_frame, 0, "reduced_motion must settle immediately");
-        let pix_light = r.render_rgba(800).expect("light vertical frame");
-        save_pixmap_png(pix_light, "candidate_light_vertical.png");
+        let pix_light = r.render_rgba(800).expect("light frame");
+        save_pixmap_png(pix_light, "candidate_light_horizontal.png");
     }
 }

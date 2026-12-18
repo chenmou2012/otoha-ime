@@ -370,11 +370,9 @@ impl RuntimeConfig {
         }
         self.sentence_cycle_hint_margin = self.sentence_cycle_hint_margin.clamp(0.0, 3.0);
         self.sentence_cycle_hint_delay_ms = self.sentence_cycle_hint_delay_ms.clamp(0, 2000);
-        let nav = self.candidate_nav_mode.trim().to_ascii_lowercase();
-        self.candidate_nav_mode = match nav.as_str() {
-            "horizontal" | "vertical" => nav,
-            _ => default_candidate_nav_mode(),
-        };
+        // 固定横排候选栏与候选窗内预编辑（保留旧字段反序列化兼容，统一归一化为 horizontal / false）
+        self.candidate_nav_mode = default_candidate_nav_mode();
+        self.inline_preedit = false;
         self.candidate_page_size = self.candidate_page_size.clamp(3, 9);
         let allowed_puncts = [",", ".", ";", ":", "!", "?", "\\", "^"];
         let mut kept_puncts = Vec::new();

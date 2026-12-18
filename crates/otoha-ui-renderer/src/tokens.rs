@@ -63,7 +63,7 @@ pub struct Palette {
     pub text: Rgba,
     /// 高亮候选正文色
     pub text_active: Rgba,
-    /// 预编辑与次级文字色
+    /// 候选窗顶部预编辑文字色
     pub text_secondary: Rgba,
     /// 注释与弱化文字色
     pub text_muted: Rgba,
@@ -152,7 +152,6 @@ pub const ITEM_PAD_LEFT: f32 = 11.0;
 pub const ITEM_PAD_RIGHT: f32 = 10.0;
 pub const ITEM_PAD_Y: f32 = 5.0;
 pub const ITEM_GAP_H: f32 = 3.0;
-pub const ITEM_GAP_V: f32 = 2.0;
 pub const LABEL_TEXT_GAP: f32 = 5.0;
 pub const TEXT_COMMENT_GAP: f32 = 6.0;
 pub const ACCENT_BAR_W: f32 = 3.0;
@@ -161,4 +160,3 @@ pub const PAGER_BTN_W: f32 = 22.0;
 pub const PAGER_BTN_H: f32 = 24.0;
 pub const PREEDIT_PAD_X: f32 = 8.0;
 pub const PREEDIT_PAD_Y: f32 = 4.0;
-pub const VERTICAL_MIN_W: f32 = 216.0;

@@ -134,6 +134,15 @@ OtohaUI::OtohaUI(fcitx::Instance* instance)
 #endif
   initialized_ = true;
 
+  // 监听上屏事件：KWin Wayland 的 zwp_input_panel_v1 会随上屏后的新光标瞬移，
+  // 记录最近上屏时间戳以便 Wayland 上屏时跳过淡出，避免“跳到新光标再淡出”的割裂感。
+  auto on_commit = [this](fcitx::Event&) { last_commit_ms_ = monotonicNowMs(); };
+  commit_handler_ = instance_->watchEvent(
+      fcitx::EventType::InputContextCommitString, fcitx::EventWatcherPhase::Default, on_commit);
+  commit_cursor_handler_ = instance_->watchEvent(
+      fcitx::EventType::InputContextCommitStringWithCursor, fcitx::EventWatcherPhase::Default,
+      on_commit);
+
   // 轻量 2 秒周期 stat() 监听 studio_ui.json 变更，保证 Studio 切主题或一键回退经典 UI 秒生效
   prefs_watch_timer_ = instance_->eventLoop().addTimeEvent(
       CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 2000000ULL, 200000ULL,
@@ -154,6 +163,8 @@ OtohaUI::OtohaUI(fcitx::Instance* instance)
 
 OtohaUI::~OtohaUI() {
   prefs_watch_timer_.reset();
+  commit_handler_.reset();
+  commit_cursor_handler_.reset();
   hideAllBackends();
 #ifdef OTOHA_UI_ENABLE_WAYLAND
   wayland_.reset();
@@ -279,19 +290,19 @@ void OtohaUI::hideAllBackends() {
 #endif
 }
 
-void OtohaUI::applyRendererConfig(float scale_factor, bool layout_vertical) {
+void OtohaUI::applyRendererConfig(float scale_factor) {
   if (!renderer_) return;
   OtohaUiConfig cfg{};
   cfg.theme = settings_.resolvedTheme();
-  cfg.layout_vertical = layout_vertical ? 1 : 0;
   cfg.reduced_motion = settings_.reduced_motion ? 1 : 0;
-  cfg.show_preedit = 1;
   cfg.font_size_px = settings_.font_size_px;
   cfg.scale_factor = std::clamp(scale_factor, 0.75f, 4.0f);
   otoha_ui_set_config(renderer_, &cfg);
 }
 
-bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor) {
+bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor,
+                                           bool& out_has_content) {
+  out_has_content = false;
   if (!renderer_) return false;
   const uint64_t now_ms = monotonicNowMs();
 
@@ -309,7 +320,6 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
   const std::string aux_down_str = panel.auxDown().toString();
 
   auto clist = panel.candidateList();
-  bool layout_vertical = false;
   bool has_prev = false;
   bool has_next = false;
   int32_t cursor_idx = -1;
@@ -325,7 +335,6 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
   std::vector<OtohaUiCandidateInput> ffi_cands;
 
   if (clist && !clist->empty()) {
-    layout_vertical = (clist->layoutHint() == fcitx::CandidateLayoutHint::Vertical);
     cursor_idx = clist->cursorIndex();
     if (auto* pageable = clist->toPageable()) {
       has_prev = pageable->hasPrev();
@@ -357,11 +366,11 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
     }
   }
 
-  last_layout_vertical_ = layout_vertical;
-  applyRendererConfig(scale_factor, layout_vertical);
+  applyRendererConfig(scale_factor);
 
   const bool visible =
       !preedit_str.empty() || !aux_up_str.empty() || !aux_down_str.empty() || !ffi_cands.empty();
+  out_has_content = visible;
 
   OtohaUiSnapshotInput snap{};
   snap.preedit_ptr = preedit_str.data();
@@ -397,12 +406,13 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
 
   if (!ic) {
     last_ic_.unwatch();
-    const bool still_drawing = pushSnapshotFromInputContext(nullptr, 1.0f);
+    bool has_content = false;
+    const bool still_drawing = pushSnapshotFromInputContext(nullptr, 1.0f, has_content);
     if (!still_drawing) {
       hideAllBackends();
       return;
     }
-    // 失焦触发 75ms 极短淡出时沿原显示后端把退场帧播完并自动收尾销毁
+    // 失焦触发 75ms 极短淡出时沿原显示后端把退场帧播完并自动收尾销毁（冻结坐标）
     if (!last_display_.empty()) {
 #ifdef OTOHA_UI_ENABLE_WAYLAND
       if (wayland_ && wayland_->supportsDisplay(last_display_)) {
@@ -412,7 +422,7 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
 #endif
 #ifdef OTOHA_UI_ENABLE_XCB
       if (xcb_ && xcb_->supportsDisplay(last_display_)) {
-        xcb_->present(last_display_, nullptr, true);
+        xcb_->present(last_display_, nullptr, true, /*freeze_pos=*/true);
         return;
       }
 #endif
@@ -431,8 +441,18 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
     if (xcb_) xcb_->hideAll();
 #endif
     const float scale = wayland_->scaleFactorForDisplay(display);
-    const bool visible = pushSnapshotFromInputContext(ic, scale);
-    wayland_->present(display, visible);
+    bool has_content = false;
+    bool still_drawing = pushSnapshotFromInputContext(ic, scale, has_content);
+    if (!has_content && still_drawing) {
+      const uint64_t now_ms = monotonicNowMs();
+      // 若刚刚发生上屏（<=120ms），KWin 会立刻把 overlay panel 瞬移到新光标处，
+      // 此时跳过淡出立刻隐去，彻底消除上屏位置割裂；Esc/退格清空等未上屏场景照常淡出。
+      if (last_commit_ms_ > 0 && now_ms - last_commit_ms_ <= 120ULL) {
+        if (renderer_) otoha_ui_reset_immediate(renderer_);
+        still_drawing = false;
+      }
+    }
+    wayland_->present(display, still_drawing);
     return;
   }
 #endif
@@ -443,8 +463,10 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
     if (wayland_) wayland_->hideAll();
 #endif
     const float scale = xcb_->scaleFactorForDisplay(display);
-    const bool visible = pushSnapshotFromInputContext(ic, scale);
-    xcb_->present(display, ic, visible);
+    bool has_content = false;
+    const bool still_drawing = pushSnapshotFromInputContext(ic, scale, has_content);
+    // XCB 退场期间冻结窗口坐标，保证上屏后始终在原输入框位置原地淡出
+    xcb_->present(display, ic, still_drawing, /*freeze_pos=*/!has_content);
     return;
   }
 #endif

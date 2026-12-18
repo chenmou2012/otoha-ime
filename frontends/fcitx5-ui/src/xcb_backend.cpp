@@ -79,8 +79,8 @@ struct XcbDisplayState {
   void ensurePixmap(uint32_t w, uint32_t h);
   void blitPixmap();
   void hide();
-  void renderFrame(bool force_raise);
-  void scheduleFrame();
+  void renderFrame(bool force_raise, bool freeze_pos);
+  void scheduleFrame(bool freeze_pos);
   void destroy();
   ~XcbDisplayState() { destroy(); }
 };
@@ -174,7 +174,7 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
                 blitPixmap();
                 xcb_flush(conn);
               } else {
-                renderFrame(false);
+                renderFrame(false, false);
               }
               return true;
             }
@@ -216,18 +216,18 @@ void XcbDisplayState::hide() {
   last_win_y = INT_MIN;
 }
 
-void XcbDisplayState::scheduleFrame() {
+void XcbDisplayState::scheduleFrame(bool freeze_pos) {
   if (!parent || !parent->instance() || frame_timer) return;
   frame_timer = parent->instance()->eventLoop().addTimeEvent(
       CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 16000ULL, 2000ULL,
-      [this](fcitx::EventSourceTime*, uint64_t) {
+      [this, freeze_pos](fcitx::EventSourceTime*, uint64_t) {
         frame_timer.reset();
-        if (mapped) renderFrame(false);
+        if (mapped) renderFrame(false, freeze_pos);
         return true;
       });
 }
 
-void XcbDisplayState::renderFrame(bool force_raise) {
+void XcbDisplayState::renderFrame(bool force_raise, bool freeze_pos) {
   if (!isReady() || !parent || !parent->renderer()) return;
   const uint64_t now_ms = monotonicNowMs();
   const OtohaUiFrameMetrics m = otoha_ui_measure(parent->renderer(), now_ms);
@@ -241,14 +241,18 @@ void XcbDisplayState::renderFrame(bool force_raise) {
   const int32_t scr_w = static_cast<int32_t>(screen->width_in_pixels);
   const int32_t scr_h = static_cast<int32_t>(screen->height_in_pixels);
 
-  int32_t x = last_cursor_x - m.anchor_offset_x;
-  int32_t y = last_cursor_y + std::max(last_cursor_h, 16) + 4 - m.anchor_offset_y;
-  if (x + static_cast<int32_t>(w) > scr_w) {
-    x = std::max(0, scr_w - static_cast<int32_t>(w));
-  }
-  if (x < 0) x = 0;
-  if (y + static_cast<int32_t>(h) > scr_h) {
-    y = std::max(0, last_cursor_y - static_cast<int32_t>(h) + m.anchor_offset_y - 4);
+  int32_t x = last_win_x;
+  int32_t y = last_win_y;
+  if (!freeze_pos || !mapped || x == INT_MIN || y == INT_MIN) {
+    x = last_cursor_x - m.anchor_offset_x;
+    y = last_cursor_y + std::max(last_cursor_h, 16) + 4 - m.anchor_offset_y;
+    if (x + static_cast<int32_t>(w) > scr_w) {
+      x = std::max(0, scr_w - static_cast<int32_t>(w));
+    }
+    if (x < 0) x = 0;
+    if (y + static_cast<int32_t>(h) > scr_h) {
+      y = std::max(0, last_cursor_y - static_cast<int32_t>(h) + m.anchor_offset_y - 4);
+    }
   }
 
   // 高水位分桶窗口尺寸（透明 ARGB 区域完全不可见，输入会话期间只增不缩），
@@ -318,7 +322,7 @@ void XcbDisplayState::renderFrame(bool force_raise) {
   xcb_flush(conn);
 
   if (needs_more) {
-    scheduleFrame();
+    scheduleFrame(freeze_pos);
   }
 }
 
@@ -416,14 +420,15 @@ bool XcbBackend::supportsDisplay(const std::string& display) const {
 
 float XcbBackend::scaleFactorForDisplay(const std::string&) const { return 1.0f; }
 
-void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bool visible) {
+void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bool visible,
+                         bool freeze_pos) {
   auto* st = resolveDisplay(display);
   if (!st || !st->isReady()) return;
   if (!visible) {
     st->hide();
     return;
   }
-  if (ic) {
+  if (ic && !freeze_pos) {
     const auto rect = ic->cursorRect();
     if (rect.left() != 0 || rect.top() != 0 || rect.height() != 0) {
       st->last_cursor_x = rect.left();
@@ -432,7 +437,7 @@ void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bo
     }
   }
   st->frame_timer.reset();
-  st->renderFrame(/*force_raise=*/true);
+  st->renderFrame(/*force_raise=*/!freeze_pos, freeze_pos);
 }
 
 void XcbBackend::hideAll() {

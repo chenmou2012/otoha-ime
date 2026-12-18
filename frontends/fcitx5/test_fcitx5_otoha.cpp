@@ -613,46 +613,17 @@ int main(int argc, char** cli_argv) {
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_period), false);
     server.setSmartNumberPunct(true);
 
-    // 1.9 竖排模式下左右方向键、Home/End、中部插入与 Delete 预编辑光标编辑
-    server.setVerticalNav(true);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    // 1.9 横排模式下 Home / Delete / End 预编辑光标编辑（已移除竖排模式，预编辑统一显示在候选窗顶部）
     for (char ch : std::string("wshzgr")) {
       testfrontend->call<fcitx::ITestFrontend::keyEvent>(
           uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
     }
-    // 左移 3 格到 `wsh|zgr`，插入 `i` -> `wshizgr`，预编辑转为 `w'shi'z'g'r` 且光标落在 `w'shi|`（偏移 5）
-    for (int i = 0; i < 3; ++i) {
-      testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Left), false);
-    }
-    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 3);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_i), false);
-    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "w'shi'z'g'r");
-    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 5);
-    // Home 跳至段首，Delete 删除首字母 `w`，End 跳回末尾
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Home), false);
     OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 0);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Delete), false);
-    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "shizgr");
+    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "shzgr");
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_End), false);
-    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 6);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
-
-    // 双拼 `jbtm` 在末尾展示展开全拼 `jin'tian`，左移进入中部时自动切回原码 `jbt|m` 避免光标错位
-    for (char ch : std::string("jbtm")) {
-      testfrontend->call<fcitx::ITestFrontend::keyEvent>(
-          uuid, fcitx::Key(static_cast<fcitx::KeySym>(ch)), false);
-    }
-    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin'tian");
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Left), false);
-    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jbtm");
-    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 3);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Right), false);
-    OTOHA_CHECK(ic->inputPanel().preedit().toString() == "jin'tian");
-    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 8);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
-    server.setVerticalNav(false);
-    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    OTOHA_CHECK(ic->inputPanel().preedit().cursor() == 5);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
 
     // 1.10 Ctrl+. 快速切换半角标点与中文标点（空输入直通半角，组句中输出候选 + 半角标点）

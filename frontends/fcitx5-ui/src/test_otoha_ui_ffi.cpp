@@ -14,10 +14,8 @@ int main() {
 
   OtohaUiConfig cfg{};
   cfg.theme = OTOHA_UI_THEME_DARK;
-  cfg.layout_vertical = 0;
   cfg.reduced_motion = 0;
-  cfg.show_preedit = 1;
-  cfg.font_size_px = 15.0f;
+  cfg.font_size_px = 17.5f;
   cfg.scale_factor = 1.5f;
   otoha_ui_set_config(ui, &cfg);
 
@@ -43,7 +41,7 @@ int main() {
   otoha_ui_update_snapshot(ui, &snap, 100);
   OtohaUiFrameMetrics m = otoha_ui_measure(ui, 100);
   assert(m.visible == 1);
-  assert(m.logical_w > 60 && m.logical_h > 40);
+  assert(m.logical_w > 60 && m.logical_h > 30);
   assert(m.buffer_w >= m.logical_w && m.buffer_h >= m.logical_h);
   assert(m.needs_next_frame == 1);
 
@@ -62,12 +60,18 @@ int main() {
   }
   assert(non_zero > 200);
 
-  // 隐藏并重置
+  // 隐藏触发 75ms 极短淡出，结束后自动归零；reset_immediate 立即清空
   snap.visible = 0;
   otoha_ui_update_snapshot(ui, &snap, 500);
-  OtohaUiFrameMetrics m_hidden = otoha_ui_measure(ui, 500);
+  assert(otoha_ui_measure(ui, 530).visible == 1);
+  OtohaUiFrameMetrics m_hidden = otoha_ui_measure(ui, 590);
   assert(m_hidden.visible == 0);
   assert(m_hidden.needs_next_frame == 0);
+
+  snap.visible = 1;
+  otoha_ui_update_snapshot(ui, &snap, 700);
+  otoha_ui_reset_immediate(ui);
+  assert(otoha_ui_measure(ui, 700).visible == 0);
 
   otoha_ui_free(ui);
   std::cout << "test_otoha_ui_ffi passed (buf=" << m.buffer_w << "x" << m.buffer_h

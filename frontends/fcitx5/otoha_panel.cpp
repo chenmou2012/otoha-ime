@@ -152,22 +152,14 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
   const size_t clamped_cursor = std::clamp(sum.cursor, seg_start, raw.size());
   const auto [vis_tail, tail_cursor] = otoha::compute_preedit_display_and_cursor(
       tail, display_preedit, clamped_cursor - seg_start);
-  const bool use_inline =
-      cfg_.inline_preedit && ic->capabilityFlags().test(fcitx::CapabilityFlag::Preedit);
-
   fcitx::Text preedit;
   if (!confirmed.empty()) {
     preedit.append(confirmed, fcitx::TextFormatFlag::NoFlag);
   }
-  preedit.append(vis_tail,
-                 use_inline ? fcitx::TextFormatFlag::Underline : fcitx::TextFormatFlag::NoFlag);
+  preedit.append(vis_tail, fcitx::TextFormatFlag::NoFlag);
   preedit.setCursor(static_cast<int>(confirmed.size() + tail_cursor));
-
-  if (use_inline) {
-    panel.setClientPreedit(preedit);
-  } else {
-    panel.setPreedit(preedit);
-  }
+  // 统一在候选窗顶部显示预编辑串，不再支持将预编辑注入原输入框（clientPreedit）
+  panel.setPreedit(preedit);
 
   auto clist = std::make_unique<fcitx::CommonCandidateList>();
   const int page_size = std::clamp(cfg_.candidate_page_size, 3, 9);
@@ -178,9 +170,7 @@ void OtohaEngine::renderPanel(fcitx::InputContext* ic, OtohaState* st) {
     labels.push_back(std::to_string(i) + " ");
   }
   clist->setLabels(labels);
-  clist->setLayoutHint(cfg_.candidate_nav_mode == "vertical"
-                           ? fcitx::CandidateLayoutHint::Vertical
-                           : fcitx::CandidateLayoutHint::Horizontal);
+  clist->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
   clist->setCursorPositionAfterPaging(fcitx::CursorPositionAfterPaging::ResetToFirst);
 
   for (size_t i = 0; i < sum.candidates_len; ++i) {

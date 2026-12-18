@@ -405,7 +405,7 @@ pub fn render_frame_pixmap(
         pixmap.fill_path(&panel_path, &sheen_paint, FillRule::Winding, transform, None);
     }
 
-    // 3. 顶部预编辑区与分隔线
+    // 3. 候选窗顶部预编辑区与分隔线
     if let Some(pre) = &layout.preedit_row {
         if let Some(aux) = &pre.aux_up {
             draw_buffer(
@@ -662,21 +662,23 @@ pub fn render_frame_pixmap(
         );
     }
 
-    // 7. 底部 AuxDown 提示
+    // 6. 底部 AuxDown 提示
     if let Some(aux) = &layout.aux_down
         && panel_y + aux.divider_y < panel_bottom
     {
-        let mut pb = PathBuilder::new();
-        pb.move_to(panel_x + 8.0, panel_y + aux.divider_y);
-        pb.line_to(panel_x + anim_w - 8.0, panel_y + aux.divider_y);
-        if let Some(line) = pb.finish() {
-            let mut lp = Paint::default();
-            lp.set_color(pal.divider.with_alpha_mul(alpha).to_skia());
-            let stroke = Stroke {
-                width: 1.0,
-                ..Stroke::default()
-            };
-            pixmap.stroke_path(&line, &lp, &stroke, transform, None);
+        if !layout.candidates.is_empty() {
+            let mut pb = PathBuilder::new();
+            pb.move_to(panel_x + 8.0, panel_y + aux.divider_y);
+            pb.line_to(panel_x + anim_w - 8.0, panel_y + aux.divider_y);
+            if let Some(line) = pb.finish() {
+                let mut lp = Paint::default();
+                lp.set_color(pal.divider.with_alpha_mul(alpha).to_skia());
+                let stroke = Stroke {
+                    width: 1.0,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&line, &lp, &stroke, transform, None);
+            }
         }
         draw_buffer(
             pixmap,

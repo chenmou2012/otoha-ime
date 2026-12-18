@@ -1,13 +1,13 @@
-//! 基于 cosmic-text 的候选框排版与精确逐字几何测算（支持横排/竖排与命中测试）。
+//! 基于 cosmic-text 的横排候选框排版与精确逐字几何测算（含简体回退链锁定与命中测试）。
 
 use std::collections::HashMap;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight};
 
 use crate::tokens::{
-    ITEM_GAP_H, ITEM_GAP_V, ITEM_PAD_LEFT, ITEM_PAD_RIGHT, ITEM_PAD_Y, LABEL_TEXT_GAP,
-    PAGER_BTN_H, PAGER_BTN_W, PANEL_PAD_X, PANEL_PAD_Y, PREEDIT_PAD_X, PREEDIT_PAD_Y,
-    SHADOW_BOTTOM, SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, TEXT_COMMENT_GAP, VERTICAL_MIN_W,
+    ITEM_GAP_H, ITEM_PAD_LEFT, ITEM_PAD_RIGHT, ITEM_PAD_Y, LABEL_TEXT_GAP, PAGER_BTN_H,
+    PAGER_BTN_W, PANEL_PAD_X, PANEL_PAD_Y, PREEDIT_PAD_X, PREEDIT_PAD_Y, SHADOW_BOTTOM,
+    SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, TEXT_COMMENT_GAP,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -49,9 +49,7 @@ pub struct PanelSnapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct RenderConfig {
     pub theme: crate::tokens::ThemeMode,
-    pub layout_vertical: bool,
     pub reduced_motion: bool,
-    pub show_preedit: bool,
     pub font_size_px: f32,
     pub scale_factor: f32,
 }
@@ -161,9 +159,7 @@ impl Default for RenderConfig {
     fn default() -> Self {
         Self {
             theme: crate::tokens::ThemeMode::Dark,
-            layout_vertical: false,
             reduced_motion: false,
-            show_preedit: true,
             font_size_px: 17.5,
             scale_factor: 1.0,
         }
@@ -360,14 +356,14 @@ pub fn build_layout(
     let preedit_fs = (base_fs * 0.90).round().max(12.0);
     let preedit_lh = (preedit_fs * 1.36).round();
 
-    let show_preedit_str = cfg.show_preedit && !snap.preedit.is_empty();
+    let show_preedit_str = !snap.preedit.is_empty();
     let show_aux_up = !snap.aux_up.is_empty();
     let has_header = show_preedit_str || show_aux_up;
 
     let mut cur_y = PANEL_PAD_Y;
     let mut max_content_w = 0.0_f32;
 
-    // 1. 顶部预编辑 / AuxUp 行
+    // 1. 候选窗顶部预编辑 / AuxUp 行
     let preedit_row = if has_header {
         let mut x = PANEL_PAD_X + PREEDIT_PAD_X;
         let y = cur_y + PREEDIT_PAD_Y;
@@ -434,7 +430,7 @@ pub fn build_layout(
         None
     };
 
-    // 2. 候选词排版
+    // 2. 横排候选词行
     let show_pager = snap.has_prev_page || snap.has_next_page;
     let pager_total_w = if show_pager { PAGER_BTN_W * 2.0 + 4.0 } else { 0.0 };
 
@@ -444,263 +440,119 @@ pub fn build_layout(
 
     if !snap.candidates.is_empty() {
         let item_h = base_lh + ITEM_PAD_Y * 2.0;
+        let mut cur_x = PANEL_PAD_X;
 
-        if cfg.layout_vertical {
-            // 竖排：测量每行自然宽度后统一拉齐
-            struct RowDraft {
-                idx: usize,
-                label: Option<ShapedText>,
-                text: ShapedText,
-                comment: Option<ShapedText>,
-                underline_x: Option<(f32, f32)>,
-                text_raw: String,
-                min_w: f32,
-            }
-
-            let mut drafts = Vec::with_capacity(snap.candidates.len());
-            let mut max_label_w = 0.0_f32;
-            for (idx, c) in snap.candidates.iter().enumerate() {
-                let is_active = snap.cursor_index == Some(idx);
-                let label_trim = c.label.trim();
-                let label = if !label_trim.is_empty() {
-                    let st = shape_single_line(
-                        font_system,
-                        label_trim,
-                        label_fs,
-                        label_lh,
-                        if is_active { Weight::SEMIBOLD } else { Weight::MEDIUM },
-                        fonts.label_family(),
-                    );
-                    max_label_w = max_label_w.max(st.width);
-                    Some(st)
-                } else {
-                    None
-                };
-                let text = shape_single_line(
+        for (idx, c) in snap.candidates.iter().enumerate() {
+            let is_active = snap.cursor_index == Some(idx);
+            let label_trim = c.label.trim();
+            let label = if !label_trim.is_empty() {
+                Some(shape_single_line(
                     font_system,
-                    &c.text,
-                    base_fs,
-                    base_lh,
-                    if is_active { Weight::MEDIUM } else { Weight::NORMAL },
+                    label_trim,
+                    label_fs,
+                    label_lh,
+                    if is_active { Weight::SEMIBOLD } else { Weight::MEDIUM },
+                    fonts.label_family(),
+                ))
+            } else {
+                None
+            };
+            let text = shape_single_line(
+                font_system,
+                &c.text,
+                base_fs,
+                base_lh,
+                if is_active { Weight::MEDIUM } else { Weight::NORMAL },
+                fonts.cjk_family(),
+            );
+            let underline_x = if c.underline_end > c.underline_start {
+                byte_range_x_span(&text.buffer, c.underline_start, c.underline_end)
+            } else {
+                None
+            };
+            let comment = if !c.comment.is_empty() {
+                Some(shape_single_line(
+                    font_system,
+                    &c.comment,
+                    comment_fs,
+                    comment_lh,
+                    Weight::NORMAL,
                     fonts.cjk_family(),
-                );
-                let underline_x = if c.underline_end > c.underline_start {
-                    byte_range_x_span(&text.buffer, c.underline_start, c.underline_end)
-                } else {
-                    None
-                };
-                let comment = if !c.comment.is_empty() {
-                    Some(shape_single_line(
-                        font_system,
-                        &c.comment,
-                        comment_fs,
-                        comment_lh,
-                        Weight::NORMAL,
-                        fonts.cjk_family(),
-                    ))
-                } else {
-                    None
-                };
-                drafts.push(RowDraft {
-                    idx,
-                    label,
-                    text,
-                    comment,
-                    underline_x,
-                    text_raw: c.text.clone(),
-                    min_w: 0.0,
-                });
-            }
+                ))
+            } else {
+                None
+            };
 
-            let mut col_w = VERTICAL_MIN_W.max(max_content_w);
-            for d in &mut drafts {
-                let mut w = ITEM_PAD_LEFT + ITEM_PAD_RIGHT + d.text.width;
-                if max_label_w > 0.0 {
-                    w += max_label_w + LABEL_TEXT_GAP + 2.0;
-                }
-                if let Some(cm) = &d.comment {
-                    w += TEXT_COMMENT_GAP + 8.0 + cm.width;
-                }
-                d.min_w = w;
-                col_w = col_w.max(w);
+            let mut inner_x = cur_x + ITEM_PAD_LEFT;
+            let label_x = inner_x;
+            let label_y = cur_y + (item_h - label_lh) * 0.5;
+            if let Some(lb) = &label {
+                inner_x += lb.width + LABEL_TEXT_GAP;
             }
-            max_content_w = max_content_w.max(col_w);
+            let text_x = inner_x;
+            let text_y = cur_y + (item_h - base_lh) * 0.5;
+            inner_x += text.width;
 
-            for d in drafts {
-                let rect = LogicalRect {
-                    x: PANEL_PAD_X,
+            let (comment_x, comment_y) = if let Some(cm) = &comment {
+                inner_x += TEXT_COMMENT_GAP;
+                let cx = inner_x;
+                inner_x += cm.width;
+                (cx, cur_y + (item_h - comment_lh) * 0.5)
+            } else {
+                (0.0, 0.0)
+            };
+
+            let item_w = (inner_x + ITEM_PAD_RIGHT) - cur_x;
+            candidates.push(CandidateLayout {
+                index: idx,
+                rect: LogicalRect {
+                    x: cur_x,
                     y: cur_y,
-                    w: col_w,
+                    w: item_w,
                     h: item_h,
-                };
-                let mut x = rect.x + ITEM_PAD_LEFT;
-                let label_x = x;
-                let label_y = rect.y + (item_h - label_lh) * 0.5;
-                if max_label_w > 0.0 {
-                    x += max_label_w + LABEL_TEXT_GAP + 2.0;
-                }
-                let text_x = x;
-                let text_y = rect.y + (item_h - base_lh) * 0.5;
-                let (comment_x, comment_y) = if let Some(cm) = &d.comment {
-                    (
-                        (rect.x + rect.w - ITEM_PAD_RIGHT - cm.width).max(text_x + d.text.width + TEXT_COMMENT_GAP),
-                        rect.y + (item_h - comment_lh) * 0.5,
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-
-                candidates.push(CandidateLayout {
-                    index: d.idx,
-                    rect,
-                    label: d.label,
-                    label_x,
-                    label_y,
-                    text: d.text,
-                    text_x,
-                    text_y,
-                    comment: d.comment,
-                    comment_x,
-                    comment_y,
-                    underline_x: d.underline_x,
-                    text_raw: d.text_raw,
-                });
-                cur_y += item_h + ITEM_GAP_V;
-            }
-            cur_y -= ITEM_GAP_V;
-
-            if show_pager {
-                let py = cur_y + 4.0;
-                let rx = PANEL_PAD_X + col_w;
-                next_btn = Some(LogicalRect {
-                    x: rx - PAGER_BTN_W,
-                    y: py,
-                    w: PAGER_BTN_W,
-                    h: PAGER_BTN_H,
-                });
-                prev_btn = Some(LogicalRect {
-                    x: rx - PAGER_BTN_W * 2.0 - 2.0,
-                    y: py,
-                    w: PAGER_BTN_W,
-                    h: PAGER_BTN_H,
-                });
-                cur_y = py + PAGER_BTN_H;
-            }
-        } else {
-            // 横排：单行紧凑展开
-            let mut cur_x = PANEL_PAD_X;
-            for (idx, c) in snap.candidates.iter().enumerate() {
-                let is_active = snap.cursor_index == Some(idx);
-                let label_trim = c.label.trim();
-                let label = if !label_trim.is_empty() {
-                    Some(shape_single_line(
-                        font_system,
-                        label_trim,
-                        label_fs,
-                        label_lh,
-                        if is_active { Weight::SEMIBOLD } else { Weight::MEDIUM },
-                        fonts.label_family(),
-                    ))
-                } else {
-                    None
-                };
-                let text = shape_single_line(
-                    font_system,
-                    &c.text,
-                    base_fs,
-                    base_lh,
-                    if is_active { Weight::MEDIUM } else { Weight::NORMAL },
-                    fonts.cjk_family(),
-                );
-                let underline_x = if c.underline_end > c.underline_start {
-                    byte_range_x_span(&text.buffer, c.underline_start, c.underline_end)
-                } else {
-                    None
-                };
-                let comment = if !c.comment.is_empty() {
-                    Some(shape_single_line(
-                        font_system,
-                        &c.comment,
-                        comment_fs,
-                        comment_lh,
-                        Weight::NORMAL,
-                        fonts.cjk_family(),
-                    ))
-                } else {
-                    None
-                };
-
-                let mut inner_x = cur_x + ITEM_PAD_LEFT;
-                let label_x = inner_x;
-                let label_y = cur_y + (item_h - label_lh) * 0.5;
-                if let Some(lb) = &label {
-                    inner_x += lb.width + LABEL_TEXT_GAP;
-                }
-                let text_x = inner_x;
-                let text_y = cur_y + (item_h - base_lh) * 0.5;
-                inner_x += text.width;
-
-                let (comment_x, comment_y) = if let Some(cm) = &comment {
-                    inner_x += TEXT_COMMENT_GAP;
-                    let cx = inner_x;
-                    inner_x += cm.width;
-                    (cx, cur_y + (item_h - comment_lh) * 0.5)
-                } else {
-                    (0.0, 0.0)
-                };
-
-                let item_w = (inner_x + ITEM_PAD_RIGHT) - cur_x;
-                candidates.push(CandidateLayout {
-                    index: idx,
-                    rect: LogicalRect {
-                        x: cur_x,
-                        y: cur_y,
-                        w: item_w,
-                        h: item_h,
-                    },
-                    label,
-                    label_x,
-                    label_y,
-                    text,
-                    text_x,
-                    text_y,
-                    comment,
-                    comment_x,
-                    comment_y,
-                    underline_x,
-                    text_raw: c.text.clone(),
-                });
-                cur_x += item_w + ITEM_GAP_H;
-            }
-            if !candidates.is_empty() {
-                cur_x -= ITEM_GAP_H;
-            }
-            let row_w = (cur_x - PANEL_PAD_X) + if show_pager { 6.0 + pager_total_w } else { 0.0 };
-            max_content_w = max_content_w.max(row_w);
-
-            if show_pager {
-                let pager_y = cur_y + (item_h - PAGER_BTN_H) * 0.5;
-                let right_x = PANEL_PAD_X + max_content_w;
-                next_btn = Some(LogicalRect {
-                    x: right_x - PAGER_BTN_W,
-                    y: pager_y,
-                    w: PAGER_BTN_W,
-                    h: PAGER_BTN_H,
-                });
-                prev_btn = Some(LogicalRect {
-                    x: right_x - PAGER_BTN_W * 2.0 - 2.0,
-                    y: pager_y,
-                    w: PAGER_BTN_W,
-                    h: PAGER_BTN_H,
-                });
-            }
-            cur_y += item_h;
+                },
+                label,
+                label_x,
+                label_y,
+                text,
+                text_x,
+                text_y,
+                comment,
+                comment_x,
+                comment_y,
+                underline_x,
+                text_raw: c.text.clone(),
+            });
+            cur_x += item_w + ITEM_GAP_H;
         }
+        if !candidates.is_empty() {
+            cur_x -= ITEM_GAP_H;
+        }
+        let row_w = (cur_x - PANEL_PAD_X) + if show_pager { 6.0 + pager_total_w } else { 0.0 };
+        max_content_w = max_content_w.max(row_w);
+
+        if show_pager {
+            let pager_y = cur_y + (item_h - PAGER_BTN_H) * 0.5;
+            let right_x = PANEL_PAD_X + max_content_w;
+            next_btn = Some(LogicalRect {
+                x: right_x - PAGER_BTN_W,
+                y: pager_y,
+                w: PAGER_BTN_W,
+                h: PAGER_BTN_H,
+            });
+            prev_btn = Some(LogicalRect {
+                x: right_x - PAGER_BTN_W * 2.0 - 2.0,
+                y: pager_y,
+                w: PAGER_BTN_W,
+                h: PAGER_BTN_H,
+            });
+        }
+        cur_y += item_h;
     }
 
-    // 3. 可选底部 AuxDown 提示行
+    // 2. 可选底部 AuxDown 提示行
     let aux_down = if !snap.aux_down.is_empty() {
-        let divider_y = cur_y + 5.0;
+        let divider_y = cur_y + if candidates.is_empty() { 0.0 } else { 5.0 };
         let st = shape_single_line(
             font_system,
             &snap.aux_down,
@@ -710,7 +562,7 @@ pub fn build_layout(
             fonts.cjk_family(),
         );
         max_content_w = max_content_w.max(st.width + PREEDIT_PAD_X * 2.0);
-        let y = divider_y + 5.0;
+        let y = divider_y + if candidates.is_empty() { 2.0 } else { 5.0 };
         cur_y = y + st.height + 2.0;
         Some(AuxDownLayout {
             text: st,
@@ -725,8 +577,8 @@ pub fn build_layout(
     let panel_w = (max_content_w + PANEL_PAD_X * 2.0).max(64.0).ceil();
     let panel_h = (cur_y + PANEL_PAD_Y).max(34.0).ceil();
 
-    // 若横排有翻页按钮且 max_content_w 被 aux_down 撑宽，右对齐翻页按钮
-    if !cfg.layout_vertical && show_pager {
+    // 若有翻页按钮且 max_content_w 被 aux_down 撑宽，右对齐翻页按钮
+    if show_pager {
         let right_x = panel_w - PANEL_PAD_X;
         if let Some(nb) = &mut next_btn {
             nb.x = right_x - PAGER_BTN_W;

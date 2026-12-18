@@ -1,12 +1,10 @@
 <script setup lang="ts">
 /** 常用输入手感与外观分区（Magpie SettingsGroup + SettingsCard 风格）。 */
 import {
-  Columns3,
   CornerDownLeft,
   Hash,
   Languages,
   Repeat,
-  TextCursorInput,
 } from "lucide-vue-next";
 import SegmentedControl from "../ui/SegmentedControl.vue";
 import SettingsCard from "../ui/SettingsCard.vue";
@@ -39,11 +37,6 @@ const CYCLE_KEY_OPTIONS: { value: RuntimeConfig["sentence_cycle_key"]; label: st
   { value: "tab", label: "Tab" },
   { value: "grave", label: "反引号 `" },
   { value: "off", label: "关闭" },
-];
-
-const NAV_MODE_OPTIONS: { value: RuntimeConfig["candidate_nav_mode"]; label: string }[] = [
-  { value: "horizontal", label: "横排（←/→）" },
-  { value: "vertical", label: "竖排（↑/↓）" },
 ];
 
 function togglePunctKey(ch: string) {
@@ -79,36 +72,6 @@ function togglePunctKey(ch: string) {
             {{ n }}
           </button>
         </div>
-      </template>
-    </SettingsCard>
-
-    <SettingsCard
-      title="候选栏排列与方向键"
-      description="决定候选栏横排或竖排，以及方向键移动方式"
-      :icon="Columns3"
-    >
-      <template #action>
-        <SegmentedControl
-          :model-value="config.candidate_nav_mode"
-          :options="NAV_MODE_OPTIONS"
-          :disabled="!online || saving"
-          @update:model-value="(v) => emit('patch-config', { candidate_nav_mode: v })"
-        />
-      </template>
-    </SettingsCard>
-
-    <SettingsCard
-      title="行内预编辑"
-      description="关闭时候选窗固定不动，推荐保持关闭以获得更稳的视觉体验"
-      :icon="TextCursorInput"
-    >
-      <template #action>
-        <ToggleSwitch
-          :model-value="config.inline_preedit"
-          :disabled="!online || saving"
-          label="行内预编辑"
-          @update:model-value="(v) => emit('patch-config', { inline_preedit: v })"
-        />
       </template>
     </SettingsCard>
 

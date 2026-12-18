@@ -90,7 +90,7 @@ OtohaFsmKeyEvent translateFcitxKey(const fcitx::KeyEvent& event) {
 OtohaFsmConfig OtohaEngine::buildFsmConfig() const {
   OtohaFsmConfig fcfg{};
   fcfg.page_size = static_cast<uint8_t>(std::clamp(cfg_.candidate_page_size, 3, 9));
-  fcfg.horizontal_nav = (cfg_.candidate_nav_mode != "vertical");
+  fcfg.horizontal_nav = true;
   fcfg.comma_period_paging = cfg_.comma_period_paging;
   fcfg.select_char_brackets = cfg_.select_char_brackets;
   fcfg.punct_auto_commit = cfg_.punct_auto_commit;

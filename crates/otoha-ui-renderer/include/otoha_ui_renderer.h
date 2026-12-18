@@ -23,9 +23,7 @@ typedef enum OtohaUiTheme {
 
 typedef struct OtohaUiConfig {
   uint8_t theme;            /**< OtohaUiTheme */
-  uint8_t layout_vertical;  /**< 0=横排, 1=竖排 */
   uint8_t reduced_motion;   /**< 1=减弱动态效果（瞬切） */
-  uint8_t show_preedit;     /**< 1=在候选窗内顶部绘制预编辑区 */
   float font_size_px;       /**< 逻辑像素字号（默认 17.5，钳制 11.0..=28.0） */
   float scale_factor;       /**< HiDPI 缩放因子（默认 1.0，钳制 0.75..=4.0） */
 } OtohaUiConfig;
@@ -44,7 +42,7 @@ typedef struct OtohaUiCandidateInput {
 typedef struct OtohaUiSnapshotInput {
   const char *preedit_ptr;
   size_t preedit_len;
-  int32_t preedit_cursor;   /**< 预编辑光标 UTF-8 字节偏移；<0 表示不绘制光标 */
+  int32_t preedit_cursor;   /**< 候选窗顶部预编辑光标 UTF-8 字节偏移；<0 表示不绘制光标 */
   const char *aux_up_ptr;
   size_t aux_up_len;
   const char *aux_down_ptr;
@@ -54,7 +52,7 @@ typedef struct OtohaUiSnapshotInput {
   int32_t cursor_index;     /**< 当前页高亮候选下标；<0 表示无高亮 */
   uint8_t has_prev_page;
   uint8_t has_next_page;
-  uint8_t visible;          /**< 0=隐藏候选窗并重置进场动效 */
+  uint8_t visible;          /**< 0=隐藏候选窗（进入 75ms 极短淡出） */
 } OtohaUiSnapshotInput;
 
 typedef struct OtohaUiFrameMetrics {

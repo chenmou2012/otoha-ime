@@ -25,7 +25,8 @@ class XcbBackend {
   bool supportsDisplay(const std::string& display) const;
   float scaleFactorForDisplay(const std::string& display) const;
 
-  void present(const std::string& display, fcitx::InputContext* ic, bool visible);
+  void present(const std::string& display, fcitx::InputContext* ic, bool visible,
+               bool freeze_pos = false);
   void hideAll();
 
  private:

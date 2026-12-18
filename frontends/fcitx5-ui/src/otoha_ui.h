@@ -67,12 +67,12 @@ class OtohaUI final : public fcitx::UserInterface {
   void notifyAvailabilityChanged();
 
   /// 向当前活跃输入上下文推送配置与缩放因子到 Rust 渲染器。
-  void applyRendererConfig(float scale_factor, bool layout_vertical);
-  bool lastLayoutVertical() const { return last_layout_vertical_; }
+  void applyRendererConfig(float scale_factor);
 
  private:
   bool reloadStudioPrefsIfChanged(bool force = false);
-  bool pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor);
+  bool pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor,
+                                    bool& out_has_content);
   void hideAllBackends();
 
   fcitx::Instance* instance_ = nullptr;
@@ -80,7 +80,7 @@ class OtohaUI final : public fcitx::UserInterface {
   UiSettings settings_;
   bool initialized_ = false;
   bool suspended_ = true;
-  bool last_layout_vertical_ = false;
+  uint64_t last_commit_ms_ = 0;
   std::string studio_prefs_path_;
   std::string last_display_;
   std::time_t studio_prefs_mtime_ = 0;
@@ -88,6 +88,8 @@ class OtohaUI final : public fcitx::UserInterface {
 
   fcitx::TrackableObjectReference<fcitx::InputContext> last_ic_;
   std::unique_ptr<fcitx::EventSourceTime> prefs_watch_timer_;
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> commit_handler_;
+  std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> commit_cursor_handler_;
 
 #ifdef OTOHA_UI_ENABLE_WAYLAND
   std::unique_ptr<WaylandBackend> wayland_;

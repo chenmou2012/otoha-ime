@@ -130,7 +130,7 @@ static const wp_fractional_scale_v1_listener kFractionalScaleListener = {
       if (scale120 > 0) {
         st->scale_factor = std::clamp(static_cast<float>(scale120) / 120.0f, 0.75f, 4.0f);
         if (st->parent) {
-          st->parent->applyRendererConfig(st->scale_factor, st->parent->lastLayoutVertical());
+          st->parent->applyRendererConfig(st->scale_factor);
         }
         if (st->mapped) {
           st->renderAndCommit();
