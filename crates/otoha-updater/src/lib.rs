@@ -640,7 +640,7 @@ impl UpdaterService {
         runtime_version: &str,
         force_manual: bool,
     ) -> Result<CheckOutcome> {
-        let (endpoint, etag, min_seq, telemetry_eligible, telemetry_payload, telemetry_enabled) = {
+        let (endpoint, etag, min_seq, telemetry_eligible, telemetry_payload) = {
             let mut g = self.inner.lock().unwrap();
             if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
                 if force_manual {
@@ -707,7 +707,6 @@ impl UpdaterService {
                 g.state.last_verified_seq,
                 send_telemetry,
                 hb,
-                g.cfg.telemetry_enabled,
             )
         };
         let _checking_guard = CheckingGuard(&self.inner);
@@ -728,14 +727,15 @@ impl UpdaterService {
             Ok(FetchCatalogResult::NotModified) => {
                 let now_iso = Utc::now().to_rfc3339();
                 let today_utc = Utc::now().format("%Y-%m-%d").to_string();
+                let telemetry_now = self.inner.lock().unwrap().cfg.telemetry_enabled;
                 let next_state = mutate_persisted_state(
                     &self.state_io_lock,
                     &self.state_path,
-                    telemetry_enabled,
+                    telemetry_now,
                     |st| {
                         st.last_checked_at = Some(now_iso);
                         st.last_error = None;
-                        if telemetry_sent {
+                        if telemetry_sent && telemetry_now {
                             st.last_telemetry_utc_day = Some(today_utc);
                         }
                     },
@@ -766,10 +766,11 @@ impl UpdaterService {
                 let cat_seq = catalog.catalog_seq;
                 let cat_pub = catalog.published_at.clone();
                 let env_for_state = envelope.clone();
+                let telemetry_now = self.inner.lock().unwrap().cfg.telemetry_enabled;
                 let next_state = mutate_persisted_state(
                     &self.state_io_lock,
                     &self.state_path,
-                    telemetry_enabled,
+                    telemetry_now,
                     |st| {
                         st.last_verified_seq = cat_seq;
                         st.last_verified_published_at = Some(cat_pub);
@@ -777,7 +778,7 @@ impl UpdaterService {
                         st.last_etag = new_etag;
                         st.cached_envelope = Some(env_for_state);
                         st.last_error = None;
-                        if telemetry_sent {
+                        if telemetry_sent && telemetry_now {
                             st.last_telemetry_utc_day = Some(today_utc);
                         }
                     },
@@ -802,7 +803,8 @@ impl UpdaterService {
                 }
             }
             Err(e) => {
-                self.persist_last_error(telemetry_enabled, Some(e.to_string()));
+                let telemetry_now = self.inner.lock().unwrap().cfg.telemetry_enabled;
+                self.persist_last_error(telemetry_now, Some(e.to_string()));
                 return Err(e);
             }
         };
@@ -822,6 +824,11 @@ impl UpdaterService {
     {
         let model = {
             let mut g = self.inner.lock().unwrap();
+            if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
+                return Err(anyhow::Error::new(UpdaterError::consent_required(
+                    "当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」",
+                )));
+            }
             if g.busy_task.is_some() {
                 return Err(anyhow::Error::new(UpdaterError::task_busy(
                     "已有其他更新下载任务正在执行，请稍候",
@@ -931,6 +938,11 @@ impl UpdaterService {
     {
         let entry = {
             let mut g = self.inner.lock().unwrap();
+            if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
+                return Err(anyhow::Error::new(UpdaterError::consent_required(
+                    "当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」",
+                )));
+            }
             if g.busy_task.is_some() {
                 return Err(anyhow::Error::new(UpdaterError::task_busy(
                     "已有其他更新下载任务正在执行，请稍候",
@@ -997,6 +1009,11 @@ impl UpdaterService {
     {
         let entry = {
             let mut g = self.inner.lock().unwrap();
+            if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
+                return Err(anyhow::Error::new(UpdaterError::consent_required(
+                    "当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」",
+                )));
+            }
             if g.busy_task.is_some() {
                 return Err(anyhow::Error::new(UpdaterError::task_busy(
                     "已有其他更新下载任务正在执行，请稍候",
@@ -1065,8 +1082,13 @@ impl UpdaterService {
             return Err(anyhow::Error::new(UpdaterError::unsupported(msg)));
         }
 
-        let (rel, asset, telemetry) = {
+        let (rel, asset) = {
             let mut g = self.inner.lock().unwrap();
+            if !g.cfg.consent_decided || !g.cfg.update_check_enabled {
+                return Err(anyhow::Error::new(UpdaterError::consent_required(
+                    "当前处于离线模式或尚未授权联网检测，请先运行 otohactl update consent 或在设置中开启「更新检测」",
+                )));
+            }
             if g.busy_task.is_some() {
                 return Err(anyhow::Error::new(UpdaterError::task_busy(
                     "已有其他更新下载任务正在执行，请稍候",
@@ -1095,7 +1117,7 @@ impl UpdaterService {
                 )))
             })?;
             g.busy_task = Some(format!("app:{version}"));
-            (rel, asset, g.cfg.telemetry_enabled)
+            (rel, asset)
         };
         let _busy_guard = BusyTaskGuard(&self.inner);
 
@@ -1113,10 +1135,11 @@ impl UpdaterService {
         )
         .await;
 
+        let telemetry_now = self.inner.lock().unwrap().cfg.telemetry_enabled;
         let path = match res {
             Ok(p) => p,
             Err(e) => {
-                self.persist_last_error(telemetry, Some(e.to_string()));
+                self.persist_last_error(telemetry_now, Some(e.to_string()));
                 return Err(e);
             }
         };
@@ -1133,7 +1156,7 @@ impl UpdaterService {
         let next_state = mutate_persisted_state(
             &self.state_io_lock,
             &self.state_path,
-            telemetry,
+            telemetry_now,
             |st| {
                 st.staged_app_update = Some(staged_clone);
                 st.last_error = None;

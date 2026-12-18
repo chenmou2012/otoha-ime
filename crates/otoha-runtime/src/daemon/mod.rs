@@ -291,6 +291,7 @@ pub fn serve(target: &str, endpoint: String) -> Result<()> {
         pending_warmup: Arc::new(Mutex::new(None)),
         pending_swap: Arc::new(Mutex::new(None::<ModelSwap>)),
         pending_sae_patch: Arc::new(Mutex::new(None::<SaePatchSwap>)),
+        swap_lock: Arc::new(Mutex::new(())),
         cache: Arc::new(Mutex::new(ComposeLruCache::new(LRU_CAPACITY))),
         compose_sessions: Arc::new(Mutex::new(HashMap::new())),
         ctx_clear_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),

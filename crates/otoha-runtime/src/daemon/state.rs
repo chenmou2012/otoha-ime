@@ -220,6 +220,7 @@ pub struct RuntimeState {
     pub pending_warmup: Arc<Mutex<Option<WarmupJob>>>,
     pub pending_swap: Arc<Mutex<Option<ModelSwap>>>,
     pub pending_sae_patch: Arc<Mutex<Option<SaePatchSwap>>>,
+    pub swap_lock: Arc<Mutex<()>>,
     pub cache: Arc<Mutex<ComposeLruCache>>,
     pub compose_sessions: Arc<Mutex<HashMap<u64, SessionComposeState>>>,
     pub ctx_clear_epoch: Arc<AtomicU64>,
@@ -394,6 +395,7 @@ impl RuntimeState {
         model_id: String,
         target_dir: &Path,
     ) -> Result<ActiveModelMeta> {
+        let _swap_guard = self.swap_lock.lock().unwrap();
         let (_, cfg) = self.config_store.snapshot();
         pack.model.apply_runtime_config(&cfg);
         match resolve_active_sae_patch_for_model(
@@ -435,6 +437,7 @@ impl RuntimeState {
 
     /// 原子热挂载或卸载当前活跃模型的 SAE 特征补丁，并清空推理/组句缓存。
     pub fn apply_sae_patch_blocking(&self, patch: Option<Arc<SaePatchSet>>) -> Result<()> {
+        let _swap_guard = self.swap_lock.lock().unwrap();
         let (tx, rx) = mpsc::sync_channel(1);
         {
             let _q = self.queue.0.lock().unwrap();
@@ -591,11 +594,11 @@ pub fn cancel_client_job(shared: &RuntimeState, last_cancel: &mut Option<Arc<Ato
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn make_test_runtime_state(tag: &str) -> (RuntimeState, PathBuf) {
+    pub(crate) fn make_test_runtime_state(tag: &str) -> (RuntimeState, PathBuf) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -636,6 +639,7 @@ mod tests {
             pending_warmup: Arc::new(Mutex::new(None)),
             pending_swap: Arc::new(Mutex::new(None)),
             pending_sae_patch: Arc::new(Mutex::new(None)),
+            swap_lock: Arc::new(Mutex::new(())),
             cache: Arc::new(Mutex::new(ComposeLruCache::new(8))),
             compose_sessions: Arc::new(Mutex::new(HashMap::new())),
             ctx_clear_epoch: Arc::new(AtomicU64::new(0)),

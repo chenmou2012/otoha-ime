@@ -315,8 +315,16 @@ fn atomic_copy_file(src: &Path, dst: &Path, mode: u32) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let tmp = dst.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-    fs::copy(src, &tmp).with_context(|| format!("复制文件失败：{}", src.display()))?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    if let Err(e) = fs::copy(src, &tmp)
+        .with_context(|| format!("复制文件失败：{}", src.display()))
+        .and_then(|_| {
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
+                .with_context(|| format!("设置文件权限失败：{}", tmp.display()))
+        })
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = fs::rename(&tmp, dst) {
         let _ = fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("原子替换文件失败：{}", dst.display()));
@@ -480,6 +488,7 @@ where
     }
 
     let release_dir = releases_dir.join(version);
+    let mut replaced_backup: Option<PathBuf> = None;
     if release_dir.exists() {
         let backup = releases_dir.join(format!(".replaced-{version}-{}", uuid::Uuid::new_v4()));
         fs::rename(&release_dir, &backup)?;
@@ -488,7 +497,7 @@ where
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e).context("放置新版本目录失败");
         }
-        let _ = fs::remove_dir_all(&backup);
+        replaced_backup = Some(backup);
     } else if let Err(e) = fs::rename(&tmp_dir, &release_dir) {
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(e).context("放置新版本目录失败");
@@ -573,6 +582,20 @@ where
 
     // 4. 重启并验证新版本健康状态，失败则立即原子回滚至上一版本
     if let Err(err) = restart_and_verify(&release_dir) {
+        if let Some(backup) = replaced_backup.take() {
+            let failed_dir =
+                releases_dir.join(format!(".failed-{version}-{}", uuid::Uuid::new_v4()));
+            if fs::rename(&release_dir, &failed_dir).is_ok() {
+                if fs::rename(&backup, &release_dir).is_ok() {
+                    let _ = fs::remove_dir_all(&failed_dir);
+                } else {
+                    let _ = fs::rename(&failed_dir, &release_dir);
+                    let _ = fs::remove_dir_all(&backup);
+                }
+            } else {
+                let _ = fs::remove_dir_all(&backup);
+            }
+        }
         if let Some(prev) = &previous_target {
             let _ = atomic_swap_symlink(&current_link, prev);
             if let Some(dst_so) = &user_only_so_dst {
@@ -596,6 +619,9 @@ where
             bail!("升级至 v{version} 后健康检查失败（{err}），已自动回滚至上一版本");
         }
         bail!("升级至 v{version} 后健康检查失败：{err}");
+    }
+    if let Some(backup) = replaced_backup.take() {
+        let _ = fs::remove_dir_all(&backup);
     }
 
     if addon_updated || themes_updated {
@@ -678,6 +704,9 @@ pub fn apply_linux_portable_update(
             ensure!(status.success(), "新版 otoha-runtime --version 预检失败");
 
             // 2. 启动独立 cgroup / scope 的异步重启 + 5s 健康检查与自动回滚守护脚本
+            let manifest_path = home_for_verify.join("install-manifest.json");
+            let manifest_rb = home_for_verify.join(".install-manifest.rollback.json");
+            let _ = fs::copy(&manifest_path, &manifest_rb);
             let prev_str = prev_target
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
@@ -699,8 +728,19 @@ for _ in $(seq 1 25); do
   fi
   sleep 0.2
 done
-if [ "$ok" -ne 1 ] && [ -n "$4" ]; then
-  ln -sfn "$4" "$3/current"
+if [ "$ok" -eq 1 ]; then
+  rm -f "$3/.install-manifest.rollback.json" >/dev/null 2>&1 || true
+elif [ -n "$4" ]; then
+  tmp_link="$3/.current.rollback.$$"
+  rm -f "$tmp_link" >/dev/null 2>&1 || true
+  if ln -s "$4" "$tmp_link" 2>/dev/null; then
+    mv -Tf "$tmp_link" "$3/current" 2>/dev/null || ln -sfn "$4" "$3/current"
+  else
+    ln -sfn "$4" "$3/current"
+  fi
+  if [ -f "$3/.install-manifest.rollback.json" ]; then
+    mv -f "$3/.install-manifest.rollback.json" "$3/install-manifest.json" >/dev/null 2>&1 || true
+  fi
   systemctl --user restart otoha-worker.service >/dev/null 2>&1 || true
 fi
 "#;

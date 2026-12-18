@@ -166,6 +166,14 @@ pub fn locate_runtime_bin() -> Result<PathBuf> {
             return Ok(p);
         }
     }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("otoha-runtime");
+            if is_executable_file(&cand) {
+                return Ok(cand);
+            }
+        }
+    }
     Ok(PathBuf::from("otoha-runtime"))
 }
 

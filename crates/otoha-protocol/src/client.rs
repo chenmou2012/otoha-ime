@@ -116,7 +116,7 @@ where
 /// 向本地 OtohaRuntime 发送单行 JSON 请求并等待单行 JSON 响应（Windows Overlapped 异步超时实现）。
 #[cfg(windows)]
 pub fn client_roundtrip(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
-    windows_impl::roundtrip_overlapped(endpoint, req, timeout)
+    client_roundtrip_stream(endpoint, req, timeout, |_| {})
 }
 
 #[cfg(windows)]
@@ -124,12 +124,12 @@ pub fn client_roundtrip_stream<F>(
     endpoint: &str,
     req: &Value,
     timeout: Duration,
-    _on_progress: F,
+    on_progress: F,
 ) -> Result<Value>
 where
     F: FnMut(Value),
 {
-    windows_impl::roundtrip_overlapped(endpoint, req, timeout)
+    windows_impl::roundtrip_overlapped_stream(endpoint, req, timeout, on_progress)
 }
 
 #[cfg(windows)]
@@ -321,10 +321,24 @@ mod windows_impl {
         Ok(())
     }
 
-    fn overlapped_read_line(handle: HANDLE, event: HANDLE, deadline: Instant) -> Result<String> {
-        let mut out: Vec<u8> = Vec::with_capacity(1024);
+    fn overlapped_read_line(
+        handle: HANDLE,
+        event: HANDLE,
+        pending: &mut Vec<u8>,
+        deadline: Instant,
+    ) -> Result<String> {
         let mut buf = [0u8; 4096];
         loop {
+            if let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
+                if line_bytes.len() > MAX_RESPONSE_BYTES {
+                    bail!("OtohaRuntime 响应体超过上限");
+                }
+                return String::from_utf8(line_bytes).context("OtohaRuntime 返回了非法 UTF-8 响应");
+            }
+            if pending.len() > MAX_RESPONSE_BYTES {
+                bail!("OtohaRuntime 响应体超过上限");
+            }
             unsafe { ResetEvent(event) };
             let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
             ov.hEvent = event;
@@ -374,30 +388,22 @@ mod windows_impl {
                 }
             };
             if n == 0 {
-                break;
+                ensure!(!pending.is_empty(), "OtohaRuntime 关闭了连接");
+                bail!("OtohaRuntime 响应体未完整结束");
             }
-            let slice = &buf[..n];
-            if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
-                out.extend_from_slice(&slice[..=pos]);
-                if out.len() > MAX_RESPONSE_BYTES {
-                    bail!("OtohaRuntime 响应体超过上限");
-                }
-                break;
-            }
-            out.extend_from_slice(slice);
-            if out.len() > MAX_RESPONSE_BYTES {
-                bail!("OtohaRuntime 响应体超过上限");
-            }
+            pending.extend_from_slice(&buf[..n]);
         }
-        ensure!(!out.is_empty(), "OtohaRuntime 关闭了连接");
-        ensure!(
-            out.ends_with(b"\n"),
-            "OtohaRuntime 响应体未完整结束"
-        );
-        String::from_utf8(out).context("OtohaRuntime 返回了非法 UTF-8 响应")
     }
 
-    pub fn roundtrip_overlapped(endpoint: &str, req: &Value, timeout: Duration) -> Result<Value> {
+    pub fn roundtrip_overlapped_stream<F>(
+        endpoint: &str,
+        req: &Value,
+        timeout: Duration,
+        mut on_progress: F,
+    ) -> Result<Value>
+    where
+        F: FnMut(Value),
+    {
         let deadline = Instant::now() + timeout;
         let wide: Vec<u16> = endpoint.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = loop {
@@ -448,8 +454,20 @@ mod windows_impl {
         payload.push(b'\n');
         overlapped_write_all(handle.0, event.0, &payload, deadline)
             .with_context(|| format!("向 OtohaRuntime 写入请求失败（{endpoint}）"))?;
-        let line = overlapped_read_line(handle.0, event.0, deadline)
-            .with_context(|| format!("读取 OtohaRuntime 响应失败（{endpoint}）"))?;
-        Ok(serde_json::from_str(&line)?)
+
+        let mut pending: Vec<u8> = Vec::with_capacity(1024);
+        loop {
+            let read_deadline = Instant::now() + timeout;
+            let line = overlapped_read_line(handle.0, event.0, &mut pending, read_deadline)
+                .with_context(|| format!("读取 OtohaRuntime 响应失败（{endpoint}）"))?;
+            let val: Value = serde_json::from_str(&line)?;
+            if val.get("type").and_then(Value::as_str) == Some("progress") {
+                if let Some(data) = val.get("data").cloned() {
+                    on_progress(data);
+                }
+                continue;
+            }
+            return Ok(val);
+        }
     }
 }

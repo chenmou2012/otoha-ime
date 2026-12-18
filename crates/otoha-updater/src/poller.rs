@@ -110,8 +110,8 @@ where
         {
             let _ = host.import_lexicon_pack(&olp_path);
             let _ = std::fs::remove_file(&olp_path);
-            service.clear_progress();
         }
+        service.clear_progress();
     }
     for rule in rule_targets {
         if let Ok((_entry, orp_path, _guard)) = service
@@ -123,8 +123,8 @@ where
         {
             let _ = host.import_rule_pack(&orp_path);
             let _ = std::fs::remove_file(&orp_path);
-            service.clear_progress();
         }
+        service.clear_progress();
     }
 
     // 3. 自动静默预下载 Linux 便携版程序更新包（需用户手动确认安装或下次重启应用）

@@ -2,9 +2,10 @@
 //!
 //! 许可证：GPL-3.0-or-later
 
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -48,47 +49,54 @@ pub fn send_desktop_notification(title: &str, body: &str, urgent: bool) {
     if env_flag_enabled("OTOHA_NO_NOTIFY") {
         return;
     }
-    let urgency = if urgent { "critical" } else { "normal" };
-    let notify_ok = Command::new("notify-send")
-        .args([
-            "-a",
-            "Otoha 音羽输入法",
-            "-i",
-            "otoha-studio",
-            "-u",
-            urgency,
-            title,
-            body,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-
-    if !notify_ok {
-        let _ = Command::new("busctl")
+    #[cfg(target_os = "linux")]
+    {
+        let urgency = if urgent { "critical" } else { "normal" };
+        let notify_ok = Command::new("notify-send")
             .args([
-                "--user",
-                "call",
-                "org.freedesktop.Notifications",
-                "/org/freedesktop/Notifications",
-                "org.freedesktop.Notifications",
-                "Notify",
-                "susssasa{sv}i",
+                "-a",
                 "Otoha 音羽输入法",
-                "0",
+                "-i",
                 "otoha-studio",
+                "-u",
+                urgency,
                 title,
                 body,
-                "0",
-                "0",
-                "8000",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .is_ok_and(|s| s.success());
+
+        if !notify_ok {
+            let _ = Command::new("busctl")
+                .args([
+                    "--user",
+                    "call",
+                    "org.freedesktop.Notifications",
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "Notify",
+                    "susssasa{sv}i",
+                    "Otoha 音羽输入法",
+                    "0",
+                    "otoha-studio",
+                    title,
+                    body,
+                    "0",
+                    "0",
+                    "8000",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (title, body, urgent);
     }
 }
 

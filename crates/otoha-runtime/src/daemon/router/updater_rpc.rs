@@ -31,9 +31,10 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 
 fn updater_err_json(kind: &str, err: anyhow::Error) -> Value {
     let ue = UpdaterError::from_anyhow(&err);
@@ -57,46 +58,68 @@ fn emit_stream_progress<W: Write>(writer: &Arc<Mutex<W>>, ev: &UpdateProgressEve
 }
 
 fn build_service_status_in_daemon(shared: &Arc<RuntimeState>) -> ServiceStatus {
-    let has_bus = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some_and(|rt| PathBuf::from(rt).join("systemd/private").exists());
-    let unit_installed = {
-        let user_unit = std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
-            .is_some_and(|d| d.join("systemd/user/otoha-worker.service").is_file());
-        user_unit
-            || Path::new("/usr/lib/systemd/user/otoha-worker.service").is_file()
-            || Path::new("/etc/systemd/user/otoha-worker.service").is_file()
-    };
-    let unit_enabled = has_bus
-        && Command::new("systemctl")
-            .args(["--user", "is-enabled", "otoha-worker.service"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
     let runtime_bin = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "otoha-runtime".to_owned());
+    let ctl_name = if cfg!(windows) {
+        "otohactl.exe"
+    } else {
+        "otohactl"
+    };
     let ctl_bin = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("otohactl")))
+        .and_then(|p| p.parent().map(|d| d.join(ctl_name)))
         .filter(|p| p.is_file())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "otohactl".to_owned());
 
+    #[cfg(target_os = "linux")]
+    let (platform, manager, unit_installed, unit_enabled) = {
+        let has_bus = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|rt| PathBuf::from(rt).join("systemd/private").exists());
+        let installed = {
+            let user_unit = std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
+                .is_some_and(|d| d.join("systemd/user/otoha-worker.service").is_file());
+            user_unit
+                || Path::new("/usr/lib/systemd/user/otoha-worker.service").is_file()
+                || Path::new("/etc/systemd/user/otoha-worker.service").is_file()
+        };
+        let enabled = has_bus
+            && Command::new("systemctl")
+                .args(["--user", "is-enabled", "otoha-worker.service"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        (
+            "linux".to_owned(),
+            if has_bus {
+                "systemd-user".to_owned()
+            } else {
+                "direct".to_owned()
+            },
+            installed,
+            enabled,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (platform, manager, unit_installed, unit_enabled) = (
+        std::env::consts::OS.to_owned(),
+        "none".to_owned(),
+        false,
+        false,
+    );
+
     ServiceStatus {
-        platform: "linux".to_owned(),
-        manager: if has_bus {
-            "systemd-user".to_owned()
-        } else {
-            "direct".to_owned()
-        },
+        platform,
+        manager,
         runtime_online: true,
         runtime_service_installed: unit_installed,
         runtime_service_enabled: unit_enabled,
@@ -544,14 +567,14 @@ fn handle_import_sae_patch<W: Write + Send + 'static>(
             &src,
         )?;
         if auto_activate {
-            shared
-                .config_store
-                .set_active_sae_patch(&resolved_model_id, Some(installed.patch_id.clone()))?;
-            installed.active = true;
             let meta = shared.snapshot_meta();
             if meta.ready && meta.model_id == resolved_model_id {
                 shared.apply_sae_patch_blocking(Some(loaded_patch))?;
             }
+            shared
+                .config_store
+                .set_active_sae_patch(&resolved_model_id, Some(installed.patch_id.clone()))?;
+            installed.active = true;
         }
         let (_, cfg) = shared.config_store.snapshot();
         let patches = list_sae_patches(
@@ -616,12 +639,12 @@ fn handle_activate_sae_patch<W: Write + Send + 'static>(
             }
         };
 
-        shared.config_store.set_active_sae_patch(mid, stored_value)?;
-
         let meta = shared.snapshot_meta();
         if meta.ready && meta.model_id == mid {
             shared.apply_sae_patch_blocking(loaded_patch)?;
         }
+
+        shared.config_store.set_active_sae_patch(mid, stored_value)?;
 
         let (_, cfg) = shared.config_store.snapshot();
         let patches = list_sae_patches(
@@ -905,11 +928,16 @@ fn handle_updater_download_lexicon<W: Write + Send + 'static>(
         if auto_enable && !already {
             let mut next = cur_cfg.enabled_lexicon_packs.clone();
             next.push(manifest.lexicon_id.clone());
-            let _ = shared.config_store.apply_patch(crate::config::ConfigPatch {
-                enabled_lexicon_packs: Some(next),
-                ..Default::default()
-            });
-            enabled_now = true;
+            if shared
+                .config_store
+                .apply_patch(crate::config::ConfigPatch {
+                    enabled_lexicon_packs: Some(next),
+                    ..Default::default()
+                })
+                .is_ok()
+            {
+                enabled_now = true;
+            }
         }
         shared.reload_extension_stacks();
         shared.updater.clear_last_error();
@@ -980,11 +1008,16 @@ fn handle_updater_download_rule<W: Write + Send + 'static>(
         if auto_enable && !already {
             let mut next = cur_cfg.enabled_rule_packs.clone();
             next.push(manifest.rule_id.clone());
-            let _ = shared.config_store.apply_patch(crate::config::ConfigPatch {
-                enabled_rule_packs: Some(next),
-                ..Default::default()
-            });
-            enabled_now = true;
+            if shared
+                .config_store
+                .apply_patch(crate::config::ConfigPatch {
+                    enabled_rule_packs: Some(next),
+                    ..Default::default()
+                })
+                .is_ok()
+            {
+                enabled_now = true;
+            }
         }
         shared.reload_extension_stacks();
         shared.updater.clear_last_error();

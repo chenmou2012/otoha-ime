@@ -51,11 +51,45 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
             bytes.zeroize();
             break;
         }
-        let Ok(message) = serde_json::from_slice::<Message>(&bytes) else {
-            bytes.zeroize();
-            continue;
+        let message = match serde_json::from_slice::<Message>(&bytes) {
+            Ok(m) => {
+                bytes.zeroize();
+                m
+            }
+            Err(err) => {
+                let is_oneway_event = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+                    .is_some_and(|ty| {
+                        matches!(
+                            ty.as_str(),
+                            "context_warmup"
+                                | "session_clear"
+                                | "cancel"
+                                | "commit_stats"
+                                | "commit_learn"
+                                | "key_telemetry"
+                                | "trace_commit"
+                                | "app_mode_event"
+                                | "app_mode_manual"
+                                | "privacy"
+                        )
+                    });
+                bytes.zeroize();
+                if !is_oneway_event {
+                    reply_writer(
+                        &writer,
+                        &json!({
+                            "type": "error",
+                            "ok": false,
+                            "code": "INVALID_ARGUMENT",
+                            "error": format!("无效的 IPC 请求：{err}"),
+                        }),
+                    );
+                }
+                continue;
+            }
         };
-        bytes.zeroize();
 
         match message {
             Message::Predict { request } => session::handle_predict(
@@ -169,5 +203,44 @@ pub fn handle_client<R: Read, W: Write + Send + 'static>(
         shared.clear_context_session(*sid);
         shared.learning_store.clear_session_context(*sid);
         shared.trace_recorder.clear_session(*sid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::state::tests::make_test_runtime_state;
+    use std::io::Cursor;
+
+    #[test]
+    fn malformed_rpc_replies_invalid_argument_while_oneway_stays_silent() {
+        let (state, dir) = make_test_runtime_state("router-malformed");
+        let shared = Arc::new(state);
+        let input = concat!(
+            "{not valid json}\n",
+            "{\"type\":\"update_config\",\"patch\":{\"beam_width\":\"bad\"}}\n",
+            "{\"type\":\"commit_stats\",\"event\":{\"chars\":\"bad\"}}\n",
+            "{\"type\":\"status\"}\n",
+        );
+        let reader = Cursor::new(input.as_bytes());
+        let writer = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+        handle_client(reader, writer.clone(), shared.clone(), true);
+
+        let raw_out = String::from_utf8(writer.lock().unwrap().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = raw_out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3, "应返回 2 条错误响应 + 1 条 status，忽略 1 条单向事件：{lines:?}");
+        assert_eq!(lines[0]["ok"], false);
+        assert_eq!(lines[0]["code"], "INVALID_ARGUMENT");
+        assert_eq!(lines[1]["ok"], false);
+        assert_eq!(lines[1]["code"], "INVALID_ARGUMENT");
+        assert_eq!(lines[2]["type"], "status");
+
+        shared.learning_store.shutdown_flush();
+        shared.trace_recorder.shutdown_flush();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

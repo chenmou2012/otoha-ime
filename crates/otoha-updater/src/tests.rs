@@ -1227,3 +1227,155 @@ fn catalog_olp_orp_verification_and_auto_pack_upgrade_selection_work() {
     assert!(lex_off.is_empty());
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn cached_catalog_downloads_respect_offline_consent_gate() {
+    use crate::error::{UpdaterError, UpdaterErrorCode};
+
+    let signing_key = SigningKey::from_bytes(&[23u8; 32]);
+    let mut keys = TrustedKeyRing::default();
+    keys.ed25519_keys.insert(
+        "k1".to_owned(),
+        BASE64.encode(signing_key.verifying_key().to_bytes()),
+    );
+    let omp_bytes = b"offline-gate-test-omp".to_vec();
+    let mut cat = make_sample_catalog(4, "https://dl.otoha.test", &omp_bytes, "0.4.1");
+    cat["lexicons"] = json!({
+        "releases": [{
+            "lexicon_id": "otoha-acg-zh",
+            "display_name": "官方 ACG 词库",
+            "version": "1.2.0",
+            "role": "domain",
+            "published_at": "2026-12-13T00:00:00Z",
+            "min_runtime_version": "0.4.0",
+            "max_runtime_version": null,
+            "required_capabilities": ["olex_v2"],
+            "license": "CC-BY-SA-4.0",
+            "filename": "otoha-acg-zh-1.2.0.olp",
+            "size_bytes": 16,
+            "sha256": "b".repeat(64),
+            "mirrors": [{"name": "primary", "url": "https://dl.otoha.test/a.olp", "priority": 1}]
+        }]
+    });
+    cat["rules"] = json!({
+        "releases": [{
+            "rule_id": "otoha-auto-space",
+            "display_name": "中英自动空格",
+            "version": "1.1.0",
+            "published_at": "2026-12-13T00:00:00Z",
+            "min_runtime_version": "0.4.0",
+            "max_runtime_version": null,
+            "rhai_api_version": 1,
+            "license": "GPL-3.0-or-later",
+            "filename": "otoha-auto-space-1.1.0.orp",
+            "size_bytes": 16,
+            "sha256": "c".repeat(64),
+            "mirrors": [{"name": "primary", "url": "https://dl.otoha.test/a.orp", "priority": 1}]
+        }]
+    });
+    let env = make_signed_envelope(&signing_key, "k1", cat);
+    let verified = verify_catalog_envelope_with_keys(&env, &keys, 0, false).unwrap();
+
+    let tmp = std::env::temp_dir().join(format!("otoha-upd-gate-{}", uuid::Uuid::new_v4()));
+    let cfg_store = Arc::new(otoha_storage::config::ConfigStore::load(
+        tmp.join("config.json"),
+        String::new(),
+    ));
+    let svc = UpdaterService::new_custom(
+        tmp.join("offline.sock").to_string_lossy().into_owned(),
+        cfg_store,
+        tmp.join("updater_state.json"),
+        tmp.join("cache"),
+        "0.4.0".to_owned(),
+        "https://dl.otoha.test".to_owned(),
+        keys,
+        false,
+    )
+    .unwrap();
+    svc.inner.lock().unwrap().catalog = Some(verified);
+
+    // 即使磁盘缓存中已有已验签目录，未授权/离线模式下也必须以 ConsentRequired 拦截全部下载
+    let e_mod = svc
+        .download_model_to_cache("otoha-20261202y", "0.4.0", |_| {})
+        .await
+        .err()
+        .expect("离线态下载模型必须被拦截");
+    assert_eq!(
+        UpdaterError::from_anyhow(&e_mod).code,
+        UpdaterErrorCode::ConsentRequired
+    );
+    let e_lex = svc
+        .download_lexicon_to_cache("otoha-acg-zh", "0.4.0", |_| {})
+        .await
+        .err()
+        .expect("离线态下载词库必须被拦截");
+    assert_eq!(
+        UpdaterError::from_anyhow(&e_lex).code,
+        UpdaterErrorCode::ConsentRequired
+    );
+    let e_rule = svc
+        .download_rule_to_cache("otoha-auto-space", "0.4.0", |_| {})
+        .await
+        .err()
+        .expect("离线态下载规则包必须被拦截");
+    assert_eq!(
+        UpdaterError::from_anyhow(&e_rule).code,
+        UpdaterErrorCode::ConsentRequired
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_portable_reinstall_same_version_restores_previous_release_on_failure() {
+    use crate::portable::{InstallManifest, apply_linux_portable_update_with};
+
+    let root = unique_tmp_dir("linux-portable-reinstall-rb");
+    let otoha_home = root.join("otoha_home");
+    let rel_dir = otoha_home.join("releases/0.5.0/bin");
+    std::fs::create_dir_all(&rel_dir).unwrap();
+    std::fs::write(rel_dir.join("otoha-runtime"), b"good-original-rt").unwrap();
+    std::fs::write(rel_dir.join("otohactl"), b"good-original-ctl").unwrap();
+    std::os::unix::fs::symlink("releases/0.5.0", otoha_home.join("current")).unwrap();
+
+    let manifest = InstallManifest {
+        schema_version: 1,
+        install_mode: "user_only".to_owned(),
+        current_version: "0.5.0".to_owned(),
+        fcitx5_addon_dir: None,
+        updated_at: "2026-12-01T00:00:00Z".to_owned(),
+    };
+    std::fs::write(
+        otoha_home.join("install-manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let tar_path = root.join("otoha-0.5.0-broken.tar.gz");
+    build_test_tar_gz(
+        &tar_path,
+        &[
+            ("bin/otoha-runtime", b"broken-rt", 0o755),
+            ("bin/otohactl", b"broken-ctl", 0o755),
+        ],
+    );
+
+    let err = apply_linux_portable_update_with(
+        &otoha_home,
+        &tar_path,
+        "0.5.0",
+        false,
+        |_| anyhow::bail!("模拟重装同版本健康检查失败"),
+        || {},
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("自动回滚"), "{err}");
+    assert_eq!(
+        std::fs::read(otoha_home.join("releases/0.5.0/bin/otoha-runtime")).unwrap(),
+        b"good-original-rt",
+        "同版本重装失败后必须恢复原 release 目录内容"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

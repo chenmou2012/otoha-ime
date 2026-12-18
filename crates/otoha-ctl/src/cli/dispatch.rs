@@ -95,10 +95,15 @@ pub fn dispatch(cli: Cli) -> CtlResult<()> {
         Commands::Doctor => {
             let svc = service::query_service_status(&ep);
             let diag = call_rpc(&ep, &json!({"type": "diagnostics"}), RPC_SHORT).ok();
+            #[cfg(target_os = "linux")]
+            let frontend_checks = service::linux::collect_linux_fcitx5_doctor_checks();
+            #[cfg(not(target_os = "linux"))]
+            let frontend_checks: Vec<Value> = Vec::new();
             let val = json!({
                 "ok": true,
                 "service": svc,
                 "diagnostics": diag,
+                "frontend_checks": frontend_checks,
             });
             emit_result(mode, &val, None);
             Ok(())
@@ -779,8 +784,22 @@ fn handle_learning(ep: &str, mode: OutputMode, action: LearningCmd) -> CtlResult
                 Ok(())
             }
             AppModeCmd::Set { app, mode: m } => {
-                let mut overrides = serde_json::Map::new();
-                overrides.insert(app, Value::String(m));
+                let app_trimmed = app.trim().to_owned();
+                if app_trimmed.is_empty() {
+                    return Err(CtlError::invalid_argument("应用标识不能为空"));
+                }
+                let normalized_mode = m.trim().to_ascii_lowercase();
+                if !matches!(normalized_mode.as_str(), "zh" | "en") {
+                    return Err(CtlError::invalid_argument(format!(
+                        "非法初始模式：{m}（仅支持 zh 或 en）"
+                    )));
+                }
+                let cur = call_rpc(ep, &json!({"type": "get_config"}), RPC_SHORT)?;
+                let mut overrides = cur["config"]["app_mode_overrides"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                overrides.insert(app_trimmed, Value::String(normalized_mode));
                 let val = call_rpc(
                     ep,
                     &json!({
@@ -837,10 +856,11 @@ fn handle_trace(ep: &str, mode: OutputMode, action: TraceCmd) -> CtlResult<()> {
                 &json!({"type": "validate_trace_public_key", "armored_key": armored}),
                 RPC_SHORT,
             )?;
-            let now_ts = std::time::SystemTime::now()
+            let now_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
+                .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let now_rfc3339 = format_rfc3339_utc(now_secs);
             let val = call_rpc(
                 ep,
                 &json!({
@@ -850,7 +870,7 @@ fn handle_trace(ep: &str, mode: OutputMode, action: TraceCmd) -> CtlResult<()> {
                             "enabled": true,
                             "recipient_public_key": armored,
                             "consent_manifest_version": TRACE_CONSENT_MANIFEST_VERSION,
-                            "consented_at": now_ts,
+                            "consented_at": now_rfc3339,
                         }
                     }
                 }),
@@ -1055,7 +1075,7 @@ fn handle_update(ep: &str, mode: OutputMode, action: UpdateCmd) -> CtlResult<()>
                     .map(str::to_owned)
                     .ok_or_else(|| {
                         CtlError::invalid_argument(
-                            "未指定 --version 且当前没有已暂存的程序升级包",
+                            "未指定版本号且当前没有已暂存的程序升级包",
                         )
                     })?
             };
@@ -1092,6 +1112,11 @@ fn handle_update(ep: &str, mode: OutputMode, action: UpdateCmd) -> CtlResult<()>
                     &json!({"type": "updater_update_settings", "patch": {"telemetry_enabled": true}}),
                     RPC_SHORT,
                 )?;
+                if val["snapshot"]["settings"]["telemetry_enabled"].as_bool() != Some(true) {
+                    return Err(CtlError::consent_required(
+                        "开启匿名活跃统计前需先启用在线更新检测（请先运行 otohactl update consent --allow-check --allow-telemetry）",
+                    ));
+                }
                 emit_result(mode, &val, Some("已开启每日一次 6 字段匿名活跃统计"));
                 Ok(())
             }
@@ -1115,5 +1140,41 @@ fn handle_update(ep: &str, mode: OutputMode, action: UpdateCmd) -> CtlResult<()>
                 Ok(())
             }
         },
+    }
+}
+
+/// 将 Unix 秒级时间戳格式化为 RFC3339 UTC 字符串（零外部日期库依赖，Howard Hinnant 算法）。
+fn format_rfc3339_utc(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_rfc3339_utc;
+
+    #[test]
+    fn format_rfc3339_utc_handles_epoch_leap_day_and_modern_dates() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_709_251_199), "2024-02-29T23:59:59Z");
+        assert_eq!(format_rfc3339_utc(1_766_016_000), "2025-12-18T00:00:00Z");
     }
 }

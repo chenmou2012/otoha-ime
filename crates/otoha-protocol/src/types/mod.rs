@@ -274,6 +274,25 @@ mod tests {
         assert!(!cfg.trace_capture_active);
     }
 
+    #[test]
+    fn active_sae_patches_sanitize_trims_and_rejects_traversal() {
+        let mut cfg = RuntimeConfig::default();
+        cfg.active_sae_patches
+            .insert("  otoha-v2-flash  ".into(), "  yibu-tech ".into());
+        cfg.active_sae_patches
+            .insert("../evil".into(), "patch".into());
+        cfg.active_sae_patches
+            .insert("good-model".into(), "bad/patch".into());
+        cfg.sanitize();
+        assert_eq!(cfg.active_sae_patches.len(), 1);
+        assert_eq!(
+            cfg.active_sae_patches
+                .get("otoha-v2-flash")
+                .map(String::as_str),
+            Some("yibu-tech")
+        );
+    }
+
     /// 将 `otoha-protocol` 的跨端共享类型确定性导出至 `apps/studio/src/types/generated.ts`。
     ///
     /// 运行方式：`cargo test -p otoha-protocol --features ts-export export_studio_ts_types`

@@ -7,22 +7,20 @@ mod unix;
 
 use crate::daemon::state::RuntimeState;
 use anyhow::Result;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
-};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{sync::Arc, thread};
 
 /// 守护进程允许同时保持的最大本地客户端连接数，防止异常客户端泄漏线程。
 pub const MAX_CONCURRENT_CLIENTS: usize = 64;
 
 /// 基于原子计数的连接配额 RAII 守卫，连接线程退出时自动归还配额。
+#[cfg(unix)]
 pub(crate) struct ConnectionPermit {
     counter: Arc<AtomicUsize>,
 }
 
+#[cfg(unix)]
 impl ConnectionPermit {
     pub(crate) fn try_acquire(counter: &Arc<AtomicUsize>) -> Option<Self> {
         let mut cur = counter.load(Ordering::Relaxed);
@@ -47,6 +45,7 @@ impl ConnectionPermit {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ConnectionPermit {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::AcqRel);

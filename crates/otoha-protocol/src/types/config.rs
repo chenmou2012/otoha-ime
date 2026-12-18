@@ -459,17 +459,22 @@ impl RuntimeConfig {
             });
             !kv.is_empty()
         });
-        self.active_sae_patches.retain(|mid, pid| {
-            let valid_id = |s: &str| {
-                !s.is_empty()
-                    && s.len() <= 128
-                    && !s.contains("..")
-                    && !s.contains('/')
-                    && !s.contains('\\')
-                    && !s.chars().any(char::is_control)
-            };
-            valid_id(mid.trim()) && valid_id(pid.trim())
-        });
+        let valid_sae_id = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && !s.contains("..")
+                && !s.contains('/')
+                && !s.contains('\\')
+                && !s.chars().any(char::is_control)
+        };
+        self.active_sae_patches = std::mem::take(&mut self.active_sae_patches)
+            .into_iter()
+            .filter_map(|(mid, pid)| {
+                let m = mid.trim();
+                let p = pid.trim();
+                (valid_sae_id(m) && valid_sae_id(p)).then(|| (m.to_owned(), p.to_owned()))
+            })
+            .collect();
         self.updater.sanitize();
     }
 
