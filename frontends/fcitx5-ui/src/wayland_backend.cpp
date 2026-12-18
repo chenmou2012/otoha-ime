@@ -10,7 +10,7 @@
 #include "viewporter-client-protocol.h"
 
 #include <wayland_public.h>
-#include <fcitx-utils/eventloopinterface.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/log.h>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>

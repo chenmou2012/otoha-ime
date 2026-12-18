@@ -6,7 +6,7 @@
 #include "otoha_ui.h"
 
 #include <xcb_public.h>
-#include <fcitx-utils/eventloopinterface.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/log.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
