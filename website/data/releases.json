@@ -1,6 +1,6 @@
 {
-  "catalog_seq": 4,
-  "published_at": "2026-12-05T08:52:20Z",
+  "catalog_seq": 6,
+  "published_at": "2026-12-18T07:23:48Z",
   "update_api_base": "https://api.otoha.madoromi.dev",
   "r2_mirror_base": "https://dl.otoha.madoromi.dev",
   "pgp_keys": [
@@ -16,41 +16,159 @@
     }
   ],
   "app": {
-    "version": "0.4.2-rc.1",
+    "version": "0.5.0-rc.1",
     "channel": "stable",
-    "published_at": "2026-12-05T08:52:20Z",
-    "notes": "全平台安装包内置基础模型升级至 otoha-20261205h，单字固定按词库字频排序（移除 short_lexicon 配置项）；推理运行时接入模型清单 5 项推荐解码参数（beam_width=0 自动跟随推荐）、纯 Rust 多架构 SIMD 分发、多束融合投影与零拷贝 KV Cache，单核长句 P95 降低 21%–25%；修复 Windows Weasel 选中部分前缀候选时顶部编码行重复拼接原始后缀与尾随 `^` 的问题，并归集 VC++ 2015–2022 应用本地运行库；新增跨发行版 install.sh、便携原子热更新与回滚、软模糊音先验、中英混输、本地纠错学习与严格隐私模式（ZDR）。",
-    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.4.2-rc.1",
+    "published_at": "2026-12-18T07:23:48Z",
+    "notes": "Linux（Fcitx5）官方发版全面切换至纯 Rust SIMD 原生推理引擎（零 ONNX Runtime 依赖，便携包 14.46 MiB）与 OMP v2.0 + OLP v1.0 + ORP v1.0 模块化生态；默认指向 Otoha V2 Flash 1217 (W4Dec+I8) 上下文消歧模型并配套 Pro 1215 (W4+I8) 高速旗舰与官方默认 OLP 词库组合；Otoha Studio 升级为「推理引擎」控制中心，新增每模型稀疏 JumpReLU SAE 特征补丁管理；全线迁移至 otoha.madoromi.dev 域名族。",
+    "release_page_url": "https://github.com/sakura-madoromi/otoha-ime/releases/tag/v0.5.0-rc.1",
     "linux_aur_cmd": "curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh",
-    "windows": {
-      "filename": "Otoha-Setup-0.4.2-rc.1-x64.exe",
-      "size_bytes": 73809502,
-      "sha256": "cde9f9fde7521645d15a1516ef353fbe3ce4b135a81bf20033e3efd5462cfa93",
-      "sha256_url": "https://dl.otoha.madoromi.dev/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.sha256",
+    "windows": null
+  },
+  "models": [
+    {
+      "model_id": "otoha-v2-flash-1217-w4dec-i8",
+      "display_name": "Otoha V2 Flash 1217 (W4Dec+I8)",
+      "version": "2026.12.17-flash-w4dec-i8",
+      "track": "lite",
+      "preferred": true,
+      "recommended_for_track": true,
+      "deprecated": false,
+      "superseded_by": null,
+      "published_at": "2026-12-17T12:07:18Z",
+      "min_runtime_version": "0.5.0-rc.1",
+      "required_capabilities": [
+        "omp_v2_safetensors",
+        "olex_v1",
+        "decoder_engram_dual_modal",
+        "encoder_engram",
+        "context_v2"
+      ],
+      "license": "Apache-2.0 AND GPL-3.0-or-later",
+      "summary": "40.3M 上下文消歧轻快主力（W4Dec+I8，OMP v2.0 强制含基础词库）：OtohaBench v1.5.1 加权综合 88.64%、真实前文 93.46%、反事实双翻 75.34%，R5 3500X 3T 尾键 P50 2.75 ms（单核 4.59 ms < 144Hz 单帧线）。",
+      "metrics": {
+        "ob_challenge_p1": null,
+        "ob_natural_p1": null,
+        "pd_p1": null,
+        "tp_p1": null,
+        "p50_ms": 2.75
+      },
+      "filename": "otoha-v2-flash-1217-w4dec-i8.omp",
+      "size_bytes": 41581917,
+      "sha256": "e5d945ef5ff455b2ff8110834065789214e04ba65b9ad2bdb088fedcb1546832",
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://dl.otoha.madoromi.dev/releases/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.exe",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-v2-flash-1217-w4dec-i8.omp",
+          "priority": 1,
+          "region": "global"
+        },
+        {
+          "name": "Cloudflare R2 (Legacy)",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-v2-flash-1217-w4dec-i8.omp",
+          "priority": 2,
+          "region": "global"
+        }
+      ]
+    },
+    {
+      "model_id": "otoha-v2-pro-1215-w4i8",
+      "display_name": "Otoha V2 Pro 1215 (W4+I8)",
+      "version": "2026.12.15-pro-w4i8",
+      "track": "flagship",
+      "preferred": false,
+      "recommended_for_track": true,
+      "deprecated": false,
+      "superseded_by": null,
+      "published_at": "2026-12-15T14:00:00Z",
+      "min_runtime_version": "0.5.0-rc.1",
+      "required_capabilities": [
+        "omp_v2_safetensors",
+        "olex_v1",
+        "decoder_engram_dual_modal",
+        "encoder_engram",
+        "context_v2"
+      ],
+      "license": "Apache-2.0 AND GPL-3.0-or-later",
+      "summary": "98.7M 上下文消歧高速旗舰（W4+I8，OMP v2.0 强制含基础词库）：OtohaBench v1.5.1 加权综合 90.05%、真实前文 95.39%、反事实双翻 76.71%，R5 3500X 4T 尾键 P50 7.43 ms（3T 8.90 ms，单核 16.28 ms < 60Hz 单帧线）。",
+      "metrics": {
+        "ob_challenge_p1": null,
+        "ob_natural_p1": null,
+        "pd_p1": null,
+        "tp_p1": null,
+        "p50_ms": 7.43
+      },
+      "filename": "otoha-v2-pro-1215-w4i8.omp",
+      "size_bytes": 68720403,
+      "sha256": "f7a9e768e93f3db9a99bbb0a4b997160ecfe848cc97835cc2b618f96dd093ce8",
+      "mirrors": [
+        {
+          "name": "Cloudflare R2",
+          "url": "https://dl.otoha.madoromi.dev/models/otoha-v2-pro-1215-w4i8.omp",
+          "priority": 1,
+          "region": "global"
+        },
+        {
+          "name": "Cloudflare R2 (Legacy)",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-v2-pro-1215-w4i8.omp",
+          "priority": 2,
+          "region": "global"
+        }
+      ]
+    },
+    {
+      "model_id": "otoha-20261205h-fix.1",
+      "display_name": "Otoha 2026.12h DPO 新旗舰版 fix.1 (INT8)",
+      "version": "2026.12.05-h-fix.1",
+      "track": "flagship",
+      "preferred": false,
+      "recommended_for_track": false,
+      "deprecated": true,
+      "superseded_by": "otoha-v2-flash-1217-w4dec-i8",
+      "published_at": "2026-12-07T06:01:10Z",
+      "min_runtime_version": "0.4.0",
+      "required_capabilities": [
+        "onnx_v2",
+        "lm_head_f32",
+        "decoder_engram_dual_modal",
+        "encoder_engram",
+        "olex_v1"
+      ],
+      "license": "Apache-2.0 AND GPL-3.0-or-later",
+      "summary": "基于 20261205h 完成现代汉语约束词表古音深度清洗（净裁剪 2,306 条生僻古音与错注映射，消除耳闻/他→tuo/不→fou 等同音越狱撞车，保留现代多音字、姓氏地名与口语合音），自然句 87.17%、高难挑战句 84.75%、PD 84.00%、TP 63.95%。",
+      "metrics": {
+        "ob_challenge_p1": 84.75,
+        "ob_natural_p1": 87.17,
+        "pd_p1": 84,
+        "tp_p1": 63.95,
+        "p50_ms": 4.83
+      },
+      "filename": "otoha-20261205h-fix.1.omp",
+      "size_bytes": 61191703,
+      "sha256": "2c8e5768398ad2ba1d896dc09512833faaac1b08ba5141cbbf71cf12ea899b0a",
+      "mirrors": [
+        {
+          "name": "Cloudflare R2",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261205h-fix.1.omp",
           "priority": 1,
           "region": "global"
         },
         {
           "name": "GitHub Releases",
-          "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.2-rc.1/Otoha-Setup-0.4.2-rc.1-x64.exe",
+          "url": "https://github.com/sakura-madoromi/otoha-ime/releases/download/v0.4.2-rc.1/otoha-20261205h-fix.1.omp",
           "priority": 2,
           "region": "global"
         }
       ]
-    }
-  },
-  "models": [
+    },
     {
       "model_id": "otoha-20261205h",
       "display_name": "Otoha 2026.12h DPO 新旗舰版 (INT8)",
       "version": "2026.12.05-h",
       "track": "flagship",
-      "preferred": true,
-      "recommended_for_track": true,
+      "preferred": false,
+      "recommended_for_track": false,
+      "deprecated": true,
+      "superseded_by": "otoha-v2-flash-1217-w4dec-i8",
       "published_at": "2026-12-05T08:52:20Z",
       "min_runtime_version": "0.4.0",
       "required_capabilities": [
@@ -75,7 +193,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261205h.omp",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261205h.omp",
           "priority": 1,
           "region": "global"
         },
@@ -94,6 +212,8 @@
       "track": "flagship",
       "preferred": false,
       "recommended_for_track": false,
+      "deprecated": true,
+      "superseded_by": "otoha-v2-flash-1217-w4dec-i8",
       "published_at": "2026-12-02T10:00:00Z",
       "min_runtime_version": "0.4.0",
       "required_capabilities": [
@@ -118,7 +238,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261202y.omp",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261202y.omp",
           "priority": 1,
           "region": "global"
         }
@@ -131,6 +251,8 @@
       "track": "flagship",
       "preferred": false,
       "recommended_for_track": false,
+      "deprecated": true,
+      "superseded_by": "otoha-v2-flash-1217-w4dec-i8",
       "published_at": "2026-12-02T03:00:00Z",
       "min_runtime_version": "0.4.0",
       "required_capabilities": [
@@ -155,7 +277,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261202a.omp",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261202a.omp",
           "priority": 1,
           "region": "global"
         }
@@ -167,7 +289,9 @@
       "version": "2026.11.29-pro",
       "track": "lite",
       "preferred": false,
-      "recommended_for_track": true,
+      "recommended_for_track": false,
+      "deprecated": true,
+      "superseded_by": "otoha-v2-flash-1217-w4dec-i8",
       "published_at": "2026-11-29T18:00:00Z",
       "min_runtime_version": "0.4.0",
       "required_capabilities": [
@@ -191,7 +315,7 @@
       "mirrors": [
         {
           "name": "Cloudflare R2",
-          "url": "https://dl.otoha.madoromi.dev/models/otoha-20261129a-pro.omp",
+          "url": "https://otoha-updates.xyber-nova.space/models/otoha-20261129a-pro.omp",
           "priority": 1,
           "region": "global"
         }

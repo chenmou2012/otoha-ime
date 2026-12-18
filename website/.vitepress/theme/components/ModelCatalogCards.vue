@@ -156,12 +156,16 @@ function importCmd(m: ModelRelease): string {
           </div>
 
           <div class="mc-detail-metrics otoha-num">
-            <span>Challenge {{ model.metrics.ob_challenge_p1.toFixed(2) }}%</span>
-            <span>Natural {{ model.metrics.ob_natural_p1.toFixed(2) }}%</span>
-            <span>PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
-            <span>TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
-            <span>P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
+            <span v-if="model.metrics?.ob_challenge_p1 != null">Challenge {{ model.metrics.ob_challenge_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.ob_natural_p1 != null">Natural {{ model.metrics.ob_natural_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.pd_p1 != null">PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.tp_p1 != null">TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.p50_ms != null">P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
             <span>运行时 &gt;= {{ model.min_runtime_version }}</span>
+          </div>
+
+          <div v-if="model.summary" class="mc-detail-sha">
+            {{ model.summary }}
           </div>
 
           <div class="mc-detail-sha otoha-num">
@@ -216,12 +220,16 @@ function importCmd(m: ModelRelease): string {
           </div>
 
           <div class="mc-detail-metrics otoha-num">
-            <span>Challenge {{ model.metrics.ob_challenge_p1.toFixed(2) }}%</span>
-            <span>Natural {{ model.metrics.ob_natural_p1.toFixed(2) }}%</span>
-            <span>PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
-            <span>TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
-            <span>P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
+            <span v-if="model.metrics?.ob_challenge_p1 != null">Challenge {{ model.metrics.ob_challenge_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.ob_natural_p1 != null">Natural {{ model.metrics.ob_natural_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.pd_p1 != null">PD {{ model.metrics.pd_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.tp_p1 != null">TP {{ model.metrics.tp_p1.toFixed(2) }}%</span>
+            <span v-if="model.metrics?.p50_ms != null">P50 {{ model.metrics.p50_ms.toFixed(2) }} ms</span>
             <span>运行时 &gt;= {{ model.min_runtime_version }}</span>
+          </div>
+
+          <div v-if="model.summary" class="mc-detail-sha">
+            {{ model.summary }}
           </div>
 
           <div class="mc-detail-sha otoha-num">

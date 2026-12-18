@@ -20,11 +20,11 @@ export interface PgpKeyEntry {
 }
 
 export interface ModelMetrics {
-  ob_challenge_p1: number;
-  ob_natural_p1: number;
-  pd_p1: number;
-  tp_p1: number;
-  p50_ms: number;
+  ob_challenge_p1?: number | null;
+  ob_natural_p1?: number | null;
+  pd_p1?: number | null;
+  tp_p1?: number | null;
+  p50_ms?: number | null;
 }
 
 export interface ModelRelease {
@@ -41,7 +41,7 @@ export interface ModelRelease {
   required_capabilities: string[];
   license: string;
   summary: string;
-  metrics: ModelMetrics;
+  metrics?: ModelMetrics | null;
   filename: string;
   size_bytes: number;
   sha256: string;
