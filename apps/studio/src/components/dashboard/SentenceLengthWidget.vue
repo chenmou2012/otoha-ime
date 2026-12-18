@@ -25,7 +25,7 @@ const rows = computed(() => {
   <div class="space-y-2">
     <div v-for="r in rows" :key="r.label" class="flex items-center gap-2.5 text-xs">
       <span class="w-12 shrink-0 text-text-secondary">{{ r.label }}</span>
-      <div class="h-3 flex-1 overflow-hidden rounded-[2px] bg-bg-sunken">
+      <div class="h-2.5 flex-1 overflow-hidden rounded-full bg-bg-sunken">
         <div
           class="h-full transition-all"
           :style="{

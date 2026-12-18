@@ -264,28 +264,29 @@ function submitConfirm() {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-      @click.self="!saving && emit('close')"
-    >
+    <Transition name="fluent-modal">
+      <div
+        v-if="open"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[4px]"
+        @click.self="!saving && emit('close')"
+      >
       <div
         role="dialog"
         aria-modal="true"
-        class="flex max-h-[90vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[8px] border border-error/50 bg-bg-panel"
+        class="flex max-h-[90vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[12px] border border-error/40 bg-bg-panel"
         style="box-shadow: var(--shadow-modal)"
       >
         <!-- 顶栏 -->
         <header
-          class="flex items-center justify-between gap-3 border-b border-error/30 bg-error-bg px-4 py-3"
+          class="flex items-center justify-between gap-3 border-b border-error/25 bg-error-bg px-5 py-3.5"
         >
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2.5">
             <ShieldAlert class="h-4 w-4 shrink-0 text-error" />
             <div>
               <h3 class="text-sm font-semibold text-error">
                 高危开发者功能：开启本地 OpenPGP 加密输入诊断语料采集
               </h3>
-              <p class="text-[11px] text-text-secondary">
+              <p class="mt-0.5 text-[11px] text-text-secondary">
                 {{
                   step === 1
                     ? "第 1 / 2 步：导入并校验您的 OpenPGP 公钥（Otoha 绝不接触私钥）"
@@ -297,7 +298,7 @@ function submitConfirm() {
           <button
             type="button"
             :disabled="saving"
-            class="rounded-[4px] p-1 text-text-muted hover:text-text disabled:opacity-45"
+            class="otoha-btn-ghost p-1 text-text-muted"
             @click="emit('close')"
           >
             <X class="h-4 w-4" />
@@ -406,7 +407,7 @@ function submitConfirm() {
                   <span>请在系统终端使用您信任的 GPG 工具自行生成密钥对，Otoha 不会触碰私钥：</span>
                   <button
                     type="button"
-                    class="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary hover:text-primary"
+                    class="otoha-btn-secondary shrink-0 px-2 py-0.5 text-[11px]"
                     @click="copyGpgGuide"
                   >
                     <Check v-if="copiedCmd" class="h-3 w-3 text-primary" />
@@ -476,7 +477,7 @@ function submitConfirm() {
         </div>
 
         <!-- 底栏操作 -->
-        <footer class="flex items-center justify-between gap-3 border-t border-border bg-bg-sunken px-4 py-2.5">
+        <footer class="flex items-center justify-between gap-3 border-t border-border-subtle bg-bg-sunken/40 px-5 py-3">
           <div class="text-[11px] text-text-muted">
             <span v-if="step === 2 && remainingSeconds > 0" class="mono-num font-semibold text-error">
               高危确认倒计时：请继续阅读 {{ remainingSeconds }} 秒…
@@ -493,7 +494,7 @@ function submitConfirm() {
               v-if="step === 2"
               type="button"
               :disabled="saving"
-              class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:text-text disabled:opacity-45"
+              class="otoha-btn-secondary px-3 py-1.5 text-xs"
               @click="step = 1"
             >
               返回修改公钥
@@ -501,7 +502,7 @@ function submitConfirm() {
             <button
               type="button"
               :disabled="saving"
-              class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:text-text disabled:opacity-45"
+              class="otoha-btn-secondary px-3 py-1.5 text-xs"
               @click="emit('close')"
             >
               取消
@@ -510,7 +511,7 @@ function submitConfirm() {
               v-if="step === 1"
               type="button"
               :disabled="!validatedKey || validating"
-              class="rounded-[6px] bg-primary px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              class="otoha-btn-primary px-3.5 py-1.5 text-xs"
               @click="proceedToStep2"
             >
               下一步：阅读采集清单
@@ -519,7 +520,7 @@ function submitConfirm() {
               v-else
               type="button"
               :disabled="!canConfirm"
-              class="inline-flex items-center gap-1.5 rounded-[6px] bg-error px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:opacity-90 disabled:opacity-45"
+              class="inline-flex items-center gap-1.5 rounded-[8px] bg-error px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45"
               @click="submitConfirm"
             >
               {{
@@ -533,6 +534,7 @@ function submitConfirm() {
           </div>
         </footer>
       </div>
-    </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>

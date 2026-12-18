@@ -1,6 +1,6 @@
 /** 在线签名更新目录、模型下载热切换、公告与匿名遥测设置存储与操作。 */
 import { computed, ref, type Ref } from "vue";
-import { api, isTauriEnv, type StudioSnapshotPayload } from "./useApi";
+import { api, isApiAvailable, type StudioSnapshotPayload } from "./useApi";
 import type { StatusPayload } from "../types/runtime";
 import type {
   ConsentSubmission,
@@ -54,7 +54,7 @@ export function useUpdaterStore(deps: UpdaterStoreDeps) {
   }
 
   async function refreshUpdater() {
-    if (!isTauriEnv()) return;
+    if (!isApiAvailable()) return;
     try {
       updaterState.value = await api.getUpdaterState();
       telemetryPreview.value = await api.previewTelemetryPayload();

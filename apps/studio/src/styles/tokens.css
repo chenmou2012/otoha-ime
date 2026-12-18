@@ -1,52 +1,71 @@
-/* Otoha Studio 视觉 Token 系统：与 Fcitx5（otoha-dark / otoha-light）及 Windows Weasel 前端逐色统一。 */
+/* Otoha Studio 视觉 Token 系统：WinUI 3 / Magpie Mica 分层材质 + 收敛音羽青蓝主色。 */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* 1. 深墨青表面与 1px 发丝边框（对齐 otoha-dark） */
-  --c-bg-page: #080e13;
-  --c-bg-panel: #0e161d;
-  --c-bg-elevated: #121e28;
-  --c-bg-sunken: #0b1218;
-  --c-border: #1e2d38;
-  --c-border-subtle: #16232d;
-  --c-border-strong: #213340;
+  /* 1. WinUI 3 Dark Mica 分层表面（柔和石墨底 + 微妙环境光感） */
+  --c-bg-shell: #1c1d21;
+  --c-bg-page: #23252a;
+  --c-bg-panel: #2b2e34;
+  --c-bg-elevated: #343841;
+  --c-bg-sunken: #1d1f24;
+  --mica-sheen: radial-gradient(110% 80% at 0% 0%, rgba(36, 196, 182, 0.045) 0%, rgba(255, 255, 255, 0.015) 38%, transparent 72%);
+
+  /* 导航与控件轻质填充 */
+  --c-nav-hover: rgba(255, 255, 255, 0.048);
+  --c-nav-active: rgba(255, 255, 255, 0.075);
+
+  /* Fluent 2 ControlElevationBorder（顶边微亮、底侧内敛） */
+  --c-border: rgba(255, 255, 255, 0.075);
+  --c-border-subtle: rgba(255, 255, 255, 0.052);
+  --c-border-strong: rgba(255, 255, 255, 0.13);
+  --c-border-elevation-top: rgba(255, 255, 255, 0.105);
+  --c-border-elevation-bottom: rgba(0, 0, 0, 0.28);
+  --c-card-highlight: rgba(255, 255, 255, 0.045);
 
   /* 2. 文字层次（全表面 WCAG AA >= 4.5:1） */
-  --c-text: #e5ebf0;
-  --c-text-secondary: #a5b5c2;
-  --c-text-muted: #7c8a97;
-  --c-text-on-color: #05161a;
+  --c-text: #f3f5f8;
+  --c-text-secondary: #b7bfcb;
+  --c-text-muted: #8a94a3;
+  --c-text-on-color: #051c1b;
 
-  /* 3. 主交互色（极光亮青 Aurora Teal） */
-  --c-primary: #2dd4bf;
-  --c-primary-dark: #14b8a6;
-  --c-primary-light: #5eead4;
-  --c-primary-bg: #11303b;
-  --c-primary-hover-bg: #153c4a;
-  --c-primary-active-bg: #1a4e5a;
+  /* 3. 主交互色（收敛音羽青蓝） */
+  --c-primary: #24c4b6;
+  --c-primary-dark: #169e93;
+  --c-primary-light: #3dd8ca;
+  --c-primary-bg: rgba(36, 196, 182, 0.12);
+  --c-primary-hover-bg: rgba(36, 196, 182, 0.18);
+  --c-primary-active-bg: rgba(36, 196, 182, 0.25);
 
-  /* 4. 语义状态色 */
-  --c-signal: #2dd4bf;
-  --c-signal-bg: rgba(45, 212, 191, 0.14);
-  --c-warning: #fbbf24;
-  --c-warning-bg: rgba(251, 191, 36, 0.12);
-  --c-error: #fb7185;
-  --c-error-bg: rgba(251, 113, 133, 0.12);
+  /* 4. 语义状态色（与主色解耦） */
+  --c-signal: #34d399;
+  --c-signal-bg: rgba(52, 211, 153, 0.12);
+  --c-warning: #f5b942;
+  --c-warning-bg: rgba(245, 185, 66, 0.12);
+  --c-error: #f46b7a;
+  --c-error-bg: rgba(244, 107, 122, 0.12);
+  --c-info: #60a5fa;
+  --c-info-bg: rgba(96, 165, 250, 0.12);
 
-  /* 5. 圆角梯度（与候选悬浮窗 6px/9px 协调） */
-  --radius-xs: 4px;
+  /* 5. 圆角体系（WinUI 3 ControlCornerRadius 6px / OverlayCornerRadius 8px / Canvas 10-12px） */
+  --radius-xs: 5px;
   --radius-sm: 6px;
   --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-lg: 12px;
 
-  /* 6. 阴影层级（卡片以发丝边框分层，浮层与弹窗使用柔和阴影） */
-  --shadow-card: none;
-  --shadow-dropdown: 0 10px 28px rgba(0, 0, 0, 0.52), 0 0 0 1px #213340;
-  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.68), 0 0 0 1px #213340;
+  /* 6. 动效曲线（WinUI 3 Fluent 2 Decelerate & Spring） */
+  --ease-fluent: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* 7. 正文无衬线 + 数据/代码等宽双字体栈 */
+  /* 7. 层次阴影（克制、带方向、无零偏移光晕） */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.16);
+  --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-dropdown: 0 12px 32px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.58), 0 4px 16px rgba(0, 0, 0, 0.3);
+
+  /* 8. 正文无衬线 + 数据/代码等宽双字体栈 */
   --font-sans:
     "Geist Variable", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC",
     "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -58,35 +77,48 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* 对齐 otoha-light（#FFFFFF 卡片、#DCE2E6 边框、#ECFAF8 浅青胶囊、#0F766E 高对比翠青） */
-  --c-bg-page: #f6f9f9;
+  /* WinUI 3 Light Mica 分层表面 */
+  --c-bg-shell: #f1f3f6;
+  --c-bg-page: #f8f9fb;
   --c-bg-panel: #ffffff;
   --c-bg-elevated: #ffffff;
-  --c-bg-sunken: #f1f6f6;
-  --c-border: #dce2e6;
-  --c-border-subtle: #e7eef0;
-  --c-border-strong: #c5d1d6;
+  --c-bg-sunken: #eef1f5;
+  --mica-sheen: radial-gradient(110% 80% at 0% 0%, rgba(13, 138, 128, 0.04) 0%, rgba(255, 255, 255, 0.55) 42%, transparent 72%);
 
-  --c-text: #0f172a;
-  --c-text-secondary: #374151;
-  --c-text-muted: #5b6672;
+  --c-nav-hover: rgba(15, 23, 42, 0.042);
+  --c-nav-active: rgba(15, 23, 42, 0.068);
+
+  --c-border: rgba(15, 23, 42, 0.075);
+  --c-border-subtle: rgba(15, 23, 42, 0.05);
+  --c-border-strong: rgba(15, 23, 42, 0.14);
+  --c-border-elevation-top: rgba(15, 23, 42, 0.065);
+  --c-border-elevation-bottom: rgba(15, 23, 42, 0.135);
+  --c-card-highlight: rgba(255, 255, 255, 0.96);
+
+  --c-text: #111827;
+  --c-text-secondary: #4b5563;
+  --c-text-muted: #647082;
   --c-text-on-color: #ffffff;
 
-  --c-primary: #0f766e;
-  --c-primary-dark: #115e59;
-  --c-primary-light: #0d9488;
-  --c-primary-bg: #ecfaf8;
-  --c-primary-hover-bg: #dcf5f1;
-  --c-primary-active-bg: #ccfbf1;
+  --c-primary: #0d8a80;
+  --c-primary-dark: #0a6d65;
+  --c-primary-light: #0f9d92;
+  --c-primary-bg: rgba(13, 138, 128, 0.09);
+  --c-primary-hover-bg: rgba(13, 138, 128, 0.14);
+  --c-primary-active-bg: rgba(13, 138, 128, 0.2);
 
-  --c-signal: #0f766e;
-  --c-signal-bg: #ecfaf8;
+  --c-signal: #059669;
+  --c-signal-bg: rgba(5, 150, 105, 0.09);
   --c-warning: #b45309;
-  --c-warning-bg: #fffbeb;
-  --c-error: #be123c;
-  --c-error-bg: #fff1f2;
+  --c-warning-bg: rgba(180, 83, 9, 0.09);
+  --c-error: #dc2626;
+  --c-error-bg: rgba(220, 38, 38, 0.085);
+  --c-info: #2563eb;
+  --c-info-bg: rgba(37, 99, 235, 0.085);
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-dropdown: 0 10px 25px -5px rgba(15, 23, 42, 0.09), 0 0 0 1px #dce2e6;
-  --shadow-modal: 0 24px 48px -12px rgba(15, 23, 42, 0.16), 0 0 0 1px #dce2e6;
+  --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.065), 0 1px 2px rgba(15, 23, 42, 0.035);
+  --shadow-segment: 0 1px 2px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --shadow-dropdown: 0 10px 28px -4px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-modal: 0 24px 56px -12px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.06);
 }

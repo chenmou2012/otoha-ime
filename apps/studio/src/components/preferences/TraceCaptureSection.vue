@@ -263,6 +263,7 @@ async function copyDecryptSnippet() {
   <DisclosureSection
     title="高危开发者选项：加密输入诊断语料采集（OpenPGP）"
     summary="默认关闭 · 仅本地 OpenPGP 公钥加密落盘 · 支持敏感词拦截与一键彻底删除"
+    :icon="ShieldAlert"
     tone="danger"
     :default-open="traceEnabled"
   >
@@ -273,7 +274,7 @@ async function copyDecryptSnippet() {
             <ShieldAlert class="h-4 w-4 shrink-0 text-error" />
             <span>启用本地 OpenPGP 加密输入诊断语料采集</span>
             <span
-              class="rounded-[4px] border px-1.5 py-0.5 text-[10px] font-semibold"
+              class="rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
               :class="traceStatusBadge.cls"
             >
               {{ traceStatusBadge.label }}
@@ -298,7 +299,7 @@ async function copyDecryptSnippet() {
             <button
               type="button"
               :disabled="!online || saving"
-              class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+              class="otoha-btn-secondary px-2.5 py-1 text-[11px]"
               @click="traceConsentModalOpen = true"
             >
               <KeyRound class="h-3 w-3" />
@@ -307,7 +308,7 @@ async function copyDecryptSnippet() {
             <button
               type="button"
               :disabled="!online || loadingTrace"
-              class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+              class="otoha-btn-secondary px-2.5 py-1 text-[11px]"
               @click="emit('refresh-trace-status')"
             >
               <RefreshCw class="h-3 w-3" :class="loadingTrace ? 'animate-spin' : ''" />
@@ -362,7 +363,7 @@ async function copyDecryptSnippet() {
           <button
             v-if="(traceCfg?.blocked_keywords ?? []).length > 0"
             type="button"
-            class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2 py-1 text-[11px] text-text-secondary hover:border-primary hover:text-primary"
+            class="otoha-btn-secondary px-2.5 py-1 text-[11px]"
             @click="showBlockedKeywords = !showBlockedKeywords"
           >
             <EyeOff v-if="showBlockedKeywords" class="h-3 w-3" />
@@ -378,7 +379,7 @@ async function copyDecryptSnippet() {
           <span
             v-for="kw in traceCfg?.blocked_keywords ?? []"
             :key="kw"
-            class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-sunken px-2 py-0.5 font-mono text-xs text-text"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-sunken px-2.5 py-0.5 font-mono text-xs text-text"
           >
             {{ showBlockedKeywords ? kw : maskKeyword(kw) }}
             <button
@@ -504,7 +505,7 @@ async function copyDecryptSnippet() {
             <span>请妥善保管您的私钥；私钥丢失将无法解开任何已加密的 <code class="font-mono">.jsonl.pgp</code> 文件。</span>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary hover:text-primary"
+              class="otoha-btn-secondary shrink-0 px-2.5 py-0.5 text-[11px]"
               @click="copyDecryptSnippet"
             >
               <Check v-if="copiedDecryptCmd" class="h-3 w-3 text-primary" />
@@ -535,7 +536,7 @@ async function copyDecryptSnippet() {
             <h3 class="text-sm font-semibold text-text">关闭加密输入诊断语料采集</h3>
             <button
               type="button"
-              class="rounded-[4px] p-1 text-text-muted hover:text-text"
+              class="otoha-btn-ghost p-1 text-text-muted"
               @click="traceDisableModalOpen = false"
             >
               <X class="h-4 w-4" />
@@ -597,7 +598,7 @@ async function copyDecryptSnippet() {
             </div>
             <button
               type="button"
-              class="rounded-[4px] p-1 text-text-muted hover:text-text"
+              class="otoha-btn-ghost p-1 text-text-muted"
               @click="traceClearModalOpen = false"
             >
               <X class="h-4 w-4" />

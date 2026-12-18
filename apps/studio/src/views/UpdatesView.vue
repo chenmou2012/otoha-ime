@@ -4,14 +4,22 @@ import { computed, ref, watch } from "vue";
 import {
   Check,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
+  Globe,
+  Package,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
+import SettingsCard from "../components/ui/SettingsCard.vue";
+import SettingsGroup from "../components/ui/SettingsGroup.vue";
+import StatusBadge from "../components/ui/StatusBadge.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import { INFERENCE_CENTER_TITLE } from "../composables/navigation";
 import type { ServiceStatusSnapshot } from "../types/dashboard";
@@ -135,50 +143,49 @@ function saveCustomEndpoint() {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-      <div>
-        <h1 class="text-[18px] font-bold tracking-tight text-text">更新与公告</h1>
-        <p class="mt-0.5 text-xs text-text-muted">
-          所有更新目录与公告均经离线签名校验，核心打字推理库编译期零网络依赖
-        </p>
-      </div>
-      <button
-        type="button"
-        :disabled="!online || isChecking || saving || !state?.settings.update_check_enabled"
-        class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-        @click="emit('check-now')"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="isChecking ? 'animate-spin' : ''" />
-        {{ isChecking ? "检查中…" : "检查更新" }}
-      </button>
-    </div>
+  <div class="max-w-[920px] space-y-6">
+    <PageHeader
+      title="更新与公告"
+      description="所有更新目录与公告均经离线签名校验，核心打字推理库编译期零网络依赖"
+    >
+      <template #actions>
+        <button
+          type="button"
+          :disabled="!online || isChecking || saving || !state?.settings.update_check_enabled"
+          class="otoha-btn-primary px-3.5 py-1.5 text-xs"
+          @click="emit('check-now')"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="isChecking ? 'animate-spin' : ''" />
+          {{ isChecking ? "检查中…" : "检查更新" }}
+        </button>
+      </template>
+    </PageHeader>
 
-    <div v-if="!state" class="panel-surface px-4 py-8 text-center text-xs text-text-muted">
-      正在读取更新状态…
+    <div v-if="!state" class="panel-surface px-6 py-12 text-center text-xs text-text-muted">
+      {{ online ? "正在读取更新状态…" : "本地推理服务离线，启动服务后可检测离线签名更新与官方公告" }}
     </div>
 
     <template v-else>
       <!-- 错误或离线提示 -->
       <div
         v-if="state.last_error"
-        class="rounded-[6px] border border-error/45 bg-error/10 px-4 py-2.5 text-xs text-error"
+        class="rounded-[10px] border border-error/30 bg-error-bg px-4 py-3 text-xs text-error"
       >
         {{ state.last_error }}
       </div>
       <div
         v-else-if="!state.settings.update_check_enabled"
-        class="rounded-[6px] border border-border bg-bg-panel px-4 py-3 text-xs text-text-secondary"
+        class="panel-surface px-4 py-3 text-xs text-text-secondary"
       >
         当前处于<strong class="text-text">完全离线模式</strong>，不会发起任何网络请求。需要在线检测版本或模型时可在下方开启。
       </div>
 
-      <!-- 1. 当前版本状态 -->
-      <section class="panel-surface space-y-3 p-4 text-xs">
+      <!-- 1. 当前版本状态卡 -->
+      <section class="panel-surface space-y-3.5 p-5 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="space-y-1">
+          <div class="space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-sm font-semibold text-text">
+              <span class="text-[15px] font-semibold text-text">
                 <template v-if="state.app_update_available && preferredApp">
                   发现新版本 v{{ preferredApp.version }}
                 </template>
@@ -189,25 +196,23 @@ function saveCustomEndpoint() {
                   当前版本 v{{ state.app_version }}
                 </template>
               </span>
-              <span
-                v-if="preferredApp?.security_fix"
-                class="rounded-[4px] bg-error/15 px-1.5 py-0.5 text-[11px] font-semibold text-error"
-              >
+              <StatusBadge v-if="preferredApp?.security_fix" tone="error" dot>
                 安全更新
-              </span>
-              <span
+              </StatusBadge>
+              <StatusBadge
                 v-if="state.verified_catalog_seq > 0"
-                class="inline-flex items-center gap-1 rounded-[4px] bg-signal-bg px-2 py-0.5 text-[11px] font-medium text-signal"
+                tone="signal"
+                dot
                 :title="`签名指纹：${state.verified_key_id || '—'}`"
               >
                 <ShieldCheck class="h-3 w-3" />
-                已验签
-              </span>
+                已验签 · #{{ state.verified_catalog_seq }}
+              </StatusBadge>
             </div>
-            <div v-if="preferredApp?.notes_md" class="text-xs text-text-secondary">
+            <div v-if="preferredApp?.notes_md" class="text-xs leading-relaxed text-text-secondary">
               {{ preferredApp.notes_md }}
             </div>
-            <div class="text-[11px] text-text-muted">
+            <div class="text-[11.5px] text-text-muted">
               当前 v{{ state.app_version }} · 最近检测：{{ formatTime(state.last_checked_at) }}
               · 后台自动检查：{{ backgroundPollStatusLabel }}
             </div>
@@ -224,7 +229,7 @@ function saveCustomEndpoint() {
               "
               type="button"
               :disabled="!online || saving || Boolean(state.busy_task)"
-              class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              class="otoha-btn-primary px-3.5 py-1.5 text-xs"
               @click="emit('download-app', preferredApp.version)"
             >
               <Download class="h-3.5 w-3.5" />
@@ -233,7 +238,7 @@ function saveCustomEndpoint() {
             <button
               v-if="preferredApp?.release_page_url"
               type="button"
-              class="inline-flex items-center gap-1 rounded-[6px] border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary"
+              class="otoha-btn-secondary px-3 py-1.5 text-xs"
               @click="emit('open-url', preferredApp.release_page_url)"
             >
               发布说明
@@ -242,31 +247,31 @@ function saveCustomEndpoint() {
           </div>
         </div>
 
-        <!-- 已下载待安装的程序升级包（Linux 便携原子槽位热更） -->
+        <!-- 已下载待安装的程序升级包 -->
         <div
           v-if="state.can_auto_update_app && stagedApp"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-signal/40 bg-signal-bg px-3.5 py-2.5 text-xs"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-signal/30 bg-signal-bg px-4 py-2.5 text-xs"
         >
-          <div class="text-text">
+          <div class="font-medium text-text">
             v{{ stagedApp.version }} 程序升级包已校验就绪，可随时应用升级。
           </div>
           <button
             type="button"
             :disabled="!online || saving"
-            class="rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+            class="otoha-btn-primary px-3 py-1 text-xs"
             @click="emit('apply-app-update', stagedApp.version)"
           >
             立即升级并重启
           </button>
         </div>
 
-        <!-- 非自托管安装模式（如本地源码调试构建）的升级提示 -->
+        <!-- 非自托管安装模式提示 -->
         <div
           v-if="!state.can_auto_update_app && state.app_update_available"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken/70 px-3.5 py-2 text-xs text-text-secondary"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken/70 px-3.5 py-2.5 text-xs text-text-secondary"
         >
           <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
-          <div class="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
+          <div class="inline-flex items-center gap-2 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
             <span>curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh</span>
             <button
               type="button"
@@ -282,100 +287,97 @@ function saveCustomEndpoint() {
         <!-- 下载进度条 -->
         <div
           v-if="appDownloadProgress && appDownloadProgress.stage !== 'done'"
-          class="space-y-1.5 rounded-[6px] border border-primary/35 bg-primary-bg/40 px-3.5 py-2.5 text-xs"
+          class="space-y-1.5 rounded-[8px] border border-primary/30 bg-primary-bg/45 px-4 py-2.5 text-xs"
         >
           <div class="flex items-center justify-between">
             <span class="font-medium text-text">{{ appDownloadProgress.message }}</span>
-            <span class="mono-num text-primary">{{ appDownloadProgress.percent.toFixed(1) }}%</span>
+            <span class="mono-num font-semibold text-primary">{{ appDownloadProgress.percent.toFixed(1) }}%</span>
           </div>
           <div class="h-1.5 w-full overflow-hidden rounded-full bg-bg-sunken">
             <div
-              class="h-full bg-primary transition-all duration-150"
+              class="h-full rounded-full bg-primary transition-all duration-150"
               :style="{ width: `${Math.min(100, Math.max(0, appDownloadProgress.percent))}%` }"
             />
           </div>
         </div>
       </section>
 
-      <!-- 2. 官方公告（仅存在有效公告时显示） -->
-      <section v-if="state.all_matching_announcements.length > 0" class="panel-surface overflow-hidden">
-        <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-          <h2 class="text-[13px] font-semibold text-text">官方公告</h2>
-        </header>
-        <div class="divide-y divide-border-subtle">
-          <div
-            v-for="ann in state.all_matching_announcements"
-            :key="ann.id"
-            class="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-xs"
-          >
-            <div class="space-y-1">
-              <div class="font-semibold text-text">{{ ann.title }}</div>
-              <div class="text-text-secondary">{{ ann.body }}</div>
-            </div>
-            <button
-              v-if="ann.action_url"
-              type="button"
-              class="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-primary hover:border-primary"
-              @click="emit('open-url', ann.action_url)"
-            >
-              {{ ann.action_label || "查看详情" }}
-              <ExternalLink class="h-3.5 w-3.5" />
-            </button>
+      <!-- 2. 官方公告 -->
+      <SettingsGroup v-if="state.all_matching_announcements.length > 0" title="官方公告">
+        <div
+          v-for="ann in state.all_matching_announcements"
+          :key="ann.id"
+          class="panel-surface flex flex-wrap items-start justify-between gap-3 px-4 py-3.5 text-xs"
+        >
+          <div class="space-y-1">
+            <div class="font-semibold text-text">{{ ann.title }}</div>
+            <div class="leading-relaxed text-text-secondary">{{ ann.body }}</div>
           </div>
+          <button
+            v-if="ann.action_url"
+            type="button"
+            class="otoha-btn-secondary shrink-0 px-3 py-1 text-xs text-primary"
+            @click="emit('open-url', ann.action_url)"
+          >
+            {{ ann.action_label || "查看详情" }}
+            <ExternalLink class="h-3.5 w-3.5" />
+          </button>
         </div>
-      </section>
+      </SettingsGroup>
 
-      <!-- 3. 两项常用更新开关 -->
-      <section class="panel-surface overflow-hidden">
-        <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-          <h2 class="text-[13px] font-semibold text-text">更新偏好</h2>
-        </header>
-        <div class="divide-y divide-border-subtle text-xs">
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <div>
-              <div class="text-[13px] font-semibold text-text">联网检查更新与公告</div>
-              <div class="mt-0.5 text-xs text-text-muted">关闭后进入完全离线模式，不发出任何网络请求</div>
-            </div>
+      <!-- 3. 常用更新开关（Magpie SettingsGroup + SettingsCard） -->
+      <SettingsGroup title="更新偏好">
+        <SettingsCard
+          title="联网检查更新与公告"
+          description="关闭后进入完全离线模式，不发出任何网络请求"
+          :icon="Globe"
+        >
+          <template #action>
             <ToggleSwitch
               :model-value="state.settings.update_check_enabled"
               :disabled="!online || saving"
               label="联网检查更新与公告"
               @update:model-value="(v) => emit('patch-settings', { update_check_enabled: v })"
             />
-          </div>
+          </template>
+        </SettingsCard>
 
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <div>
-              <div class="text-[13px] font-semibold text-text">自动更新推荐模型</div>
-              <div class="mt-0.5 text-xs text-text-muted">发现兼容新版模型后后台下载校验并自动切换，旧版保留可随时回滚</div>
-            </div>
+        <SettingsCard
+          title="自动更新推荐模型"
+          description="发现兼容新版模型后后台下载校验并自动切换，旧版保留可随时回滚"
+          :icon="Cpu"
+        >
+          <template #action>
             <ToggleSwitch
               :model-value="state.settings.auto_update_model"
               :disabled="!online || saving || !state.settings.update_check_enabled"
               label="自动更新推荐模型"
               @update:model-value="(v) => emit('patch-settings', { auto_update_model: v })"
             />
-          </div>
+          </template>
+        </SettingsCard>
 
-          <div class="flex items-center justify-between gap-4 px-4 py-3">
-            <div>
-              <div class="text-[13px] font-semibold text-text">自动更新已安装的官方词库与规则包（OLP / ORP）</div>
-              <div class="mt-0.5 text-xs text-text-muted">发现已安装官方扩展包的新版本后自动校验并原位热升级，保持原有启停状态</div>
-            </div>
+        <SettingsCard
+          title="自动更新已安装的官方词库与规则包（OLP / ORP）"
+          description="发现已安装官方扩展包的新版本后自动校验并原位热升级，保持原有启停状态"
+          :icon="Package"
+        >
+          <template #action>
             <ToggleSwitch
               :model-value="state.settings.auto_update_packs"
               :disabled="!online || saving || !state.settings.update_check_enabled"
               label="自动更新已安装的官方词库与规则包"
               @update:model-value="(v) => emit('patch-settings', { auto_update_packs: v })"
             />
-          </div>
-        </div>
-      </section>
+          </template>
+        </SettingsCard>
+      </SettingsGroup>
 
       <!-- 渐进披露：高阶更新通道、匿名活跃度统计详情、历史版本与自定义端点 -->
       <DisclosureSection
         title="高级更新设置、匿名统计与历史版本"
         summary="通道与轨道 · 6 字段遥测透明度 · 自定义源"
+        :icon="SlidersHorizontal"
       >
         <div class="divide-y divide-border-subtle text-xs">
           <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
@@ -446,7 +448,7 @@ function saveCustomEndpoint() {
                 v-if="state.settings.telemetry_enabled"
                 type="button"
                 :disabled="!online || saving"
-                class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+                class="otoha-btn-secondary px-2.5 py-1 text-xs"
                 @click="emit('reset-telemetry-id')"
               >
                 <RotateCcw class="h-3 w-3" />
@@ -456,7 +458,7 @@ function saveCustomEndpoint() {
 
             <pre
               v-if="telemetryPreview"
-              class="overflow-x-auto rounded-[6px] border border-border bg-bg-sunken p-2.5 font-mono text-[11px] text-text-secondary"
+              class="overflow-x-auto rounded-[8px] border border-border bg-bg-sunken p-3 font-mono text-[11px] text-text-secondary"
             >{{ JSON.stringify(telemetryPreview, null, 2) }}</pre>
           </div>
 
@@ -467,13 +469,13 @@ function saveCustomEndpoint() {
                 v-model="endpointInput"
                 type="text"
                 placeholder="留空则使用官方内置更新服务"
-                class="min-w-[220px] flex-1 rounded-[6px] border border-border-strong bg-bg-sunken px-3 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:border-primary"
+                class="otoha-input min-w-[220px] flex-1 px-3 py-1.5 font-mono text-xs placeholder:text-text-muted"
                 @keydown.enter.prevent="saveCustomEndpoint"
               />
               <button
                 type="button"
                 :disabled="!online || saving"
-                class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+                class="otoha-btn-secondary px-3 py-1.5 text-xs"
                 @click="saveCustomEndpoint"
               >
                 保存
@@ -486,7 +488,7 @@ function saveCustomEndpoint() {
 
           <div v-if="appReleases.length > 0" class="space-y-2 px-4 py-3">
             <div class="text-[13px] font-semibold text-text">线上全部版本（{{ appReleases.length }}）</div>
-            <div class="overflow-x-auto rounded-[6px] border border-border">
+            <div class="overflow-x-auto rounded-[8px] border border-border">
               <table class="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr class="border-b border-border bg-bg-sunken/60 text-xs text-text-muted">
@@ -510,7 +512,7 @@ function saveCustomEndpoint() {
                         v-if="state.can_auto_update_app && !rel.yanked && rel.assets[assetKey]"
                         type="button"
                         :disabled="!online || saving || Boolean(state.busy_task)"
-                        class="rounded-[4px] border border-primary/45 bg-primary-bg px-2.5 py-0.5 text-xs text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
+                        class="otoha-btn-secondary border-primary/35 bg-primary-bg px-2.5 py-1 text-xs text-primary hover:bg-primary-hover"
                         @click="emit('download-app', rel.version)"
                       >
                         下载（{{ formatMiB(rel.assets[assetKey].size_bytes) }}）

@@ -357,60 +357,29 @@ function isLastEnabled(id: string, list: string[]): boolean {
   const idx = list.indexOf(id);
   return idx < 0 || idx >= list.length - 1;
 }
+function handleRefreshPacks() {
+  emit("refresh-packs");
+  if (props.updaterState?.settings.update_check_enabled) {
+    emit("check-updates");
+  }
+}
+
+const isRefreshingPacks = computed(() => props.loadingPacks || props.checkingUpdates);
 </script>
 
 <template>
   <div class="space-y-4">
-    <!-- 顶部同步与下载进度条 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-panel px-4 py-2.5 text-xs">
-      <div class="flex flex-wrap items-center gap-2 text-text-secondary">
-        <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[11px] font-semibold text-primary">
-          跨模型通用
-        </span>
-        <span v-if="mode === 'lexicon'">
-          扩展词库包（<code class="font-mono text-text">.olp</code>）跨 OMP 模型自动叠加生效，卸载后自动回退模型内置基础词库；启用顺序决定优先级（靠前优先）。
-        </span>
-        <span v-else-if="mode === 'rule'">
-          可编程规则包（<code class="font-mono text-text">.orp</code>）在沙箱内运行且跨 OMP 模型通用，脚本超预算自动安全熔断；启用顺序决定执行优先级。
-        </span>
-        <span v-else>
-          官方扩展词库（<code class="font-mono text-text">.olp</code>）与可编程规则（<code class="font-mono text-text">.orp</code>）跨模型通用且经离线签名校验；启用顺序决定叠加优先级（靠前优先）。
-        </span>
-      </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          :disabled="!online || loadingPacks"
-          class="inline-flex items-center gap-1 rounded-[6px] border border-border bg-bg-sunken px-2.5 py-1 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
-          @click="emit('refresh-packs')"
-        >
-          <RefreshCw class="h-3.5 w-3.5" :class="loadingPacks ? 'animate-spin' : ''" />
-          刷新本地
-        </button>
-        <button
-          v-if="updaterState?.settings.update_check_enabled"
-          type="button"
-          :disabled="!online || checkingUpdates || saving"
-          class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-          @click="emit('check-updates')"
-        >
-          <RefreshCw class="h-3.5 w-3.5" :class="checkingUpdates ? 'animate-spin' : ''" />
-          同步官方目录
-        </button>
-      </div>
-    </div>
-
     <div
       v-if="packProgress"
-      class="space-y-1.5 rounded-[8px] border border-primary/40 bg-primary-bg/40 px-4 py-2.5 text-xs"
+      class="panel-surface space-y-1.5 px-5 py-3 text-xs"
     >
       <div class="flex items-center justify-between gap-2">
         <span class="font-medium text-text">{{ packProgress.message }}</span>
-        <span class="mono-num text-primary">{{ packProgress.percent.toFixed(1) }}%</span>
+        <span class="mono-num font-semibold text-primary">{{ packProgress.percent.toFixed(1) }}%</span>
       </div>
       <div class="h-1.5 w-full overflow-hidden rounded-full bg-bg-sunken">
         <div
-          class="h-full bg-primary transition-all duration-150"
+          class="h-full rounded-full bg-primary transition-all duration-150"
           :style="{ width: `${Math.min(100, Math.max(0, packProgress.percent))}%` }"
         />
       </div>
@@ -419,80 +388,84 @@ function isLastEnabled(id: string, list: string[]): boolean {
     <!-- 老用户升级引导：官方推荐默认词库组合一键安装横幅（不静默后台下载） -->
     <div
       v-if="showLexiconSection && missingRecommendedLexicons.length > 0"
-      class="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-primary/40 bg-primary-bg/70 px-4 py-3 text-xs"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-primary/35 bg-primary-bg/50 px-5 py-3 text-xs"
     >
       <div class="space-y-0.5">
         <div class="flex items-center gap-1.5 font-semibold text-text">
           <Sparkles class="h-3.5 w-3.5 text-primary" />
           推荐安装官方默认词库组合
         </div>
-        <p class="text-[11px] text-text-secondary">
-          包含
-          <span class="font-medium text-text">
-            {{ missingRecommendedLexicons.map((r) => r.display_name || r.lexicon_id).join(" + ") }}
-          </span>
-          （约 {{ formatBytes(missingRecommendedLexicons.reduce((s, r) => s + r.size_bytes, 0)) }}），跨所有 OMP 模型共享，不会自动静默下载。
+        <p class="text-[11.5px] text-text-secondary">
+          {{ missingRecommendedLexicons.map((r) => r.display_name || r.lexicon_id).join(" + ") }}
+          （约 {{ formatBytes(missingRecommendedLexicons.reduce((s, r) => s + r.size_bytes, 0)) }}）
         </p>
       </div>
       <button
         type="button"
         :disabled="!online || saving || Boolean(updaterState?.busy_task)"
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+        class="otoha-btn-primary shrink-0 px-3 py-1.5 text-xs"
         @click="installRecommendedLexiconBundle"
       >
         <Download class="h-3.5 w-3.5" />
-        一键安装推荐组合
+        安装推荐组合
       </button>
     </div>
 
     <!-- 官方扩展词库包（OLP） -->
     <section v-if="showLexiconSection" class="panel-surface overflow-hidden">
-      <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <Package class="h-4 w-4 text-primary" />
-          <h2 class="text-[13px] font-semibold text-text">扩展词库包（OLP）</h2>
-          <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-            跨模型通用
-          </span>
+      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <Package class="h-4 w-4 text-text-secondary" />
+          <h2 class="text-[13.5px] font-semibold text-text">扩展词库包</h2>
           <span class="mono-num text-xs text-text-muted">
-            已安装 {{ lexiconPacks.length }} · 已启用 {{ enabledLexiconOrder.length }}
+            已启用 {{ enabledLexiconOrder.length }} / {{ lexiconPacks.length }} · 跨模型生效
           </span>
         </div>
-        <button
-          type="button"
-          :disabled="!online || saving"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-3 py-1 text-xs font-semibold text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
-          @click="showOlpImport = !showOlpImport"
-        >
-          <FolderInput class="h-3.5 w-3.5" />
-          导入本地 .olp
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            :disabled="!online || saving"
+            class="otoha-btn-secondary px-3 py-1.5 text-xs"
+            @click="showOlpImport = !showOlpImport"
+          >
+            <FolderInput class="h-3.5 w-3.5" />
+            导入 .olp
+          </button>
+          <button
+            type="button"
+            :disabled="!online || isRefreshingPacks"
+            title="刷新本地与官方目录"
+            class="otoha-btn-secondary h-8 w-8 p-0"
+            @click="handleRefreshPacks"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="isRefreshingPacks ? 'animate-spin' : ''" />
+          </button>
+        </div>
       </header>
 
       <!-- 本地 .olp 手动导入条 -->
       <div
         v-if="showOlpImport"
-        class="flex flex-wrap items-center gap-2 border-b border-border bg-bg-sunken/60 px-4 py-3"
+        class="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-bg-sunken/40 px-5 py-3"
       >
         <input
           v-model="localOlpPath"
           type="text"
           placeholder="输入本地 .olp 文件或已解包目录绝对路径…"
-          class="min-w-[220px] flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:border-primary"
+          class="otoha-input min-w-[220px] flex-1 px-3 py-1.5 font-mono text-xs placeholder:text-text-muted"
           @keydown.enter.prevent="submitLocalOlp"
         />
         <button
           type="button"
           :disabled="!online || saving || !localOlpPath.trim()"
-          class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          class="otoha-btn-primary px-3 py-1.5 text-xs"
           @click="submitLocalOlp"
         >
-          <FolderInput class="h-3.5 w-3.5" />
-          校验并导入启用
+          导入并启用
         </button>
         <button
           type="button"
-          class="rounded-[6px] border border-border p-1.5 text-text-muted hover:text-text"
+          class="otoha-btn-ghost p-1.5 text-text-muted"
           title="取消"
           @click="showOlpImport = false"
         >
@@ -500,56 +473,51 @@ function isLastEnabled(id: string, list: string[]): boolean {
         </button>
       </div>
 
-      <div v-if="mergedLexicons.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
-        当前尚未安装扩展词库包，官方目录也暂未收录可用词库包；可点击右上角「同步官方目录」或「导入本地 .olp」。
+      <div v-if="mergedLexicons.length === 0" class="px-5 py-10 text-center text-xs text-text-muted">
+        暂无扩展词库包，可点击右上角刷新目录或导入本地 .olp。
       </div>
 
       <div v-else class="divide-y divide-border-subtle">
         <div
           v-for="item in mergedLexicons"
           :key="item.id"
-          class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+          class="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-xs"
+          :title="`ID：${item.id}${item.license ? ` · ${item.license}` : ''}`"
         >
           <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-2">
               <span
                 v-if="item.installed?.enabled && item.installed.order_index !== null"
-                class="mono-num rounded-[4px] bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary"
-                title="词库叠加顺序（数字越小优先级越高）"
+                class="mono-num text-[11px] font-semibold text-primary"
+                title="叠加顺序（数字越小优先级越高）"
               >
                 #{{ item.installed.order_index + 1 }}
               </span>
-              <span class="text-[13px] font-semibold text-text">{{ item.displayName }}</span>
-              <code class="rounded-[4px] border border-border bg-bg-sunken px-1.5 py-0.5 text-[10px] text-text-muted">
-                {{ item.id }}
-              </code>
-              <span class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[10px] text-text-secondary">
+              <span class="text-[13.5px] font-medium text-text">{{ item.displayName }}</span>
+              <span class="text-[11.5px] text-text-muted">
                 {{ ROLE_LABELS[item.role] || item.role }}
               </span>
               <span
-                v-for="tag in item.domainTags"
-                :key="tag"
-                class="rounded-[4px] bg-bg-sunken px-1.5 py-0.5 text-[10px] text-text-muted"
-              >
-                {{ tag }}
-              </span>
-              <span
                 v-if="item.hasUpdate && item.remote"
-                class="rounded-[4px] bg-signal-bg px-1.5 py-0.5 text-[10px] font-semibold text-signal"
+                class="rounded-full bg-signal-bg px-2 py-0.5 text-[10.5px] font-medium text-signal"
               >
-                可更新至 v{{ item.remote.version }}
+                可更新 v{{ item.remote.version }}
               </span>
             </div>
 
-            <div v-if="item.description" class="text-xs text-text-secondary">
+            <div v-if="item.description" class="text-[12px] leading-relaxed text-text-muted">
               {{ item.description }}
             </div>
 
-            <div class="mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-text-muted">
-              <span v-if="item.installed">已装 v{{ item.installed.version }}</span>
-              <span v-else-if="item.remote">官方版 v{{ item.remote.version }}</span>
+            <div class="mono-num flex flex-wrap items-center gap-x-2 text-[11px] text-text-muted/85">
+              <span v-if="item.installed">v{{ item.installed.version }}</span>
+              <span v-else-if="item.remote">v{{ item.remote.version }}</span>
+              <span>·</span>
               <span>{{ formatBytes(item.sizeBytes) }}</span>
-              <span v-if="item.license">{{ item.license }}</span>
+              <template v-if="item.domainTags.length > 0">
+                <span>·</span>
+                <span class="font-sans">{{ item.domainTags.join(" / ") }}</span>
+              </template>
             </div>
 
             <div
@@ -589,7 +557,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
               v-if="item.remote && (!item.installed || item.hasUpdate)"
               type="button"
               :disabled="!online || saving || Boolean(updaterState?.busy_task)"
-              class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+              class="otoha-btn-primary px-3 py-1 text-xs"
               @click="emit('download-lexicon', item.id, !item.installed || item.installed.enabled)"
             >
               <Download class="h-3.5 w-3.5" />
@@ -611,7 +579,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
               type="button"
               title="卸载词库包"
               :disabled="!online || saving"
-              class="rounded-[6px] border border-border bg-bg-panel p-1.5 text-text-muted hover:border-error/50 hover:bg-error-bg hover:text-error disabled:opacity-45"
+              class="otoha-btn-ghost p-1.5 text-text-muted hover:bg-error-bg hover:text-error"
               @click="emit('remove-lexicon', item.id)"
             >
               <Trash2 class="h-3.5 w-3.5" />
@@ -619,57 +587,63 @@ function isLastEnabled(id: string, list: string[]): boolean {
           </div>
         </div>
       </div>
-
     </section>
 
     <!-- 官方可编程规则包（ORP） -->
     <section v-if="showRuleSection" class="panel-surface overflow-hidden">
-      <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <Sparkles class="h-4 w-4 text-primary" />
-          <h2 class="text-[13px] font-semibold text-text">可编程规则包（ORP）</h2>
-          <span class="rounded-[4px] border border-primary/35 bg-primary-bg px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-            跨模型通用
-          </span>
+      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-5 py-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <Sparkles class="h-4 w-4 text-text-secondary" />
+          <h2 class="text-[13.5px] font-semibold text-text">可编程规则包</h2>
           <span class="mono-num text-xs text-text-muted">
-            已安装 {{ rulePacks.length }} · 已启用 {{ enabledRuleOrder.length }}
+            已启用 {{ enabledRuleOrder.length }} / {{ rulePacks.length }} · 沙箱运行
           </span>
         </div>
-        <button
-          type="button"
-          :disabled="!online || saving"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-3 py-1 text-xs font-semibold text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
-          @click="showOrpImport = !showOrpImport"
-        >
-          <FolderInput class="h-3.5 w-3.5" />
-          导入本地 .orp
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            :disabled="!online || saving"
+            class="otoha-btn-secondary px-3 py-1.5 text-xs"
+            @click="showOrpImport = !showOrpImport"
+          >
+            <FolderInput class="h-3.5 w-3.5" />
+            导入 .orp
+          </button>
+          <button
+            type="button"
+            :disabled="!online || isRefreshingPacks"
+            title="刷新本地与官方目录"
+            class="otoha-btn-secondary h-8 w-8 p-0"
+            @click="handleRefreshPacks"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="isRefreshingPacks ? 'animate-spin' : ''" />
+          </button>
+        </div>
       </header>
 
       <!-- 本地 .orp 手动导入条 -->
       <div
         v-if="showOrpImport"
-        class="flex flex-wrap items-center gap-2 border-b border-border bg-bg-sunken/60 px-4 py-3"
+        class="flex flex-wrap items-center gap-2 border-b border-border-subtle bg-bg-sunken/40 px-5 py-3"
       >
         <input
           v-model="localOrpPath"
           type="text"
           placeholder="输入本地 .orp 文件或已解包目录绝对路径…"
-          class="min-w-[220px] flex-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:border-primary"
+          class="otoha-input min-w-[220px] flex-1 px-3 py-1.5 font-mono text-xs placeholder:text-text-muted"
           @keydown.enter.prevent="submitLocalOrp"
         />
         <button
           type="button"
           :disabled="!online || saving || !localOrpPath.trim()"
-          class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          class="otoha-btn-primary px-3 py-1.5 text-xs"
           @click="submitLocalOrp"
         >
-          <FolderInput class="h-3.5 w-3.5" />
-          校验并导入启用
+          导入并启用
         </button>
         <button
           type="button"
-          class="rounded-[6px] border border-border p-1.5 text-text-muted hover:text-text"
+          class="otoha-btn-ghost p-1.5 text-text-muted"
           title="取消"
           @click="showOrpImport = false"
         >
@@ -677,52 +651,53 @@ function isLastEnabled(id: string, list: string[]): boolean {
         </button>
       </div>
 
-      <div v-if="mergedRules.length === 0" class="px-4 py-8 text-center text-xs text-text-muted">
-        当前尚未安装规则包，官方目录也暂未收录可用规则包；可点击右上角「同步官方目录」或「导入本地 .orp」。
+      <div v-if="mergedRules.length === 0" class="px-5 py-10 text-center text-xs text-text-muted">
+        暂无规则包，可点击右上角刷新目录或导入本地 .orp。
       </div>
 
       <div v-else class="divide-y divide-border-subtle">
-        <div v-for="item in mergedRules" :key="item.id" class="px-4 py-3 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-3">
+        <div
+          v-for="item in mergedRules"
+          :key="item.id"
+          class="px-5 py-3.5 text-xs"
+          :title="`ID：${item.id}${item.license ? ` · ${item.license}` : ''}`"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-4">
             <div class="min-w-0 flex-1 space-y-1">
-              <div class="flex flex-wrap items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-2">
                 <span
                   v-if="item.installed?.enabled && item.installed.order_index !== null"
-                  class="mono-num rounded-[4px] bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary"
+                  class="mono-num text-[11px] font-semibold text-primary"
                   title="规则执行顺序（数字越小越先执行）"
                 >
                   #{{ item.installed.order_index + 1 }}
                 </span>
-                <span class="text-[13px] font-semibold text-text">{{ item.displayName }}</span>
-                <code class="rounded-[4px] border border-border bg-bg-sunken px-1.5 py-0.5 text-[10px] text-text-muted">
-                  {{ item.id }}
-                </code>
-                <span
-                  v-for="perm in item.permissions"
-                  :key="perm"
-                  class="rounded-[4px] border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning"
-                >
-                  {{ PERMISSION_LABELS[perm] || perm }}
-                </span>
+                <span class="text-[13.5px] font-medium text-text">{{ item.displayName }}</span>
                 <span
                   v-if="item.hasUpdate && item.remote"
-                  class="rounded-[4px] bg-signal-bg px-1.5 py-0.5 text-[10px] font-semibold text-signal"
+                  class="rounded-full bg-signal-bg px-2 py-0.5 text-[10.5px] font-medium text-signal"
                 >
-                  可更新至 v{{ item.remote.version }}
+                  可更新 v{{ item.remote.version }}
                 </span>
               </div>
 
-              <div v-if="item.description" class="text-xs text-text-secondary">
+              <div v-if="item.description" class="text-[12px] leading-relaxed text-text-muted">
                 {{ item.description }}
               </div>
 
-              <div class="mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-text-muted">
+              <div class="mono-num flex flex-wrap items-center gap-x-2 text-[11px] text-text-muted/85">
                 <span v-if="item.installed">
-                  已装 v{{ item.installed.version }} · {{ item.installed.script_count }} 个脚本
+                  v{{ item.installed.version }} · {{ item.installed.script_count }} 脚本
                 </span>
-                <span v-else-if="item.remote">官方版 v{{ item.remote.version }}</span>
+                <span v-else-if="item.remote">v{{ item.remote.version }}</span>
+                <span>·</span>
                 <span>{{ formatBytes(item.sizeBytes) }}</span>
-                <span v-if="item.license">{{ item.license }}</span>
+                <template v-if="item.permissions.length > 0">
+                  <span>·</span>
+                  <span class="font-sans">
+                    权限：{{ item.permissions.map((p) => PERMISSION_LABELS[p] || p).join("、") }}
+                  </span>
+                </template>
               </div>
 
               <div

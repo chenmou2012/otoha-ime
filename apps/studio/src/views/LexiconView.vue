@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import { INFERENCE_CENTER_TITLE } from "../composables/navigation";
@@ -361,20 +362,19 @@ function submitImport() {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-3">
-      <div>
-        <h1 class="text-[18px] font-bold tracking-tight text-text">词库与短语</h1>
-        <p class="mt-0.5 text-xs text-text-muted">
-          管理个人自定义短语、内置输入快捷工具与本地自学习短语
-        </p>
-      </div>
-      <SegmentedControl
-        :model-value="section"
-        :options="SECTION_OPTIONS"
-        @update:model-value="(v) => switchSection(v)"
-      />
-    </div>
+  <div class="space-y-5">
+    <PageHeader
+      title="词库与短语"
+      description="管理个人自定义短语、内置输入快捷工具与本地自学习短语"
+    >
+      <template #actions>
+        <SegmentedControl
+          :model-value="section"
+          :options="SECTION_OPTIONS"
+          @update:model-value="(v) => switchSection(v)"
+        />
+      </template>
+    </PageHeader>
 
     <!-- 自动学习词条管理 -->
     <section v-if="section === 'learned'" class="panel-surface overflow-hidden">
@@ -471,7 +471,7 @@ function submitImport() {
                 <span>{{ entry.pinyin_key }}</span>
                 <span
                   v-if="entry.abbr_key"
-                  class="ml-1.5 rounded-[4px] border border-border bg-bg-sunken px-1 py-0.5 text-[10px] text-text-muted"
+                  class="ml-1.5 rounded-full border border-border bg-bg-sunken px-2 py-0.5 text-[10.5px] text-text-muted"
                 >
                   {{ entry.abbr_key }}
                 </span>
@@ -479,20 +479,20 @@ function submitImport() {
               <td class="px-3 py-2.5">
                 <span
                   v-if="isEntryActive(entry)"
-                  class="rounded-[4px] border border-primary/40 bg-primary-bg px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                  class="rounded-full border border-primary/30 bg-primary-bg px-2 py-0.5 text-[11px] font-medium text-primary"
                 >
                   已生效
                 </span>
                 <span
                   v-else
                   title="观察态仅在精确输入该词拼音时显示在第 2 位，确认达标后自动融入整句；14 天未再用自动清理"
-                  class="mono-num rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[11px] text-text-muted"
+                  class="mono-num rounded-full border border-border bg-bg-sunken px-2 py-0.5 text-[11px] text-text-muted"
                 >
                   待确认 {{ entry.explicit_count }}/{{ entry.required_count || 2 }}
                 </span>
               </td>
               <td class="px-3 py-2.5">
-                <span class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[11px] text-text-secondary">
+                <span class="rounded-full border border-border bg-bg-sunken px-2 py-0.5 text-[11px] text-text-secondary">
                   {{ originLabel(entry.origin) }}
                 </span>
               </td>
@@ -510,7 +510,7 @@ function submitImport() {
                   type="button"
                   title="遗忘该词条并阻止后续自动学回"
                   :disabled="!online || saving"
-                  class="inline-flex items-center gap-1 rounded-[4px] border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-error/50 hover:bg-error-bg hover:text-error disabled:opacity-45"
+                  class="inline-flex items-center gap-1 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary transition-colors hover:border-error/45 hover:bg-error-bg hover:text-error disabled:opacity-45"
                   @click="emit('forget-learned', entry.pinyin_key, entry.word, learnedQuery.trim())"
                 >
                   <Trash2 class="h-3 w-3" />
@@ -673,7 +673,7 @@ function submitImport() {
                     type="button"
                     title="编辑"
                     :disabled="!online || saving"
-                    class="rounded-[4px] p-1 text-text-muted hover:bg-bg-sunken hover:text-primary disabled:opacity-45"
+                    class="rounded-[6px] p-1 text-text-muted transition-colors hover:bg-bg-sunken hover:text-primary disabled:opacity-45"
                     @click="openEditForm(p)"
                   >
                     <Pencil class="h-3.5 w-3.5" />
@@ -682,7 +682,7 @@ function submitImport() {
                     type="button"
                     title="删除"
                     :disabled="!online || saving"
-                    class="rounded-[4px] p-1 text-text-muted hover:bg-error-bg hover:text-error disabled:opacity-45"
+                    class="rounded-[6px] p-1 text-text-muted transition-colors hover:bg-error-bg hover:text-error disabled:opacity-45"
                     @click="deletePhrase(p.id)"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
@@ -709,7 +709,7 @@ function submitImport() {
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2 text-[13px]">
               <span class="font-semibold text-text">{{ item.title }}</span>
-              <code class="rounded-[4px] border border-border bg-bg-sunken px-1.5 py-0.5 text-[11px] text-primary">
+              <code class="rounded-[6px] border border-border bg-bg-sunken px-2 py-0.5 text-[11px] text-primary">
                 {{ item.trigger }}
               </code>
             </div>
@@ -782,7 +782,7 @@ function submitImport() {
             </div>
             <button
               type="button"
-              class="rounded-[4px] p-1 text-text-muted hover:text-text"
+              class="otoha-btn-ghost p-1 text-text-muted"
               @click="clearModalOpen = false"
             >
               <X class="h-4 w-4" />
@@ -836,7 +836,7 @@ function submitImport() {
             <h3 class="text-sm font-semibold text-text">批量导入自定义短语（Rime / 搜狗格式）</h3>
             <button
               type="button"
-              class="rounded-[4px] p-1 text-text-muted hover:text-text"
+              class="otoha-btn-ghost p-1 text-text-muted"
               @click="importModalOpen = false"
             >
               <X class="h-4 w-4" />

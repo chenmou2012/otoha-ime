@@ -2,6 +2,7 @@
 @import "./tokens.css";
 
 @theme inline {
+  --color-bg-shell: var(--c-bg-shell);
   --color-bg-page: var(--c-bg-page);
   --color-bg-panel: var(--c-bg-panel);
   --color-bg-elevated: var(--c-bg-elevated);
@@ -9,6 +10,7 @@
   --color-border: var(--c-border);
   --color-border-subtle: var(--c-border-subtle);
   --color-border-strong: var(--c-border-strong);
+  --color-card-highlight: var(--c-card-highlight);
 
   --color-text: var(--c-text);
   --color-text-secondary: var(--c-text-secondary);
@@ -28,6 +30,8 @@
   --color-warning-bg: var(--c-warning-bg);
   --color-error: var(--c-error);
   --color-error-bg: var(--c-error-bg);
+  --color-info: var(--c-info);
+  --color-info-bg: var(--c-info-bg);
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -42,14 +46,14 @@
   html {
     font-size: 100%;
     font-family: var(--font-sans);
-    background-color: var(--c-bg-page);
+    background-color: var(--c-bg-shell);
     color: var(--c-text);
     scrollbar-gutter: stable;
   }
 
   body {
     margin: 0;
-    background-color: var(--c-bg-page);
+    background-color: var(--c-bg-shell);
     color: var(--c-text);
     font-family: var(--font-sans);
     font-size: 13.5px;
@@ -58,6 +62,11 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow: hidden;
+  }
+
+  /* 纤细精致的 Fluent 风格图标线宽（Lucide 默认 2px 略粗，收敛至 1.7px） */
+  svg.lucide {
+    stroke-width: 1.7;
   }
 
   ::selection {
@@ -82,6 +91,10 @@
     font-family: var(--font-mono);
   }
 
+  a {
+    text-underline-offset: 3px;
+  }
+
   a:focus-visible,
   button:focus-visible,
   input:focus-visible,
@@ -97,11 +110,11 @@
     scrollbar-color: var(--c-border-strong) transparent;
   }
 
-  /* 简洁平滑滑块控件 */
+  /* Fluent 2 顺滑范围滑块 */
   input[type="range"].otoha-range {
     -webkit-appearance: none;
     appearance: none;
-    height: 3px;
+    height: 4px;
     border-radius: 999px;
     background: var(--c-border-strong);
     cursor: pointer;
@@ -109,15 +122,27 @@
   input[type="range"].otoha-range::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 13px;
-    height: 13px;
+    width: 16px;
+    height: 16px;
     border-radius: 999px;
     background: var(--c-primary);
-    border: 2px solid var(--c-bg-panel);
+    border: 3px solid var(--c-bg-panel);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--c-border-strong);
+    transition: transform 160ms var(--ease-spring), background-color 150ms ease;
   }
   input[type="range"].otoha-range::-webkit-slider-thumb:hover {
     background: var(--c-primary-light);
+    transform: scale(1.12);
   }
+  input[type="range"].otoha-range:active::-webkit-slider-thumb {
+    transform: scale(0.92);
+  }
+}
+
+/* Mica 柔和环境壳层背景 */
+.mica-shell {
+  background-color: var(--c-bg-shell);
+  background-image: var(--mica-sheen);
 }
 
 .mono-num {
@@ -125,16 +150,210 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* WinUI 3 ControlElevationBorder 卡片表面 */
 .panel-surface {
   background-color: var(--c-bg-panel);
   border: 1px solid var(--c-border);
+  border-top-color: var(--c-border-elevation-top);
+  border-bottom-color: var(--c-border-elevation-bottom);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
 }
 
-/* 键帽底边微立体感（仅用于双拼交互键盘） */
+.panel-interactive {
+  background-color: var(--c-bg-panel);
+  border: 1px solid var(--c-border);
+  border-top-color: var(--c-border-elevation-top);
+  border-bottom-color: var(--c-border-elevation-bottom);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  transition:
+    background-color 160ms var(--ease-fluent),
+    border-color 160ms var(--ease-fluent),
+    box-shadow 180ms var(--ease-fluent),
+    transform 140ms var(--ease-fluent);
+}
+
+.panel-interactive:hover {
+  border-color: var(--c-border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.otoha-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--c-primary);
+  color: var(--c-text-on-color);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.14);
+  transition:
+    background-color 150ms var(--ease-fluent),
+    opacity 150ms ease,
+    transform 120ms var(--ease-fluent);
+}
+.otoha-btn-primary:hover:not(:disabled) {
+  background-color: var(--c-primary-light);
+}
+.otoha-btn-primary:active:not(:disabled) {
+  background-color: var(--c-primary-dark);
+  transform: scale(0.975);
+}
+.otoha-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.otoha-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--c-border);
+  border-top-color: var(--c-border-elevation-top);
+  border-bottom-color: var(--c-border-elevation-bottom);
+  background-color: var(--c-bg-panel);
+  color: var(--c-text-secondary);
+  font-weight: 500;
+  box-shadow: var(--shadow-card);
+  transition:
+    background-color 150ms var(--ease-fluent),
+    border-color 150ms var(--ease-fluent),
+    color 150ms ease,
+    transform 120ms var(--ease-fluent);
+}
+.otoha-btn-secondary:hover:not(:disabled) {
+  background-color: var(--c-bg-elevated);
+  border-color: var(--c-border-strong);
+  color: var(--c-text);
+}
+.otoha-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.otoha-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.otoha-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: var(--radius-sm);
+  color: var(--c-text-secondary);
+  font-weight: 500;
+  transition:
+    background-color 140ms var(--ease-fluent),
+    color 140ms ease,
+    transform 120ms var(--ease-fluent);
+}
+.otoha-btn-ghost:hover:not(:disabled) {
+  background-color: var(--c-nav-hover);
+  color: var(--c-text);
+}
+.otoha-btn-ghost:active:not(:disabled) {
+  background-color: var(--c-nav-active);
+  transform: scale(0.97);
+}
+.otoha-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.otoha-input {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--c-border-strong);
+  border-bottom-color: var(--c-border-elevation-bottom);
+  background-color: var(--c-bg-sunken);
+  color: var(--c-text);
+  transition:
+    border-color 150ms var(--ease-fluent),
+    background-color 150ms var(--ease-fluent),
+    box-shadow 150ms var(--ease-fluent);
+}
+.otoha-input:focus {
+  border-color: var(--c-primary);
+  box-shadow: inset 0 -1px 0 var(--c-primary);
+  outline: none;
+}
+
+/* 键帽底边柔和立体感（仅用于双拼交互键盘） */
 .keycap-surface {
-  box-shadow: inset 0 -1px 0 var(--c-border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--c-card-highlight),
+    inset 0 -2px 0 var(--c-border-strong),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* WinUI 3 EntranceNavigationTransition：页面切换轻盈上滑入场 */
+.fluent-page-enter-active {
+  transition:
+    opacity 200ms var(--ease-fluent),
+    transform 220ms var(--ease-fluent);
+}
+.fluent-page-leave-active {
+  transition: opacity 75ms ease-in;
+}
+.fluent-page-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+.fluent-page-leave-to {
+  opacity: 0;
+}
+
+/* WinUI 3 模态框柔和缩放入场 */
+.fluent-modal-enter-active {
+  transition: opacity 160ms var(--ease-fluent);
+}
+.fluent-modal-leave-active {
+  transition: opacity 110ms ease-in;
+}
+.fluent-modal-enter-from,
+.fluent-modal-leave-to {
+  opacity: 0;
+}
+.fluent-modal-enter-active [role="dialog"] {
+  transition:
+    transform 200ms var(--ease-fluent),
+    opacity 160ms var(--ease-fluent);
+}
+.fluent-modal-leave-active [role="dialog"] {
+  transition:
+    transform 110ms ease-in,
+    opacity 110ms ease-in;
+}
+.fluent-modal-enter-from [role="dialog"] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.975);
+}
+.fluent-modal-leave-to [role="dialog"] {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.985);
+}
+
+/* Toast 底部浮入 */
+.fluent-toast-enter-active {
+  transition:
+    opacity 180ms var(--ease-fluent),
+    transform 220ms var(--ease-spring);
+}
+.fluent-toast-leave-active {
+  transition:
+    opacity 120ms ease-in,
+    transform 120ms ease-in;
+}
+.fluent-toast-enter-from {
+  opacity: 0;
+  transform: translateY(10px) scale(0.97);
+}
+.fluent-toast-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {

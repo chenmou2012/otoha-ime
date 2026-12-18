@@ -213,39 +213,41 @@ function handleSave() {
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[3px]"
       @click.self="emit('close')"
     >
       <div
-        class="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[4px] border border-border-strong bg-bg-panel"
+        role="dialog"
+        aria-modal="true"
+        class="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[12px] border border-border-strong bg-bg-panel"
         style="box-shadow: var(--shadow-modal)"
       >
-        <header class="flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
-          <div class="flex items-baseline gap-2">
-            <h2 class="text-xs font-semibold text-text">编辑自定义双拼键位表</h2>
-            <span class="hidden text-[11px] text-text-muted sm:inline">
+        <header class="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle px-5">
+          <div class="flex items-baseline gap-2.5">
+            <h2 class="text-sm font-semibold text-text">编辑自定义双拼键位表</h2>
+            <span class="mono-num hidden text-[11px] text-text-muted sm:inline">
               {{ customKeymapFilePath }}
             </span>
           </div>
           <button
             type="button"
-            class="rounded-[3px] p-1 text-text-muted hover:bg-bg-sunken hover:text-text"
+            class="otoha-btn-ghost p-1.5 text-text-muted"
             @click="emit('close')"
           >
             <X class="h-4 w-4" />
           </button>
         </header>
 
-        <div class="flex-1 space-y-3.5 overflow-y-auto p-4">
+        <div class="flex-1 space-y-4 overflow-y-auto p-5">
           <!-- 快速导入模板 -->
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-border bg-bg-sunken px-3 py-2">
-            <span class="text-[11px] text-text-muted">FROM_TEMPLATE:</span>
-            <div class="flex flex-wrap gap-1">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken/60 px-3.5 py-2.5">
+            <span class="text-xs font-medium text-text-muted">从内置方案导入模板：</span>
+            <div class="flex flex-wrap gap-1.5">
               <button
                 v-for="sc in builtinSchemes.filter((s) => s.kind === 'double_pinyin' && s.id !== 'custom')"
                 :key="sc.id"
                 type="button"
-                class="rounded-[2px] border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary hover:text-primary"
+                class="rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary transition-colors hover:border-primary hover:text-primary"
                 @click="importFromBuiltin(sc.id)"
               >
                 {{ sc.name }}
@@ -255,19 +257,19 @@ function handleSave() {
 
           <!-- 基础元信息与声母键位 -->
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label class="space-y-1">
-              <span class="text-[11px] uppercase tracking-wider text-text-muted">方案名称</span>
+            <label class="space-y-1.5">
+              <span class="text-xs font-medium text-text-secondary">方案名称</span>
               <input
                 v-model="form.name"
                 type="text"
-                class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs text-text focus:border-primary"
+                class="otoha-input w-full px-3 py-1.5 text-xs"
               />
             </label>
-            <label class="space-y-1">
-              <span class="text-[11px] uppercase tracking-wider text-text-muted">零声母规则</span>
+            <label class="space-y-1.5">
+              <span class="text-xs font-medium text-text-secondary">零声母规则</span>
               <select
                 v-model="form.zero_initial_mode"
-                class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs text-text focus:border-primary"
+                class="otoha-input w-full px-3 py-1.5 text-xs"
               >
                 <option value="flypy_zrm">小鹤 / 自然码（单韵母双写，双字母直接打，三字母首字母+韵母键）</option>
                 <option value="o_or_self_prefix">微软 / 搜狗 / 拼音加加（O 引导，a/e 开头兼容首字母引导）</option>
@@ -277,57 +279,57 @@ function handleSave() {
           </div>
 
           <div class="grid grid-cols-3 gap-3">
-            <label class="space-y-1">
-              <span class="text-[11px] text-text-muted">声母 <span class="text-signal">zh</span></span>
+            <label class="space-y-1.5">
+              <span class="text-xs text-text-muted">声母 <span class="font-semibold text-signal">zh</span></span>
               <select
                 v-model="form.zh_key"
-                class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs uppercase text-text"
+                class="otoha-input w-full px-3 py-1.5 text-xs uppercase"
               >
                 <option v-for="ch in LETTER_KEYS" :key="ch" :value="ch">{{ ch.toUpperCase() }}</option>
               </select>
             </label>
-            <label class="space-y-1">
-              <span class="text-[11px] text-text-muted">声母 <span class="text-signal">ch</span></span>
+            <label class="space-y-1.5">
+              <span class="text-xs text-text-muted">声母 <span class="font-semibold text-signal">ch</span></span>
               <select
                 v-model="form.ch_key"
-                class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs uppercase text-text"
+                class="otoha-input w-full px-3 py-1.5 text-xs uppercase"
               >
                 <option v-for="ch in LETTER_KEYS" :key="ch" :value="ch">{{ ch.toUpperCase() }}</option>
               </select>
             </label>
-            <label class="space-y-1">
-              <span class="text-[11px] text-text-muted">声母 <span class="text-signal">sh</span></span>
+            <label class="space-y-1.5">
+              <span class="text-xs text-text-muted">声母 <span class="font-semibold text-signal">sh</span></span>
               <select
                 v-model="form.sh_key"
-                class="w-full rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs uppercase text-text"
+                class="otoha-input w-full px-3 py-1.5 text-xs uppercase"
               >
                 <option v-for="ch in LETTER_KEYS" :key="ch" :value="ch">{{ ch.toUpperCase() }}</option>
               </select>
             </label>
           </div>
 
-          <!-- 27 键韵母映射发丝矩阵 -->
+          <!-- 27 键韵母映射矩阵 -->
           <div>
-            <div class="mb-1.5 flex items-center justify-between text-[11px]">
+            <div class="mb-2 flex items-center justify-between text-xs">
               <span class="text-text-secondary">
-                韵母键位映射（逗号分隔，如 <span class="text-primary">iu, ua, ia</span>）
+                韵母键位映射（逗号分隔，如 <span class="font-mono text-primary">iu, ua, ia</span>）
               </span>
               <span class="text-text-muted">留空即不映射</span>
             </div>
-            <div class="grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-border bg-border sm:grid-cols-3 md:grid-cols-4">
+            <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-4">
               <label
                 v-for="k in ALL_KEYS"
                 :key="k"
-                class="flex items-center gap-2 bg-bg-panel px-2 py-1.5 focus-within:bg-bg-sunken"
+                class="flex items-center gap-2 rounded-[7px] border border-border bg-bg-sunken/55 px-2.5 py-1.5 transition-colors focus-within:border-primary focus-within:bg-bg-sunken"
               >
-                <span class="w-4 shrink-0 text-center text-xs font-bold uppercase text-primary">
+                <span class="mono-num w-4 shrink-0 text-center text-xs font-bold uppercase text-primary">
                   {{ k }}
                 </span>
                 <input
                   v-model="finalsText[k]"
                   type="text"
                   placeholder="-"
-                  class="min-w-0 flex-1 bg-transparent text-xs text-text outline-none placeholder:text-text-muted/40"
+                  class="min-w-0 flex-1 bg-transparent font-mono text-xs text-text outline-none placeholder:text-text-muted/40"
                 />
               </label>
             </div>
@@ -336,7 +338,7 @@ function handleSave() {
           <!-- 缺失韵母提示 -->
           <div
             v-if="missingFinals.length > 0"
-            class="flex items-start gap-2 rounded-[3px] border border-warning/40 bg-warning-bg px-3 py-2 text-xs text-warning"
+            class="flex items-start gap-2 rounded-[8px] border border-warning/35 bg-warning-bg px-3.5 py-2.5 text-xs text-warning"
           >
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div>
@@ -346,16 +348,16 @@ function handleSave() {
 
           <div
             v-if="validationError"
-            class="rounded-[3px] border border-error/45 bg-error-bg px-3 py-2 text-xs text-error"
+            class="rounded-[8px] border border-error/35 bg-error-bg px-3.5 py-2.5 text-xs text-error"
           >
             {{ validationError }}
           </div>
         </div>
 
-        <footer class="flex items-center justify-end gap-2 border-t border-border bg-bg-sunken px-4 py-2.5">
+        <footer class="flex items-center justify-end gap-2 border-t border-border-subtle bg-bg-sunken/40 px-5 py-3">
           <button
             type="button"
-            class="rounded-[3px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:text-text"
+            class="otoha-btn-secondary px-3.5 py-1.5 text-xs"
             @click="emit('close')"
           >
             取消
@@ -363,11 +365,11 @@ function handleSave() {
           <button
             type="button"
             :disabled="saving"
-            class="inline-flex items-center gap-1.5 rounded-[3px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-50"
+            class="otoha-btn-primary px-4 py-1.5 text-xs"
             @click="handleSave"
           >
             <Check class="h-3.5 w-3.5" />
-            {{ saving ? "保存中..." : "保存并启用" }}
+            {{ saving ? "保存中…" : "保存并启用" }}
           </button>
         </footer>
       </div>

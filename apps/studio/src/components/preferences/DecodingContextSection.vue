@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 高级手感、整句轮换灵敏度与隐私直通/统计排除分区（渐进披露折叠）。 */
 import { ref, watch } from "vue";
-import { Plus, X } from "lucide-vue-next";
+import { Plus, SlidersHorizontal, X } from "lucide-vue-next";
 import DisclosureSection from "../ui/DisclosureSection.vue";
 import SegmentedControl from "../ui/SegmentedControl.vue";
 import ToggleSwitch from "../ui/ToggleSwitch.vue";
@@ -101,6 +101,7 @@ function removeStatsExcludedApp(name: string) {
   <DisclosureSection
     title="高级手感与隐私选项"
     summary="翻页键 · 直角引号 · 以词定字 · 轮换灵敏度 · 隐私直通与统计排除"
+    :icon="SlidersHorizontal"
   >
     <div class="divide-y divide-border-subtle">
       <div class="flex items-center justify-between gap-4 px-4 py-3">
@@ -229,7 +230,7 @@ function removeStatsExcludedApp(name: string) {
             <span>本地零明文打字统计</span>
             <span
               v-if="config.privacy_mode"
-              class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+              class="rounded-full border border-border bg-bg-sunken px-2 py-0.5 text-[10.5px] font-medium text-text-muted"
             >
               已由隐私模式暂停
             </span>
@@ -255,7 +256,7 @@ function removeStatsExcludedApp(name: string) {
           <span
             v-for="app in config.excluded_apps"
             :key="app"
-            class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-sunken px-2 py-0.5 text-xs text-text"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-sunken px-2.5 py-0.5 text-xs text-text"
           >
             {{ app }}
             <button
@@ -300,7 +301,7 @@ function removeStatsExcludedApp(name: string) {
           <span
             v-for="app in config.stats_excluded_apps"
             :key="app"
-            class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-sunken px-2 py-0.5 text-xs text-text"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-sunken px-2.5 py-0.5 text-xs text-text"
           >
             {{ app }}
             <button

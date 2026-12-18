@@ -2,8 +2,8 @@
 /** Otoha Studio 主壳层：组合侧栏、顶栏、状态横幅、Ctrl+K 命令面板与各功能页。 */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { Moon, PanelLeftClose, PanelLeftOpen, RotateCw, Search, Sun } from "lucide-vue-next";
-import { isTauriEnv } from "./composables/useApi";
+import { CheckCircle2, Moon, PanelLeftClose, PanelLeftOpen, RotateCw, Search, Sun } from "lucide-vue-next";
+import { isApiAvailable, isTauriEnv } from "./composables/useApi";
 import { useTheme } from "./composables/useTheme";
 import { useDashboardLayout } from "./composables/useDashboardLayout";
 import {
@@ -18,6 +18,7 @@ import AppSidebar from "./components/layout/AppSidebar.vue";
 import AppStatusBanners from "./components/layout/AppStatusBanners.vue";
 import CommandPalette, { type PaletteCommand } from "./components/ui/CommandPalette.vue";
 import ConsentDialog from "./components/ui/ConsentDialog.vue";
+import StatusBadge from "./components/ui/StatusBadge.vue";
 import DashboardView from "./views/DashboardView.vue";
 import InputSchemesView from "./views/InputSchemesView.vue";
 import LexiconView from "./views/LexiconView.vue";
@@ -83,8 +84,8 @@ const studioVersion = computed(
   () => runtime.studioVersion.value.trim() || STUDIO_FALLBACK_VERSION,
 );
 
-const currentNavItem = computed(
-  () => ALL_NAV_ITEMS.find((i) => i.id === activeTab.value) ?? ALL_NAV_ITEMS[0],
+const runtimeVersionLabel = computed(
+  () => runtime.status.value?.runtime_version ?? "0.5.0-rc.1",
 );
 
 /** 后台推理引擎版本与当前 Otoha Studio 版本不一致（常见于包管理器升级后未重启后台服务）。 */
@@ -327,7 +328,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 }
 
 async function refreshFromUnifiedSnapshot(force = false) {
-  if (!isTauriEnv()) return;
+  if (!isApiAvailable()) return;
   const snap = await runtime.fetchUnifiedSnapshot(force);
   if (snap) {
     updater.applySnapshot(snap);
@@ -394,7 +395,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-screen w-screen overflow-hidden bg-bg-page text-text">
+  <div class="mica-shell flex h-screen w-screen overflow-hidden text-text">
     <AppSidebar
       :collapsed="sidebarCollapsed"
       :active-tab="activeTab"
@@ -411,92 +412,80 @@ onBeforeUnmount(() => {
       "
     />
 
-    <!-- 右侧主工作区 -->
+    <!-- 右侧主工作区（Magpie Mica 轻顶栏 + 圆角内嵌工作画布，去除重复页标题与冗余底栏） -->
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <header
-        class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-bg-panel px-4"
-      >
-        <div class="flex min-w-0 items-center gap-2.5">
+      <header class="flex h-[52px] shrink-0 items-center justify-between gap-3 px-4">
+        <div class="flex min-w-0 items-center gap-2">
           <button
             type="button"
             :title="sidebarCollapsed ? `展开侧栏 (${modKeyLabel}B)` : `收起侧栏 (${modKeyLabel}B)`"
-            class="rounded-[6px] p-1.5 text-text-muted transition-colors hover:bg-bg-sunken hover:text-text"
+            class="otoha-btn-ghost h-8 w-8 p-0 text-text-muted"
             @click="sidebarCollapsed = !sidebarCollapsed"
           >
             <PanelLeftOpen v-if="sidebarCollapsed" class="h-4 w-4" />
             <PanelLeftClose v-else class="h-4 w-4" />
           </button>
-          <span class="truncate text-sm font-semibold text-text">{{ currentNavItem.label }}</span>
         </div>
 
         <button
           type="button"
-          class="hidden w-64 items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-1.5 text-xs text-text-muted transition-colors hover:border-border-strong hover:text-text sm:flex"
+          class="hidden w-[320px] items-center justify-between gap-2 rounded-[7px] border border-border bg-bg-panel/75 px-3 py-1.5 text-xs text-text-muted transition-[background-color,border-color,color] duration-150 ease-[cubic-bezier(0.1,0.9,0.2,1)] hover:border-border-strong hover:bg-bg-panel hover:text-text sm:flex"
+          :style="{ boxShadow: 'var(--shadow-card)' }"
           @click="paletteOpen = true"
         >
           <span class="inline-flex items-center gap-2 truncate">
-            <Search class="h-3.5 w-3.5 shrink-0 text-primary" />
+            <Search class="h-3.5 w-3.5 shrink-0 text-text-muted" />
             <span class="truncate">快速搜索设置或命令…</span>
           </span>
-          <kbd class="shrink-0 rounded-[4px] border border-border bg-bg-panel px-1.5 py-px text-[10px] text-text-muted">
+          <kbd
+            class="shrink-0 rounded-[4px] border border-border bg-bg-sunken px-1.5 py-px text-[10px] text-text-muted"
+          >
             {{ modKeyLabel }}K
           </kbd>
         </button>
 
-        <div class="flex shrink-0 items-center gap-2.5 text-xs">
-          <div class="flex items-center gap-1.5">
-            <span
-              class="h-2 w-2 rounded-full"
-              :class="
-                !runtime.online.value
-                  ? 'bg-error'
-                  : runtime.modelReady.value
-                    ? 'bg-signal'
-                    : 'bg-warning'
-              "
-            />
-            <span
-              class="text-xs font-medium"
-              :class="
-                !runtime.online.value
-                  ? 'text-error'
-                  : runtime.modelReady.value
-                    ? 'text-text-secondary'
-                    : 'text-warning'
-              "
-            >
-              {{
-                !runtime.online.value
-                  ? "服务离线"
-                  : runtime.modelReady.value
-                    ? runtime.activeSchemeLabel.value
-                    : "等待导入模型"
-              }}
-            </span>
-            <button
-              v-if="runtime.online.value && !runtime.modelReady.value"
-              type="button"
-              class="ml-1 rounded-[4px] border border-warning/50 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning hover:bg-warning/20"
-              @click="handleSelectTab('models')"
-            >
-              去导入
-            </button>
-            <button
-              v-if="!runtime.online.value"
-              type="button"
-              :disabled="runtime.restarting.value"
-              class="ml-1 inline-flex items-center gap-1 rounded-[4px] bg-primary px-2 py-0.5 text-[11px] font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
-              @click="runtime.handleRestartWorker"
-            >
-              <RotateCw class="h-3 w-3" :class="runtime.restarting.value ? 'animate-spin' : ''" />
-              拉起
-            </button>
-          </div>
+        <div class="flex shrink-0 items-center gap-2 text-xs">
+          <StatusBadge
+            :tone="!runtime.online.value ? 'error' : runtime.modelReady.value ? 'signal' : 'warning'"
+            dot
+            :title="
+              runtime.online.value
+                ? `本地引擎 v${runtimeVersionLabel}`
+                : '后台推理服务离线'
+            "
+          >
+            {{
+              !runtime.online.value
+                ? "服务离线"
+                : runtime.modelReady.value
+                  ? runtime.activeSchemeLabel.value
+                  : "等待导入模型"
+            }}
+          </StatusBadge>
+
+          <button
+            v-if="runtime.online.value && !runtime.modelReady.value"
+            type="button"
+            class="rounded-[6px] border border-warning/35 bg-warning-bg px-2.5 py-1 text-[11.5px] font-medium text-warning transition-colors hover:bg-warning/20"
+            @click="handleSelectTab('models')"
+          >
+            去导入
+          </button>
+          <button
+            v-if="!runtime.online.value"
+            type="button"
+            :disabled="runtime.restarting.value"
+            class="otoha-btn-primary px-2.5 py-1 text-[11.5px]"
+            @click="runtime.handleRestartWorker"
+          >
+            <RotateCw class="h-3 w-3" :class="runtime.restarting.value ? 'animate-spin' : ''" />
+            拉起
+          </button>
 
           <button
             type="button"
             :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-            class="rounded-[6px] p-1.5 text-text-secondary transition-colors hover:bg-bg-sunken hover:text-text"
+            class="otoha-btn-ghost h-8 w-8 p-0"
             @click="handleToggleTheme"
           >
             <Sun v-if="theme === 'dark'" class="h-4 w-4" />
@@ -505,256 +494,239 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <AppStatusBanners
-        :privacy-mode="privacyMode"
-        :trace-capture-active="traceCaptureActive"
-        :online="runtime.online.value"
-        :runtime-version-mismatch="runtimeVersionMismatch"
-        :studio-version="studioVersion"
-        :show-zero-model-onboarding="showZeroModelOnboarding"
-        :status="runtime.status.value"
-        :updater-state="updater.updaterState.value"
-        :update-progress="updater.updateProgress.value"
-        :recommended-online-model="updater.recommendedOnlineModel.value"
-        :restarting="runtime.restarting.value"
-        :saving="saving"
-        :checking-updates="updater.checkingUpdates.value"
-        @disable-privacy-mode="
-          runtime.patchConfig({ privacy_mode: false }, '已退出隐私模式（恢复习惯学习与统计）')
-        "
-        @open-trace-settings="handleSelectTab('preferences')"
-        @clear-trace-data="runtime.handleClearTraceData"
-        @restart-worker="runtime.handleRestartWorker"
-        @download-model="updater.handleDownloadOnlineModel"
-        @check-updates="updater.handleCheckUpdates"
-        @enable-online-and-fetch-model="updater.handleEnableOnlineAndFetchModel"
-        @open-models-tab="handleSelectTab('models')"
-        @dismiss-announcement="updater.handleDismissAnnouncement"
-        @open-url="updater.handleOpenExternalUrl"
-      />
-
-      <main class="flex-1 overflow-y-auto px-5 py-4">
-        <div class="mx-auto max-w-[1280px]">
-          <DashboardView
-            v-if="activeTab === 'dashboard'"
-            :report="runtime.statsReport.value"
-            :range="runtime.statsRange.value"
-            :loading="runtime.loadingStats.value"
-            :stats-enabled="runtime.config.value?.stats_enabled ?? true"
+      <!-- 圆角内嵌工作区画布（WinUI 3 EntranceNavigationTransition 页面切换动效） -->
+      <main
+        class="flex-1 overflow-y-auto rounded-tl-[10px] border-t border-l border-border bg-bg-page px-7 py-6 lg:px-9 lg:py-7"
+      >
+        <div class="mx-auto max-w-[1160px] space-y-5">
+          <AppStatusBanners
+            :privacy-mode="privacyMode"
+            :trace-capture-active="traceCaptureActive"
             :online="runtime.online.value"
-            :runtime-version="runtime.status.value?.runtime_version ?? ''"
-            @update:range="runtime.handleRangeChange"
-            @refresh="runtime.refreshStats"
-            @enable-stats="runtime.patchConfig({ stats_enabled: true }, '已恢复零明文统计采集')"
-            @export="runtime.handleExportStats"
-            @reset="runtime.handleResetStats"
-          />
-
-          <InputSchemesView
-            v-else-if="activeTab === 'schemes'"
-            :config="runtime.config.value"
-            :schemes="runtime.schemes.value"
-            :custom-keymap="runtime.customKeymap.value"
-            :saving="saving"
-            :online="runtime.online.value"
-            @select-scheme="runtime.handleSelectScheme"
-            @toggle-abbr-pinyin="
-              (v) =>
-                runtime.patchConfig(
-                  { abbr_pinyin_enabled: v },
-                  v ? '已启用全拼简码与混拼解码' : '已关闭全拼简码与混拼解码',
-                )
-            "
-            @open-custom-editor="runtime.loadCustomKeymap"
-            @save-custom-keymap="runtime.handleSaveCustomKeymap"
-          />
-
-          <LexiconView
-            v-else-if="activeTab === 'lexicon'"
-            :config="runtime.config.value"
-            :lexicon="runtime.status.value?.lexicon ?? null"
-            :phrases="runtime.phrases.value"
-            :learning-status="runtime.learningStatus.value"
-            :learned-entries="runtime.learnedEntries.value"
-            :learned-total="runtime.learnedTotal.value"
-            :learned-privacy-blocked="runtime.learnedPrivacyBlocked.value"
-            :loading-learned="runtime.loadingLearned.value"
-            :active-section="lexiconSection"
-            :saving="saving"
-            :online="runtime.online.value"
-            @update:active-section="(s) => (lexiconSection = s)"
-            @update-tools="runtime.handleUpdateTools"
-            @save-phrases="runtime.handleSavePhrases"
-            @import-phrases="runtime.handleImportPhrases"
-            @refresh-learned="(q) => runtime.refreshLearnedEntries(q)"
-            @forget-learned="
-              (pk, w, q) => runtime.handleForgetLearnedEntry(pk, w, q)
-            "
-            @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
-            @notify="notify"
-          />
-
-          <ModelsView
-            v-else-if="activeTab === 'models'"
-            :active-section="inferenceSection"
-            :models="runtime.models.value"
-            :active-model-id="runtime.activeModelId.value"
-            :model-ready="runtime.modelReady.value"
-            :runtime-version="runtime.status.value?.runtime_version ?? '0.5.0-rc.1'"
-            :config="runtime.config.value"
-            :sae-patches="runtime.saePatches.value"
-            :loading-sae-patches="runtime.loadingSaePatches.value"
-            :lexicon-packs="runtime.lexiconPacks.value"
-            :rule-packs="runtime.rulePacks.value"
-            :loading-packs="runtime.loadingPacks.value"
+            :runtime-version-mismatch="runtimeVersionMismatch"
+            :studio-version="studioVersion"
+            :show-zero-model-onboarding="showZeroModelOnboarding"
+            :status="runtime.status.value"
             :updater-state="updater.updaterState.value"
             :update-progress="updater.updateProgress.value"
-            :checking-updates="updater.checkingUpdates.value"
-            :loading="runtime.loadingModels.value"
-            :saving="saving"
-            :online="runtime.online.value"
-            @update:active-section="(s) => (inferenceSection = s)"
-            @refresh="runtime.refreshModels"
-            @refresh-sae-patches="() => runtime.refreshSaePatches()"
-            @refresh-packs="runtime.refreshExtensionPacks"
-            @switch-model="runtime.handleSwitchModel"
-            @import-model="runtime.handleImportModel"
-            @import-sae-patch="(mid, p, act) => runtime.handleImportSaePatch(mid, p, act)"
-            @activate-sae-patch="(mid, pid) => runtime.handleActivateSaePatch(mid, pid)"
-            @remove-sae-patch="(mid, pid) => runtime.handleRemoveSaePatch(mid, pid)"
-            @patch-config="
-              (p) => runtime.patchConfig(p, '解码参数已实时生效')
-            "
-            @download-model="updater.handleDownloadOnlineModel"
-            @rollback-model="updater.handleRollbackModel"
-            @unpin-model="updater.handleUnpinModel"
-            @check-updates="updater.handleCheckUpdates"
-            @import-lexicon="(p, en) => runtime.handleImportLexiconPack(p, en)"
-            @download-lexicon="(id, en) => runtime.handleDownloadLexiconPack(id, en)"
-            @download-lexicon-bundle="(ids) => runtime.handleDownloadLexiconBundle(ids)"
-            @remove-lexicon="(id) => runtime.handleRemoveLexiconPack(id)"
-            @toggle-lexicon="(id, en) => runtime.handleToggleLexiconPack(id, en)"
-            @move-lexicon="(id, dir) => runtime.handleMoveLexiconPack(id, dir)"
-            @import-rule="(p, en) => runtime.handleImportRulePack(p, en)"
-            @download-rule="(id, en) => runtime.handleDownloadRulePack(id, en)"
-            @remove-rule="(id) => runtime.handleRemoveRulePack(id)"
-            @toggle-rule="(id, en) => runtime.handleToggleRulePack(id, en)"
-            @move-rule="(id, dir) => runtime.handleMoveRulePack(id, dir)"
-            @save-rule-settings="(id, vals) => runtime.handleSaveRulePackSettings(id, vals)"
-          />
-
-          <PreferencesView
-            v-else-if="activeTab === 'preferences'"
-            :config="runtime.config.value"
-            :learning-status="runtime.learningStatus.value"
-            :app-modes="runtime.appModes.value"
-            :loading-app-modes="runtime.loadingAppModes.value"
-            :trace-status="runtime.traceStatus.value"
-            :loading-trace="runtime.loadingTrace.value"
-            :minimize-to-tray="minimizeToTray"
-            :autostart-tray="autostartTray"
-            :saving="saving"
-            :online="runtime.online.value"
-            @patch-config="
-              (p) =>
-                runtime.patchConfig(
-                  p,
-                  p.privacy_mode !== undefined
-                    ? p.privacy_mode
-                      ? '已开启隐私模式（严格无痕 ZDR）'
-                      : '已退出隐私模式'
-                    : p.trace_capture?.enabled === true
-                      ? '已启用本地 OpenPGP 加密输入诊断语料采集'
-                      : p.trace_capture?.enabled === false
-                        ? p.trace_capture.discard_buffer
-                          ? '已关闭加密采集并丢弃未落盘缓冲'
-                          : '已将未落盘缓冲加密落盘并关闭采集'
-                        : p.trace_capture?.blocked_keywords !== undefined
-                          ? '隐私敏感词拦截列表已更新'
-                          : '偏好设置已保存',
-                )
-            "
-            @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
-            @open-learned-tab="openLearnedTab"
-            @refresh-app-modes="runtime.refreshAppModes"
-            @set-app-mode="(app, mode) => runtime.handleSetAppModeOverride(app, mode)"
-            @reset-app-mode="(app) => runtime.handleResetAppMode(app)"
-            @refresh-trace-status="runtime.refreshTraceStatus"
-            @flush-trace-now="runtime.handleFlushTraceNow"
-            @clear-trace-data="runtime.handleClearTraceData"
-            @open-trace-dir="runtime.handleOpenTraceDir"
-            @notify="notify"
-            @toggle-minimize-to-tray="
-              (v) =>
-                void setMinimizeToTray(v)
-                  .then(() =>
-                    notify(v ? '关闭窗口时将最小化至托盘' : '关闭窗口将直接退出释放内存'),
-                  )
-                  .catch((e) => notify(`保存托盘偏好失败：${String(e)}`))
-            "
-            @toggle-autostart-tray="
-              (v) =>
-                void setAutostartTray(v)
-                  .then(() =>
-                    notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
-                  )
-                  .catch((e) => notify(`更新开机自启失败：${String(e)}`))
-            "
-          />
-
-          <UpdatesView
-            v-else-if="activeTab === 'updates'"
-            :state="updater.updaterState.value"
-            :service-status="runtime.serviceStatus.value"
-            :progress="updater.updateProgress.value"
-            :telemetry-preview="updater.telemetryPreview.value"
-            :checking="updater.checkingUpdates.value"
-            :saving="saving"
-            :online="runtime.online.value"
-            @check-now="updater.handleCheckUpdates"
-            @patch-settings="updater.handlePatchUpdaterSettings"
-            @reset-telemetry-id="updater.handleResetTelemetryId"
-            @download-app="updater.handleDownloadAppUpdate"
-            @apply-app-update="updater.handleApplyAppUpdate"
-            @open-url="updater.handleOpenExternalUrl"
-            @notify="notify"
-          />
-
-          <DiagnosticsView
-            v-else
-            :report="runtime.diagnostics.value"
-            :loading="runtime.loadingDiagnostics.value"
+            :recommended-online-model="updater.recommendedOnlineModel.value"
             :restarting="runtime.restarting.value"
-            :online="runtime.online.value"
-            @refresh="runtime.refreshDiagnostics"
+            :saving="saving"
+            :checking-updates="updater.checkingUpdates.value"
+            @disable-privacy-mode="
+              runtime.patchConfig({ privacy_mode: false }, '已退出隐私模式（恢复习惯学习与统计）')
+            "
+            @open-trace-settings="handleSelectTab('preferences')"
+            @clear-trace-data="runtime.handleClearTraceData"
             @restart-worker="runtime.handleRestartWorker"
-            @notify="notify"
+            @download-model="updater.handleDownloadOnlineModel"
+            @check-updates="updater.handleCheckUpdates"
+            @enable-online-and-fetch-model="updater.handleEnableOnlineAndFetchModel"
+            @open-models-tab="handleSelectTab('models')"
+            @dismiss-announcement="updater.handleDismissAnnouncement"
+            @open-url="updater.handleOpenExternalUrl"
           />
+          <Transition name="fluent-page" mode="out-in">
+            <div :key="activeTab">
+              <DashboardView
+                v-if="activeTab === 'dashboard'"
+                :report="runtime.statsReport.value"
+                :range="runtime.statsRange.value"
+                :loading="runtime.loadingStats.value"
+                :stats-enabled="runtime.config.value?.stats_enabled ?? true"
+                :online="runtime.online.value"
+                :runtime-version="runtime.status.value?.runtime_version ?? ''"
+                @update:range="runtime.handleRangeChange"
+                @refresh="runtime.refreshStats"
+                @enable-stats="runtime.patchConfig({ stats_enabled: true }, '已恢复零明文统计采集')"
+                @export="runtime.handleExportStats"
+                @reset="runtime.handleResetStats"
+              />
+
+              <InputSchemesView
+                v-else-if="activeTab === 'schemes'"
+                :config="runtime.config.value"
+                :schemes="runtime.schemes.value"
+                :custom-keymap="runtime.customKeymap.value"
+                :saving="saving"
+                :online="runtime.online.value"
+                @select-scheme="runtime.handleSelectScheme"
+                @toggle-abbr-pinyin="
+                  (v) =>
+                    runtime.patchConfig(
+                      { abbr_pinyin_enabled: v },
+                      v ? '已启用全拼简码与混拼解码' : '已关闭全拼简码与混拼解码',
+                    )
+                "
+                @open-custom-editor="runtime.loadCustomKeymap"
+                @save-custom-keymap="runtime.handleSaveCustomKeymap"
+              />
+
+              <LexiconView
+                v-else-if="activeTab === 'lexicon'"
+                :config="runtime.config.value"
+                :lexicon="runtime.status.value?.lexicon ?? null"
+                :phrases="runtime.phrases.value"
+                :learning-status="runtime.learningStatus.value"
+                :learned-entries="runtime.learnedEntries.value"
+                :learned-total="runtime.learnedTotal.value"
+                :learned-privacy-blocked="runtime.learnedPrivacyBlocked.value"
+                :loading-learned="runtime.loadingLearned.value"
+                :active-section="lexiconSection"
+                :saving="saving"
+                :online="runtime.online.value"
+                @update:active-section="(s) => (lexiconSection = s)"
+                @update-tools="runtime.handleUpdateTools"
+                @save-phrases="runtime.handleSavePhrases"
+                @import-phrases="runtime.handleImportPhrases"
+                @refresh-learned="(q) => runtime.refreshLearnedEntries(q)"
+                @forget-learned="
+                  (pk, w, q) => runtime.handleForgetLearnedEntry(pk, w, q)
+                "
+                @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
+                @notify="notify"
+              />
+
+              <ModelsView
+                v-else-if="activeTab === 'models'"
+                :active-section="inferenceSection"
+                :models="runtime.models.value"
+                :active-model-id="runtime.activeModelId.value"
+                :model-ready="runtime.modelReady.value"
+                :runtime-version="runtime.status.value?.runtime_version ?? '0.5.0-rc.1'"
+                :config="runtime.config.value"
+                :sae-patches="runtime.saePatches.value"
+                :loading-sae-patches="runtime.loadingSaePatches.value"
+                :lexicon-packs="runtime.lexiconPacks.value"
+                :rule-packs="runtime.rulePacks.value"
+                :loading-packs="runtime.loadingPacks.value"
+                :updater-state="updater.updaterState.value"
+                :update-progress="updater.updateProgress.value"
+                :checking-updates="updater.checkingUpdates.value"
+                :loading="runtime.loadingModels.value"
+                :saving="saving"
+                :online="runtime.online.value"
+                @update:active-section="(s) => (inferenceSection = s)"
+                @refresh="runtime.refreshModels"
+                @refresh-sae-patches="() => runtime.refreshSaePatches()"
+                @refresh-packs="runtime.refreshExtensionPacks"
+                @switch-model="runtime.handleSwitchModel"
+                @import-model="runtime.handleImportModel"
+                @import-sae-patch="(mid, p, act) => runtime.handleImportSaePatch(mid, p, act)"
+                @activate-sae-patch="(mid, pid) => runtime.handleActivateSaePatch(mid, pid)"
+                @remove-sae-patch="(mid, pid) => runtime.handleRemoveSaePatch(mid, pid)"
+                @patch-config="
+                  (p) => runtime.patchConfig(p, '解码参数已实时生效')
+                "
+                @download-model="updater.handleDownloadOnlineModel"
+                @rollback-model="updater.handleRollbackModel"
+                @unpin-model="updater.handleUnpinModel"
+                @check-updates="updater.handleCheckUpdates"
+                @import-lexicon="(p, en) => runtime.handleImportLexiconPack(p, en)"
+                @download-lexicon="(id, en) => runtime.handleDownloadLexiconPack(id, en)"
+                @download-lexicon-bundle="(ids) => runtime.handleDownloadLexiconBundle(ids)"
+                @remove-lexicon="(id) => runtime.handleRemoveLexiconPack(id)"
+                @toggle-lexicon="(id, en) => runtime.handleToggleLexiconPack(id, en)"
+                @move-lexicon="(id, dir) => runtime.handleMoveLexiconPack(id, dir)"
+                @import-rule="(p, en) => runtime.handleImportRulePack(p, en)"
+                @download-rule="(id, en) => runtime.handleDownloadRulePack(id, en)"
+                @remove-rule="(id) => runtime.handleRemoveRulePack(id)"
+                @toggle-rule="(id, en) => runtime.handleToggleRulePack(id, en)"
+                @move-rule="(id, dir) => runtime.handleMoveRulePack(id, dir)"
+                @save-rule-settings="(id, vals) => runtime.handleSaveRulePackSettings(id, vals)"
+              />
+
+              <PreferencesView
+                v-else-if="activeTab === 'preferences'"
+                :config="runtime.config.value"
+                :learning-status="runtime.learningStatus.value"
+                :app-modes="runtime.appModes.value"
+                :loading-app-modes="runtime.loadingAppModes.value"
+                :trace-status="runtime.traceStatus.value"
+                :loading-trace="runtime.loadingTrace.value"
+                :minimize-to-tray="minimizeToTray"
+                :autostart-tray="autostartTray"
+                :saving="saving"
+                :online="runtime.online.value"
+                @patch-config="
+                  (p) =>
+                    runtime.patchConfig(
+                      p,
+                      p.privacy_mode !== undefined
+                        ? p.privacy_mode
+                          ? '已开启隐私模式（严格无痕 ZDR）'
+                          : '已退出隐私模式'
+                        : p.trace_capture?.enabled === true
+                          ? '已启用本地 OpenPGP 加密输入诊断语料采集'
+                          : p.trace_capture?.enabled === false
+                            ? p.trace_capture.discard_buffer
+                              ? '已关闭加密采集并丢弃未落盘缓冲'
+                              : '已将未落盘缓冲加密落盘并关闭采集'
+                            : p.trace_capture?.blocked_keywords !== undefined
+                              ? '隐私敏感词拦截列表已更新'
+                              : '偏好设置已保存',
+                    )
+                "
+                @clear-learning="(inc) => runtime.handleClearLearningData(inc)"
+                @open-learned-tab="openLearnedTab"
+                @refresh-app-modes="runtime.refreshAppModes"
+                @set-app-mode="(app, mode) => runtime.handleSetAppModeOverride(app, mode)"
+                @reset-app-mode="(app) => runtime.handleResetAppMode(app)"
+                @refresh-trace-status="runtime.refreshTraceStatus"
+                @flush-trace-now="runtime.handleFlushTraceNow"
+                @clear-trace-data="runtime.handleClearTraceData"
+                @open-trace-dir="runtime.handleOpenTraceDir"
+                @notify="notify"
+                @toggle-minimize-to-tray="
+                  (v) =>
+                    void setMinimizeToTray(v)
+                      .then(() =>
+                        notify(v ? '关闭窗口时将最小化至托盘' : '关闭窗口将直接退出释放内存'),
+                      )
+                      .catch((e) => notify(`保存托盘偏好失败：${String(e)}`))
+                "
+                @toggle-autostart-tray="
+                  (v) =>
+                    void setAutostartTray(v)
+                      .then(() =>
+                        notify(v ? '已开启 Studio 开机最小化托盘驻留' : '已关闭 Studio 开机自启'),
+                      )
+                      .catch((e) => notify(`更新开机自启失败：${String(e)}`))
+                "
+              />
+
+              <UpdatesView
+                v-else-if="activeTab === 'updates'"
+                :state="updater.updaterState.value"
+                :service-status="runtime.serviceStatus.value"
+                :progress="updater.updateProgress.value"
+                :telemetry-preview="updater.telemetryPreview.value"
+                :checking="updater.checkingUpdates.value"
+                :saving="saving"
+                :online="runtime.online.value"
+                @check-now="updater.handleCheckUpdates"
+                @patch-settings="updater.handlePatchUpdaterSettings"
+                @reset-telemetry-id="updater.handleResetTelemetryId"
+                @download-app="updater.handleDownloadAppUpdate"
+                @apply-app-update="updater.handleApplyAppUpdate"
+                @open-url="updater.handleOpenExternalUrl"
+                @notify="notify"
+              />
+
+              <DiagnosticsView
+                v-else
+                :report="runtime.diagnostics.value"
+                :loading="runtime.loadingDiagnostics.value"
+                :restarting="runtime.restarting.value"
+                :online="runtime.online.value"
+                @refresh="runtime.refreshDiagnostics"
+                @restart-worker="runtime.handleRestartWorker"
+                @notify="notify"
+              />
+            </div>
+          </Transition>
         </div>
       </main>
-
-      <footer
-        class="flex h-7 shrink-0 items-center justify-between gap-4 border-t border-border bg-bg-sunken px-4 text-[11px] text-text-muted"
-      >
-        <div class="flex min-w-0 items-center gap-3 overflow-hidden">
-          <span
-            v-if="runtime.online.value && runtime.modelReady.value && runtime.activeModelId.value"
-            class="truncate"
-            :title="runtime.activeModelId.value"
-          >
-            当前模型：<span class="font-medium text-text-secondary">{{
-              runtime.status.value?.display_name || runtime.activeModelId.value
-            }}</span>
-          </span>
-          <span v-else-if="runtime.online.value && !runtime.modelReady.value" class="truncate text-warning">
-            尚未加载模型（请在「{{ INFERENCE_CENTER_TITLE }}」中导入或下载）
-          </span>
-          <span v-else class="text-error">后台推理服务离线</span>
-        </div>
-        <span class="mono-num shrink-0">
-          {{ runtime.online.value ? `本地引擎 v${runtime.status.value?.runtime_version ?? "0.5.0-rc.1"}` : "离线" }}
-        </span>
-      </footer>
     </div>
 
     <CommandPalette
@@ -771,12 +743,15 @@ onBeforeUnmount(() => {
       @submit="updater.handleSubmitConsent"
     />
 
-    <div
-      v-if="toastMessage"
-      class="fixed bottom-9 right-4 z-50 rounded-[6px] border border-primary/50 bg-bg-elevated px-3.5 py-2 text-xs text-text"
-      style="box-shadow: var(--shadow-modal)"
-    >
-      {{ toastMessage }}
-    </div>
+    <Transition name="fluent-toast">
+      <div
+        v-if="toastMessage"
+        class="fixed bottom-5 right-6 z-50 flex items-center gap-2 rounded-[8px] border border-border-strong bg-bg-elevated px-3.5 py-2.5 text-xs font-medium text-text"
+        style="box-shadow: var(--shadow-dropdown)"
+      >
+        <CheckCircle2 class="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span>{{ toastMessage }}</span>
+      </div>
+    </Transition>
   </div>
 </template>

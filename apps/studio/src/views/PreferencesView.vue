@@ -5,6 +5,7 @@ import DecodingContextSection from "../components/preferences/DecodingContextSec
 import LearningSection from "../components/preferences/LearningSection.vue";
 import TraceCaptureSection from "../components/preferences/TraceCaptureSection.vue";
 import TrayBehaviorSection from "../components/preferences/TrayBehaviorSection.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
 import type {
   AppModeEntry,
   LearningStatus,
@@ -44,15 +45,13 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="border-b border-border pb-3">
-      <h1 class="text-[18px] font-bold tracking-tight text-text">手感与隐私</h1>
-      <p class="mt-0.5 text-xs text-text-muted">
-        全部修改即时保存并生效，无需重启输入法
-      </p>
-    </div>
+  <div class="max-w-[920px] space-y-6">
+    <PageHeader
+      title="手感与隐私"
+      description="全部修改即时保存并生效，无需重启输入法"
+    />
 
-    <div v-if="!config" class="panel-surface px-4 py-8 text-center text-xs text-text-muted">
+    <div v-if="!config" class="panel-surface px-4 py-10 text-center text-xs text-text-muted">
       {{ online ? "正在读取设置…" : "本地推理服务离线（下方 Studio 窗口与托盘偏好仍可独立调整）" }}
     </div>
 

@@ -50,7 +50,19 @@ export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export function isPreviewMockEnabled(): boolean {
+  return import.meta.env.VITE_STUDIO_PREVIEW_MOCK === "1" && !isTauriEnv();
+}
+
+export function isApiAvailable(): boolean {
+  return isTauriEnv() || isPreviewMockEnabled();
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (import.meta.env.VITE_STUDIO_PREVIEW_MOCK === "1" && !isTauriEnv()) {
+    const { mockInvoke } = await import("./previewMock");
+    return mockInvoke<T>(cmd, args);
+  }
   if (!isTauriEnv()) {
     throw new Error("当前运行于非 Tauri 浏览器环境");
   }

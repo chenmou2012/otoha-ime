@@ -55,10 +55,10 @@ function handleReset() {
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-1.5">
+    <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-[3px] border border-primary/50 bg-primary-bg px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary hover:text-text-on-color"
+        class="otoha-btn-secondary border-primary/35 bg-primary-bg px-3 py-1 text-xs text-primary hover:bg-primary-hover"
         @click="emit('share-card')"
       >
         <Share2 class="h-3 w-3" />
@@ -66,7 +66,7 @@ function handleReset() {
       </button>
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1 text-xs text-text hover:border-primary hover:text-primary"
+        class="otoha-btn-secondary px-3 py-1 text-xs"
         @click="handleExport('json')"
       >
         <Check v-if="copiedFormat === 'json'" class="h-3 w-3 text-signal" />
@@ -75,7 +75,7 @@ function handleReset() {
       </button>
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-[3px] border border-border-strong bg-bg-sunken px-2.5 py-1 text-xs text-text hover:border-primary hover:text-primary"
+        class="otoha-btn-secondary px-3 py-1 text-xs"
         @click="handleExport('csv')"
       >
         <Check v-if="copiedFormat === 'csv'" class="h-3 w-3 text-signal" />
@@ -84,11 +84,11 @@ function handleReset() {
       </button>
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-xs transition-colors"
+        class="inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1 text-xs font-medium transition-colors"
         :class="
           confirmingReset
             ? 'border-error bg-error-bg text-error'
-            : 'border-border text-text-muted hover:border-error hover:text-error'
+            : 'border-border text-text-muted hover:border-error/50 hover:bg-error-bg hover:text-error'
         "
         @click="handleReset"
       >

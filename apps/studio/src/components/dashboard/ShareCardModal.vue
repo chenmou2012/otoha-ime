@@ -419,7 +419,7 @@ async function handleOpenFolder() {
                 <button
                   v-if="savedPath"
                   type="button"
-                  class="mt-1.5 inline-flex items-center gap-1 rounded-[4px] border border-primary/50 bg-bg-panel px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary hover:text-text-on-color"
+                  class="mt-1.5 inline-flex items-center gap-1 rounded-[6px] border border-primary/35 bg-bg-panel px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary-bg"
                   @click="handleOpenFolder"
                 >
                   <FolderOpen class="h-3 w-3" />

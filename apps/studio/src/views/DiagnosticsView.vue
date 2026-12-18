@@ -1,8 +1,20 @@
 <script setup lang="ts">
-/** 系统诊断页：正常时仅展示简洁健康总览并折叠全部通过项，出现异常或提醒时直接置顶显示排查建议。 */
+/** CLI Proxy API 控制面风格系统诊断页：顶部状态摘要卡 + 异常排查卡片 + 折叠健康明细。 */
 import { computed, ref } from "vue";
-import { AlertTriangle, Check, CheckCircle2, Copy, RefreshCw, RotateCw, XCircle } from "lucide-vue-next";
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  RefreshCw,
+  RotateCw,
+  ShieldCheck,
+  XCircle,
+} from "lucide-vue-next";
 import DisclosureSection from "../components/ui/DisclosureSection.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
+import StatusBadge from "../components/ui/StatusBadge.vue";
 import type { DiagnosticsReport } from "../types/runtime";
 
 const props = defineProps<{
@@ -51,19 +63,16 @@ async function copyHint(id: string, text: string) {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-      <div>
-        <h1 class="text-[18px] font-bold tracking-tight text-text">系统诊断</h1>
-        <p class="mt-0.5 text-xs text-text-muted">
-          检查本地推理服务、模型加载与输入法前端连接状态
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
+  <div class="space-y-5">
+    <PageHeader
+      title="系统诊断"
+      description="检查本地推理服务、模型加载与输入法前端连接状态"
+    >
+      <template #actions>
         <button
           type="button"
           :disabled="loading"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
+          class="otoha-btn-secondary px-3 py-1.5 text-xs"
           @click="emit('refresh')"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
@@ -72,45 +81,79 @@ async function copyHint(id: string, text: string) {
         <button
           type="button"
           :disabled="restarting"
-          class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
+          class="otoha-btn-primary px-3.5 py-1.5 text-xs"
           @click="emit('restart-worker')"
         >
           <RotateCw class="h-3.5 w-3.5" :class="restarting ? 'animate-spin' : ''" />
           {{ restarting ? "重启中…" : "重启本地服务" }}
         </button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
-    <!-- 健康总览卡片 -->
-    <div class="panel-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-      <div class="flex items-center gap-3">
-        <XCircle
-          v-if="!online || summary.err > 0"
-          class="h-5 w-5 shrink-0 text-error"
-        />
-        <AlertTriangle
-          v-else-if="summary.warn > 0"
-          class="h-5 w-5 shrink-0 text-warning"
-        />
-        <CheckCircle2 v-else class="h-5 w-5 shrink-0 text-signal" />
-        <div>
-          <div class="text-sm font-semibold text-text">
-            {{
-              !online
-                ? "本地推理服务未运行"
-                : summary.err > 0
-                  ? `检测到 ${summary.err} 项需要修复的问题`
-                  : summary.warn > 0
-                    ? `运行正常，有 ${summary.warn} 项提醒`
-                    : "全部核心组件运行健康"
-            }}
+    <!-- CLI Proxy API 风格顶部状态摘要条 -->
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div class="panel-surface flex items-center justify-between gap-3 px-4 py-3.5">
+        <div class="flex min-w-0 items-center gap-3">
+          <span
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px]"
+            :class="
+              !online || summary.err > 0
+                ? 'bg-error-bg text-error'
+                : summary.warn > 0
+                  ? 'bg-warning-bg text-warning'
+                  : 'bg-signal-bg text-signal'
+            "
+          >
+            <XCircle v-if="!online || summary.err > 0" class="h-4.5 w-4.5" />
+            <AlertTriangle v-else-if="summary.warn > 0" class="h-4.5 w-4.5" />
+            <CheckCircle2 v-else class="h-4.5 w-4.5" />
+          </span>
+          <div class="min-w-0">
+            <div class="text-xs text-text-muted">整体健康状态</div>
+            <div class="mt-0.5 truncate text-sm font-semibold text-text">
+              {{
+                !online
+                  ? "推理服务离线"
+                  : summary.err > 0
+                    ? `${summary.err} 项异常`
+                    : summary.warn > 0
+                      ? `${summary.warn} 项提醒`
+                      : "运行健康"
+              }}
+            </div>
           </div>
-          <div class="mt-0.5 text-xs text-text-muted">
-            {{
-              !online
-                ? "点击右上角「重启本地服务」尝试恢复，或按下方命令排查"
-                : `共检测 ${summary.total} 项，正常 ${summary.ok} 项`
-            }}
+        </div>
+        <StatusBadge
+          :tone="!online || summary.err > 0 ? 'error' : summary.warn > 0 ? 'warning' : 'signal'"
+          dot
+        >
+          {{ !online ? "离线" : summary.err > 0 ? "异常" : summary.warn > 0 ? "留意" : "正常" }}
+        </StatusBadge>
+      </div>
+
+      <div class="panel-surface flex items-center gap-3 px-4 py-3.5">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-bg-sunken text-text-secondary">
+          <Activity class="h-4.5 w-4.5" />
+        </span>
+        <div>
+          <div class="text-xs text-text-muted">通过检查项</div>
+          <div class="mono-num mt-0.5 text-sm font-semibold text-text">
+            {{ online ? `${summary.ok} / ${summary.total}` : "—" }}
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-surface flex items-center gap-3 px-4 py-3.5">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-bg-sunken text-text-secondary">
+          <ShieldCheck class="h-4.5 w-4.5" />
+        </span>
+        <div>
+          <div class="text-xs text-text-muted">待处理项</div>
+          <div
+            class="mono-num mt-0.5 text-sm font-semibold"
+            :class="issueChecks.length > 0 ? 'text-warning' : 'text-signal'"
+          >
+            {{ issueChecks.length }} 项
           </div>
         </div>
       </div>
@@ -119,11 +162,11 @@ async function copyHint(id: string, text: string) {
     <!-- 离线排查提示 -->
     <div v-if="!online" class="panel-surface space-y-2.5 p-4 text-xs text-text-secondary">
       <div>可以在终端运行以下命令查看完整环境与服务诊断信息：</div>
-      <div class="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-2 font-mono text-primary">
+      <div class="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken px-3.5 py-2.5 font-mono text-primary">
         <span class="break-all">otohactl doctor</span>
         <button
           type="button"
-          class="shrink-0 text-text-muted hover:text-primary"
+          class="otoha-btn-ghost p-1 text-text-muted hover:text-primary"
           @click="copyHint('offline_cmd', 'otohactl doctor')"
         >
           <Check v-if="copiedId === 'offline_cmd'" class="h-3.5 w-3.5 text-signal" />
@@ -132,31 +175,33 @@ async function copyHint(id: string, text: string) {
       </div>
     </div>
 
-    <!-- 异常与提醒项（离线与在线均置顶高亮展示） -->
-    <section v-if="issueChecks.length > 0" class="panel-surface overflow-hidden">
-      <header class="border-b border-border bg-bg-sunken/50 px-4 py-2.5">
-        <h2 class="text-[13px] font-semibold text-text">需要注意的项目（{{ issueChecks.length }}）</h2>
-      </header>
-      <div class="divide-y divide-border-subtle">
-        <div v-for="chk in issueChecks" :key="chk.id" class="space-y-1.5 px-4 py-3 text-xs">
+    <!-- 异常与提醒项 -->
+    <section v-if="issueChecks.length > 0" class="space-y-2">
+      <div class="px-0.5 text-[12.5px] font-semibold text-text-secondary">
+        需要注意的项目（{{ issueChecks.length }}）
+      </div>
+      <div class="space-y-2">
+        <div
+          v-for="chk in issueChecks"
+          :key="chk.id"
+          class="panel-surface space-y-2 px-4 py-3.5 text-xs"
+          :class="chk.status === 'error' ? 'border-error/30' : 'border-warning/30'"
+        >
           <div class="flex items-center gap-2">
-            <span
-              class="rounded-[4px] px-1.5 py-0.5 text-[11px] font-semibold"
-              :class="chk.status === 'error' ? 'bg-error-bg text-error' : 'bg-warning-bg text-warning'"
-            >
+            <StatusBadge :tone="chk.status === 'error' ? 'error' : 'warning'" dot>
               {{ chk.status === "error" ? "异常" : "提醒" }}
-            </span>
+            </StatusBadge>
             <span class="font-semibold text-text">{{ chk.title }}</span>
           </div>
-          <div class="break-all text-text-secondary">{{ chk.detail }}</div>
+          <div class="break-all leading-relaxed text-text-secondary">{{ chk.detail }}</div>
           <div
             v-if="chk.hint"
-            class="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-sunken px-3 py-1.5 font-mono text-[11px] text-primary"
+            class="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken px-3 py-2 font-mono text-[11px] text-primary"
           >
             <span class="break-all">{{ chk.hint }}</span>
             <button
               type="button"
-              class="shrink-0 text-text-muted hover:text-primary"
+              class="otoha-btn-ghost shrink-0 p-1 text-text-muted hover:text-primary"
               @click="copyHint(chk.id, chk.hint)"
             >
               <Check v-if="copiedId === chk.id" class="h-3.5 w-3.5 text-signal" />
@@ -167,19 +212,20 @@ async function copyHint(id: string, text: string) {
       </div>
     </section>
 
-    <!-- 通过项默认折叠，保持页面清爽 -->
+    <!-- 通过项默认折叠 -->
     <DisclosureSection
       v-if="okChecks.length > 0"
-      title="查看全部健康检查明细"
+      title="全部健康检查明细"
       :summary="`${okChecks.length} 项全部正常`"
+      :icon="CheckCircle2"
     >
       <div class="divide-y divide-border-subtle">
         <div
           v-for="chk in okChecks"
           :key="chk.id"
-          class="flex flex-wrap items-start justify-between gap-2 px-4 py-2.5 text-xs"
+          class="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-xs"
         >
-          <div class="flex items-center gap-2 font-medium text-text">
+          <div class="flex items-center gap-2.5 font-medium text-text">
             <span class="h-1.5 w-1.5 rounded-full bg-signal" />
             <span>{{ chk.title }}</span>
           </div>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-/** 输入方案页：单击即时热切换方案，仅在选中双拼时展开键位图谱，降低全拼首屏干扰。 */
+/** 输入方案页：CLI Proxy API 独立卡片网格 + Magpie 风格选项卡片 + 圆润双拼键位图谱。 */
 import { computed, ref, watch } from "vue";
-import { Check, Pencil } from "lucide-vue-next";
+import { Check, Keyboard, Pencil } from "lucide-vue-next";
 import DoublePinyinKeyboard from "../components/schemes/DoublePinyinKeyboard.vue";
 import CustomKeymapModal from "../components/schemes/CustomKeymapModal.vue";
+import PageHeader from "../components/ui/PageHeader.vue";
+import SettingsCard from "../components/ui/SettingsCard.vue";
+import StatusBadge from "../components/ui/StatusBadge.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import type {
   DoublePinyinDef,
@@ -68,107 +71,118 @@ function handleSaveCustom(def: DoublePinyinDef) {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-      <div>
-        <h1 class="text-[18px] font-bold tracking-tight text-text">输入方案</h1>
-        <p class="mt-0.5 text-xs text-text-muted">
-          单击即可即时生效，支持全拼、7 套主流双拼与自定义键位
-        </p>
-      </div>
-      <button
-        type="button"
-        :disabled="!online"
-        class="inline-flex items-center gap-1.5 rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
-        @click="openCustomModal"
-      >
-        <Pencil class="h-3.5 w-3.5" />
-        自定义双拼键位
-      </button>
+  <div class="space-y-5">
+    <PageHeader
+      title="输入方案"
+      description="单击方案卡片即可即时生效，支持全拼、7 套主流双拼与自定义键位"
+    >
+      <template #actions>
+        <button
+          type="button"
+          :disabled="!online"
+          class="otoha-btn-secondary px-3 py-1.5 text-xs"
+          @click="openCustomModal"
+        >
+          <Pencil class="h-3.5 w-3.5" />
+          自定义双拼键位
+        </button>
+      </template>
+    </PageHeader>
+
+    <!-- 离线空状态 -->
+    <div
+      v-if="schemes.length === 0"
+      class="panel-surface px-6 py-12 text-center text-xs text-text-muted"
+    >
+      {{ online ? "正在读取可用输入方案…" : "本地推理服务离线，启动服务后可切换全拼与双拼方案" }}
     </div>
 
-    <!-- 9 套输入方案清爽网格 -->
-    <section class="panel-surface overflow-hidden">
-      <div class="grid grid-cols-1 gap-px bg-border sm:grid-cols-2 lg:grid-cols-3">
-        <div
-          v-for="sc in schemes"
-          :key="sc.id"
-          role="button"
-          tabindex="0"
-          class="flex flex-col justify-between px-3.5 py-3 text-left transition-colors"
-          :class="[
-            config?.input_scheme === sc.id
-              ? 'bg-primary-bg'
-              : 'bg-bg-panel hover:bg-bg-sunken/70',
-            !online ? 'cursor-not-allowed opacity-55' : 'cursor-pointer',
-          ]"
-          @click="handleCellClick(sc)"
-          @keydown.enter.prevent="handleCellClick(sc)"
-          @keydown.space.prevent="handleCellClick(sc)"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span
-              class="truncate text-[13.5px] font-semibold"
-              :class="config?.input_scheme === sc.id ? 'text-primary' : 'text-text'"
-            >
-              {{ sc.name }}
-            </span>
-            <span class="flex shrink-0 items-center gap-1.5">
-              <span v-if="sc.uses_semicolon" class="mono-num text-[11px] text-warning" title="该方案使用分号键参与编码">
-                含 ; 键
-              </span>
-              <Check
-                v-if="config?.input_scheme === sc.id"
-                class="h-4 w-4 text-primary"
-              />
-            </span>
-          </div>
-
-          <p
-            class="mt-1 line-clamp-1 text-xs text-text-muted"
-            :title="sc.description.replace(/`/g, '')"
+    <!-- 9 套输入方案独立卡片网格 -->
+    <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        v-for="sc in schemes"
+        :key="sc.id"
+        role="button"
+        tabindex="0"
+        class="panel-interactive flex flex-col justify-between p-4 text-left"
+        :class="[
+          config?.input_scheme === sc.id
+            ? 'border-primary/50 bg-primary-bg/55'
+            : '',
+          !online ? 'cursor-not-allowed opacity-55' : 'cursor-pointer',
+        ]"
+        @click="handleCellClick(sc)"
+        @keydown.enter.prevent="handleCellClick(sc)"
+        @keydown.space.prevent="handleCellClick(sc)"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span
+            class="truncate text-[13.5px] font-semibold"
+            :class="config?.input_scheme === sc.id ? 'text-primary' : 'text-text'"
           >
-            {{ sc.description.replace(/`/g, "") }}
-          </p>
-
-          <div v-if="sc.id === 'custom'" class="mt-2">
-            <button
-              type="button"
-              :disabled="!online || saving"
-              class="text-xs font-medium text-primary hover:underline disabled:opacity-45"
-              @click.stop="openCustomModal"
+            {{ sc.name }}
+          </span>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <StatusBadge
+              v-if="sc.uses_semicolon"
+              tone="warning"
+              title="该方案使用分号键参与编码"
             >
-              编辑键位映射
-            </button>
+              含 ; 键
+            </StatusBadge>
+            <span
+              v-if="config?.input_scheme === sc.id"
+              class="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-text-on-color"
+            >
+              <Check class="h-3 w-3" />
+            </span>
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- 仅在选中双拼方案时展示键位图谱，避免全拼用户看到满屏无关键盘 -->
+        <p
+          class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-text-muted"
+          :title="sc.description.replace(/`/g, '')"
+        >
+          {{ sc.description.replace(/`/g, "") }}
+        </p>
+
+        <div v-if="sc.id === 'custom'" class="mt-2.5">
+          <button
+            type="button"
+            :disabled="!online || saving"
+            class="text-xs font-medium text-primary hover:underline disabled:opacity-45"
+            @click.stop="openCustomModal"
+          >
+            编辑键位映射
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 仅在选中双拼方案时展示键位图谱 -->
     <DoublePinyinKeyboard
       v-if="previewScheme && previewScheme.kind !== 'full_pinyin'"
       :scheme="previewScheme"
     />
 
     <!-- 仅在全拼模式下展示全拼简码与混拼开关 -->
-    <section
+    <SettingsCard
       v-if="config && isFullPinyin"
-      class="panel-surface flex items-center justify-between gap-4 px-4 py-3"
+      title="全拼简码与简全混拼"
+      :icon="Keyboard"
     >
-      <div class="min-w-0">
-        <div class="text-[13px] font-semibold text-text">全拼简码与简全混拼</div>
-        <div class="mt-0.5 text-xs text-text-muted">
-          允许用声母简拼与完整音节混输整句（例如输入 <code class="text-text-secondary">wshizgr</code> 输出「我是中国人」）
-        </div>
-      </div>
-      <ToggleSwitch
-        :model-value="config.abbr_pinyin_enabled ?? true"
-        :disabled="!online || saving"
-        label="全拼简码与简全混拼"
-        @update:model-value="(v) => emit('toggle-abbr-pinyin', v)"
-      />
-    </section>
+      <template #description>
+        允许用声母简拼与完整音节混输整句（例如输入 <code class="font-mono text-text-secondary">wshizgr</code> 输出「我是中国人」）
+      </template>
+      <template #action>
+        <ToggleSwitch
+          :model-value="config.abbr_pinyin_enabled ?? true"
+          :disabled="!online || saving"
+          label="全拼简码与简全混拼"
+          @update:model-value="(v) => emit('toggle-abbr-pinyin', v)"
+        />
+      </template>
+    </SettingsCard>
 
     <CustomKeymapModal
       :open="customModalOpen"

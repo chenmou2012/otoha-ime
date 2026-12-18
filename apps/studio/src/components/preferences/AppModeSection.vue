@@ -78,7 +78,7 @@ function pinManualAppMode(mode: "zh" | "en") {
           <span>按应用自动记忆初始中英文</span>
           <span
             v-if="config.privacy_mode"
-            class="rounded-[4px] border border-border-strong bg-bg-sunken px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+            class="rounded-full border border-border bg-bg-sunken px-2 py-0.5 text-[10.5px] font-medium text-text-muted"
           >
             隐私模式下仅生效手动固定项
           </span>
@@ -104,7 +104,7 @@ function pinManualAppMode(mode: "zh" | "en") {
           <button
             type="button"
             :disabled="!online || loadingAppModes"
-            class="rounded-[5px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
+            class="otoha-btn-secondary px-2.5 py-1 text-[11px]"
             @click="emit('refresh-app-modes')"
           >
             {{ loadingAppModes ? "读取中…" : "刷新" }}
@@ -113,7 +113,7 @@ function pinManualAppMode(mode: "zh" | "en") {
             v-if="hasLearnedAppModeStats && !config.privacy_mode"
             type="button"
             :disabled="!online || saving"
-            class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-error/60 hover:text-error disabled:opacity-45"
+            class="otoha-btn-secondary px-2.5 py-1 text-[11px] hover:border-error/50 hover:text-error"
             @click="emit('reset-app-mode')"
           >
             <RotateCcw class="h-3 w-3" />
@@ -129,7 +129,7 @@ function pinManualAppMode(mode: "zh" | "en") {
         暂无已记录或手动固定的应用；正常在各应用打字后会自动积累，或直接在下方指定固定应用
       </div>
 
-      <div v-else class="max-h-56 divide-y divide-border-subtle overflow-y-auto rounded-[5px] border border-border bg-bg-panel">
+      <div v-else class="max-h-56 divide-y divide-border-subtle overflow-y-auto rounded-[8px] border border-border bg-bg-panel">
         <div
           v-for="entry in appModes"
           :key="entry.app"
@@ -141,7 +141,7 @@ function pinManualAppMode(mode: "zh" | "en") {
                 {{ entry.app }}
               </span>
               <span
-                class="shrink-0 rounded-[4px] border px-1.5 py-px text-[10px] font-semibold"
+                class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium"
                 :class="
                   entry.effective_mode === 'en'
                     ? 'border-primary/40 bg-primary-bg text-primary'
@@ -156,7 +156,7 @@ function pinManualAppMode(mode: "zh" | "en") {
             </div>
           </div>
           <div class="flex shrink-0 items-center gap-1.5">
-            <div class="inline-flex items-center divide-x divide-border overflow-hidden rounded-[5px] border border-border bg-bg-sunken">
+            <div class="inline-flex items-center gap-0.5 rounded-[7px] border border-border bg-bg-sunken p-0.5">
               <button
                 v-for="opt in [
                   { value: 'auto' as const, label: '自动' },
@@ -185,7 +185,7 @@ function pinManualAppMode(mode: "zh" | "en") {
               type="button"
               title="重置该应用的自动学习统计"
               :disabled="!online || saving"
-              class="rounded-[5px] p-1 text-text-muted hover:bg-bg-sunken hover:text-error disabled:opacity-45"
+              class="otoha-btn-ghost p-1 text-text-muted hover:bg-error-bg hover:text-error"
               @click="emit('reset-app-mode', entry.app)"
             >
               <RotateCcw class="h-3 w-3" />

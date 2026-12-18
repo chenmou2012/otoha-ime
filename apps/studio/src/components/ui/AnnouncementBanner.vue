@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 顶部官方公告横幅：仅渲染纯文本防 XSS，支持按级别着色、安全外链与一键折叠。 */
+/** Fluent InfoBar 风格官方公告条：纯文本防 XSS，支持级别着色、安全外链与一键关闭。 */
 import { AlertTriangle, ExternalLink, Info, ShieldAlert, X } from "lucide-vue-next";
 import type { AnnouncementEntry } from "../../types/updater";
 
@@ -14,33 +14,33 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div v-if="announcements.length > 0" class="space-y-1.5 border-b border-border bg-bg-sunken/50 px-4 py-2">
+  <div v-if="announcements.length > 0" class="space-y-2">
     <div
       v-for="ann in announcements"
       :key="ann.id"
-      class="flex flex-wrap items-start justify-between gap-2 rounded-[3px] border px-3 py-2 text-xs"
+      class="flex flex-wrap items-start justify-between gap-3 rounded-[10px] border px-4 py-2.5 text-xs"
       :class="
         ann.level === 'critical'
-          ? 'border-error/50 bg-error/10 text-text'
+          ? 'border-error/30 bg-error-bg text-text'
           : ann.level === 'warning'
-            ? 'border-warning/50 bg-warning/10 text-text'
-            : 'border-primary/40 bg-primary-bg/50 text-text'
+            ? 'border-warning/35 bg-warning-bg text-text'
+            : 'border-info/25 bg-info-bg text-text'
       "
     >
-      <div class="flex min-w-0 flex-1 items-start gap-2">
-        <ShieldAlert v-if="ann.level === 'critical'" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-error" />
-        <AlertTriangle v-else-if="ann.level === 'warning'" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-        <Info v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+      <div class="flex min-w-0 flex-1 items-start gap-2.5">
+        <ShieldAlert v-if="ann.level === 'critical'" class="mt-0.5 h-4 w-4 shrink-0 text-error" />
+        <AlertTriangle v-else-if="ann.level === 'warning'" class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+        <Info v-else class="mt-0.5 h-4 w-4 shrink-0 text-info" />
         <div class="min-w-0 space-y-0.5">
           <div class="font-semibold text-text">{{ ann.title }}</div>
-          <div class="break-words text-[11px] text-text-secondary">{{ ann.body }}</div>
+          <div class="break-words text-[11.5px] leading-relaxed text-text-secondary">{{ ann.body }}</div>
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           v-if="ann.action_url"
           type="button"
-          class="inline-flex items-center gap-1 rounded-[2px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-primary hover:border-primary"
+          class="otoha-btn-secondary px-2.5 py-1 text-[11px] text-primary"
           @click="emit('open-url', ann.action_url)"
         >
           {{ ann.action_label || "查看详情" }}
@@ -50,7 +50,7 @@ const emit = defineEmits<{
           v-if="ann.dismissible"
           type="button"
           title="关闭该公告"
-          class="rounded-[2px] p-0.5 text-text-muted hover:bg-bg-panel hover:text-text"
+          class="otoha-btn-ghost p-1 text-text-muted"
           @click="emit('dismiss', ann.id)"
         >
           <X class="h-3.5 w-3.5" />

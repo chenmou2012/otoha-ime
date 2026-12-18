@@ -9,6 +9,7 @@ import {
   Share2,
   SlidersHorizontal,
 } from "lucide-vue-next";
+import PageHeader from "../components/ui/PageHeader.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import WidgetShell from "../components/dashboard/WidgetShell.vue";
 import DashboardCustomizer from "../components/dashboard/DashboardCustomizer.vue";
@@ -52,7 +53,6 @@ const emit = defineEmits<{
 const {
   layout,
   visibleWidgets,
-  activePreset,
   setWidgetEnabled,
   cycleWidgetSpan,
   setWidgetSpan,
@@ -113,6 +113,14 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
       return `平均分差 ${report.overview.avg_margin.toFixed(2)}`;
     case "latency_histogram":
       return `平均 ${report.overview.avg_latency_ms.toFixed(1)} ms`;
+    case "source_breakdown": {
+      const s = report.sources;
+      const total =
+        s.otoha_top1 + s.otoha_alt + s.otoha_word + s.user_phrase + s.utility + s.rime_fallback;
+      return `${total.toLocaleString()} 句`;
+    }
+    case "daily_trend":
+      return `${report.daily.length} 天`;
     case "model_compare":
       return `${report.models.length} 个模型`;
     case "scheme_compare":
@@ -124,17 +132,12 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- 仪表板页头：聚焦时间范围与「精简 / 完整」视图切换 -->
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-      <div>
-        <h1 class="text-[18px] font-bold tracking-tight text-text">统计概览</h1>
-        <p class="mt-0.5 text-xs text-text-muted">
-          纯本地脱敏统计，绝不记录输入的汉字或拼音内容
-        </p>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
+  <div class="space-y-5">
+    <PageHeader
+      title="统计概览"
+      description="纯本地脱敏统计，绝不记录输入的汉字或拼音内容"
+    >
+      <template #actions>
         <SegmentedControl
           :model-value="range"
           :options="rangeOptions"
@@ -142,88 +145,57 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
           @update:model-value="(r) => emit('update:range', r)"
         />
 
-        <div class="inline-flex items-center rounded-[6px] border border-border bg-bg-sunken p-0.5 text-xs">
-          <button
-            type="button"
-            class="rounded-[4px] px-2.5 py-1 transition-colors"
-            :class="
-              activePreset === 'minimal'
-                ? 'bg-bg-panel font-semibold text-primary'
-                : 'text-text-muted hover:text-text'
-            "
-            @click="applyPreset('minimal')"
-          >
-            精简
-          </button>
-          <button
-            type="button"
-            class="rounded-[4px] px-2.5 py-1 transition-colors"
-            :class="
-              activePreset === 'neural_full'
-                ? 'bg-bg-panel font-semibold text-primary'
-                : 'text-text-muted hover:text-text'
-            "
-            @click="applyPreset('neural_full')"
-          >
-            完整
-          </button>
-        </div>
+        <button
+          type="button"
+          :disabled="!online || !report"
+          class="otoha-btn-secondary px-3 py-1.5 text-xs"
+          @click="shareCardOpen = true"
+        >
+          <Share2 class="h-3.5 w-3.5" />
+          分享
+        </button>
 
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border px-2.5 py-1.5 text-xs transition-colors"
-          :class="
-            editMode
-              ? 'border-primary bg-primary-bg font-semibold text-primary'
-              : 'border-border bg-bg-panel text-text-secondary hover:border-border-strong hover:text-text'
-          "
+          class="otoha-btn-secondary px-3 py-1.5 text-xs"
+          @click="customizerOpen = true"
+        >
+          <SlidersHorizontal class="h-3.5 w-3.5" />
+          自定义
+        </button>
+
+        <button
+          type="button"
+          :title="editMode ? '完成排序' : '调整卡片顺序与栏宽'"
+          class="h-8 w-8 p-0 text-xs"
+          :class="editMode ? 'otoha-btn-primary' : 'otoha-btn-secondary'"
           @click="editMode = !editMode"
         >
           <Check v-if="editMode" class="h-3.5 w-3.5" />
           <Move v-else class="h-3.5 w-3.5" />
-          {{ editMode ? "完成排序" : "排序" }}
-        </button>
-
-        <button
-          type="button"
-          :disabled="!online || !report"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary hover:text-text-on-color disabled:cursor-not-allowed disabled:opacity-45"
-          @click="shareCardOpen = true"
-        >
-          <Share2 class="h-3.5 w-3.5" />
-          生成分享图
-        </button>
-
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1.5 text-xs text-text-secondary transition-colors hover:border-border-strong hover:text-text"
-          @click="customizerOpen = true"
-        >
-          <SlidersHorizontal class="h-3.5 w-3.5" />
-          自选模块
         </button>
 
         <button
           type="button"
           :disabled="loading || !online"
           title="刷新统计"
-          class="inline-flex items-center justify-center rounded-[6px] border border-border bg-bg-panel p-1.5 text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
+          class="otoha-btn-secondary h-8 w-8 p-0"
           @click="emit('refresh')"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
         </button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 统计未开启提示条 -->
     <div
       v-if="online && !statsEnabled"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-xs"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning/35 bg-warning-bg px-4 py-2.5 text-xs"
     >
-      <span class="text-warning">本地零明文统计已暂停</span>
+      <span class="font-medium text-warning">本地零明文统计已暂停</span>
       <button
         type="button"
-        class="rounded-[4px] border border-warning/60 bg-bg-panel px-2.5 py-1 text-xs font-medium text-warning hover:bg-warning hover:text-text-on-color"
+        class="otoha-btn-secondary px-3 py-1 text-xs text-warning"
         @click="emit('enable-stats')"
       >
         恢复统计
@@ -233,12 +205,12 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
     <!-- 编辑模式提示条 -->
     <div
       v-if="editMode"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-primary/40 bg-primary-bg px-3.5 py-2 text-xs text-primary"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-primary/30 bg-primary-bg px-4 py-2.5 text-xs text-primary"
     >
-      <span>拖动卡片标题栏可调整顺序，右上角可切换宽窄或隐藏</span>
+      <span class="font-medium">拖动卡片可调整顺序，右上角可切换宽窄或隐藏</span>
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-[4px] border border-primary/45 bg-bg-panel px-2.5 py-0.5 text-xs text-primary hover:bg-primary hover:text-text-on-color"
+        class="otoha-btn-secondary px-2.5 py-1 text-xs text-primary"
         @click="applyPreset('minimal')"
       >
         <RotateCcw class="h-3 w-3" />
@@ -249,35 +221,35 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
     <!-- 离线 / 加载 / 空布局 -->
     <div
       v-if="!online"
-      class="panel-surface px-4 py-10 text-center text-xs text-text-muted"
+      class="panel-surface px-4 py-12 text-center text-xs text-text-muted"
     >
-      <div class="font-semibold text-error">本地推理服务未运行</div>
+      <div class="text-sm font-semibold text-error">本地推理服务未运行</div>
       <div class="mt-1">可点击右上角「拉起」按钮，或前往「系统诊断」排查</div>
     </div>
 
     <div
       v-else-if="!report"
-      class="panel-surface px-4 py-10 text-center text-xs text-text-muted"
+      class="panel-surface px-4 py-12 text-center text-xs text-text-muted"
     >
       正在加载本地统计数据…
     </div>
 
     <div
       v-else-if="visibleWidgets.length === 0"
-      class="panel-surface flex flex-col items-center gap-2.5 px-4 py-10 text-xs text-text-muted"
+      class="panel-surface flex flex-col items-center gap-3 px-4 py-12 text-xs text-text-muted"
     >
-      <div>当前未启用任何统计卡片</div>
+      <div class="text-sm font-medium text-text-secondary">当前未启用任何统计卡片</div>
       <div class="flex items-center gap-2">
         <button
           type="button"
-          class="rounded-[6px] bg-primary px-3 py-1.5 font-semibold text-text-on-color"
+          class="otoha-btn-primary px-3.5 py-1.5 text-xs"
           @click="customizerOpen = true"
         >
           选择模块
         </button>
         <button
           type="button"
-          class="rounded-[6px] border border-border-strong bg-bg-sunken px-3 py-1.5 text-text-secondary hover:text-text"
+          class="otoha-btn-secondary px-3.5 py-1.5 text-xs"
           @click="applyPreset('minimal')"
         >
           恢复精简 5 模块
@@ -285,8 +257,8 @@ function subtitleFor(id: WidgetId, report: StatsReport | null): string | undefin
       </div>
     </div>
 
-    <!-- 12 列终端遥测网格 -->
-    <div v-else class="grid grid-cols-12 gap-3">
+    <!-- 12 列控制面统计网格 -->
+    <div v-else class="grid grid-cols-12 gap-3.5">
       <WidgetShell
         v-for="item in visibleWidgets"
         :key="item.id"

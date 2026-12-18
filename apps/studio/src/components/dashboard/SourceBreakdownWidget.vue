@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 候选取词来源构成面板（神经首选、备选、词组、用户短语、实用工具与内置词库）。 */
+/** 候选取词来源构成面板：顶部堆叠条 + 轻盈列表（去冗余内联微型条与英文合计底栏）。 */
 import { computed } from "vue";
 import type { SourceBreakdown } from "../../types/runtime";
 
@@ -31,52 +31,38 @@ const items = computed(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
+  <div class="flex h-full flex-col justify-between gap-4 px-3 py-2">
     <!-- 顶部合并堆叠条 -->
-    <div class="border-b border-border-subtle px-3 py-2.5">
-      <div class="flex h-2 w-full overflow-hidden rounded-[2px] bg-bg-sunken">
-        <div
-          v-for="row in items"
-          :key="row.key"
-          :style="{ width: `${row.pct}%`, backgroundColor: row.color }"
-          :title="`${row.label}: ${row.count} (${row.pct.toFixed(1)}%)`"
-        />
-      </div>
-    </div>
-
-    <!-- 明细行与内联微型占比条 -->
-    <div class="flex-1 divide-y divide-border-subtle px-3">
+    <div class="flex h-2 w-full overflow-hidden rounded-full bg-bg-sunken">
       <div
         v-for="row in items"
         :key="row.key"
-        class="flex items-center justify-between gap-2 py-2 text-xs"
+        :style="{ width: `${row.pct}%`, backgroundColor: row.color }"
+        :title="`${row.label}: ${row.count} (${row.pct.toFixed(1)}%)`"
+      />
+    </div>
+
+    <!-- 轻盈明细列表 -->
+    <div class="flex-1 space-y-2.5">
+      <div
+        v-for="row in items"
+        :key="row.key"
+        class="flex items-center justify-between gap-3 text-xs"
       >
-        <span class="flex min-w-0 items-center gap-2 text-text-secondary">
+        <span class="flex min-w-0 items-center gap-2.5 text-text-secondary">
           <span
-            class="h-2 w-2 shrink-0 rounded-[1px]"
+            class="h-2 w-2 shrink-0 rounded-full"
             :style="{ backgroundColor: row.color }"
           />
           <span class="truncate">{{ row.label }}</span>
         </span>
-        <span class="flex shrink-0 items-center gap-2 text-text">
-          <span class="hidden h-1.5 w-10 overflow-hidden bg-bg-sunken xl:inline-block">
-            <span
-              class="block h-full"
-              :style="{ width: `${Math.min(100, row.pct)}%`, backgroundColor: row.color }"
-            />
-          </span>
-          <span class="w-12 text-right">{{ row.count.toLocaleString() }}</span>
+        <span class="mono-num flex shrink-0 items-center gap-3">
+          <span class="text-text">{{ row.count.toLocaleString() }}</span>
           <span class="w-11 text-right text-text-muted">
             {{ row.pct.toFixed(1) }}%
           </span>
         </span>
       </div>
-    </div>
-
-    <!-- 底部合计行 -->
-    <div class="flex items-center justify-between border-t border-border-subtle bg-bg-sunken/40 px-3 py-1.5 text-[11px] text-text-muted">
-      <span>TOTAL COMMITS</span>
-      <span class="font-semibold text-text">{{ totalCount.toLocaleString() }}</span>
     </div>
   </div>
 </template>

@@ -27,7 +27,7 @@ function cellBg(ratio: number): string {
 
 <template>
   <div class="space-y-2">
-    <div class="grid grid-cols-12 gap-px overflow-hidden rounded-[3px] border border-border bg-border">
+    <div class="grid grid-cols-12 gap-1">
       <div
         v-for="c in cells"
         :key="c.hour"
