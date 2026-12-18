@@ -29,17 +29,19 @@ for arg in "$@"; do
 done
 
 echo "[1/5] 编译 otoha-runtime、otoha-session 与控制面 otohactl（release）..."
-env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime -p otoha-session
 KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
-CTL_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
-CTL_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
-if [[ -z "$CTL_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
-  CTL_PGP_KEYS="$(< "$KEYS_JSON")"
+RT_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://otoha-api.xyber-nova.space}"
+RT_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
+if [[ -z "$RT_PGP_KEYS" && -f "$KEYS_JSON" ]]; then
+  RT_PGP_KEYS="$(< "$KEYS_JSON")"
 fi
-OTOHA_UPDATE_BASE_URL="$CTL_UPDATE_URL" \
-OTOHA_UPDATE_PGP_KEYS_JSON="$CTL_PGP_KEYS" \
+OTOHA_UPDATE_BASE_URL="$RT_UPDATE_URL" \
+OTOHA_UPDATE_PGP_KEYS_JSON="$RT_PGP_KEYS" \
 OTOHA_UPDATE_PUBKEYS_JSON="${OTOHA_UPDATE_PUBKEYS_JSON:-}" \
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
+env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-session
+env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
 echo "[2/5] 组装 Otoha.app 目录结构与图标资源..."
@@ -79,50 +81,7 @@ if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1; then
   fi
 fi
 
-# 内嵌 ONNX Runtime 1.24.4 动态库至 Frameworks（优先复用本地或 Homebrew，缺失时自动从微软 NuGet 拉取，零 Homebrew 依赖）
-ORT_VER="1.24.4"
-ORT_SRC="${ORT_DYLIB_PATH:-}"
-if [[ -z "$ORT_SRC" ]]; then
-  for cand in \
-    /opt/homebrew/lib/libonnxruntime.dylib \
-    /usr/local/lib/libonnxruntime.dylib; do
-    if [[ -f "$cand" ]]; then
-      ORT_SRC="$cand"
-      break
-    fi
-  done
-fi
-if [[ -z "$ORT_SRC" || ! -f "$ORT_SRC" ]]; then
-  ARCH_NOW="$(uname -m)"
-  if [[ "$ARCH_NOW" == "arm64" ]]; then
-    NUGET_RID="osx-arm64"
-  else
-    NUGET_RID="osx-x64"
-  fi
-  ORT_CACHE="$BUILD_DIR/ort-$ORT_VER-$NUGET_RID"
-  ORT_DYLIB_CACHED="$ORT_CACHE/libonnxruntime.dylib"
-  if [[ ! -f "$ORT_DYLIB_CACHED" ]]; then
-    mkdir -p "$ORT_CACHE"
-    NUPKG="$ORT_CACHE/microsoft.ml.onnxruntime.$ORT_VER.nupkg"
-    echo "    宿主机未找到 libonnxruntime.dylib，正在从微软 NuGet 下载 $ORT_VER ($NUGET_RID)..."
-    curl -fL --retry 3 "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VER/microsoft.ml.onnxruntime.$ORT_VER.nupkg" -o "$NUPKG"
-    python3 - "$NUPKG" "$NUGET_RID" "$ORT_DYLIB_CACHED" <<'PY'
-import sys, zipfile
-nupkg, rid, out = sys.argv[1], sys.argv[2], sys.argv[3]
-with zipfile.ZipFile(nupkg) as z:
-    entry = f"runtimes/{rid}/native/libonnxruntime.dylib"
-    with z.open(entry) as fi, open(out, "wb") as fo:
-        fo.write(fi.read())
-PY
-    rm -f "$NUPKG"
-  fi
-  ORT_SRC="$ORT_DYLIB_CACHED"
-fi
-if [[ -n "$ORT_SRC" && -f "$ORT_SRC" ]]; then
-  echo "    内嵌 ONNX Runtime 动态库：$ORT_SRC"
-  cp -L "$ORT_SRC" "$FRAMEWORKS_DIR/libonnxruntime.dylib"
-  chmod 755 "$FRAMEWORKS_DIR/libonnxruntime.dylib"
-fi
+# v0.5.0+ 已切换为纯 Rust 原生推理后端（OMP v2.0），不再内嵌 ONNX Runtime 动态库。
 
 echo "[3/5] 预解包默认自包含基础模型..."
 if [[ "$BUNDLE_MODEL" -eq 1 ]]; then

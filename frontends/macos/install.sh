@@ -28,7 +28,7 @@ echo "正在安装至 $TARGET_APP ..."
 mkdir -p "$TARGET_DIR" "$LOCAL_BIN"
 rm -rf "$TARGET_APP"
 cp -R "$BUILD_APP" "$TARGET_APP"
-# 以软链暴露到 ~/.local/bin，保证运行时始终以 Otoha.app/Contents/MacOS/ 为基准定位 Frameworks/libonnxruntime.dylib
+# 以软链暴露到 ~/.local/bin，使命令行与 Otoha.app 共享同一份二进制
 ln -sf "$TARGET_APP/Contents/MacOS/otoha-runtime" "$LOCAL_BIN/otoha-runtime"
 ln -sf "$TARGET_APP/Contents/MacOS/otohactl" "$LOCAL_BIN/otohactl"
 
@@ -47,10 +47,10 @@ fi
 killall TextInputMenuAgent 2>/dev/null || true
 killall TextInputSwitcher 2>/dev/null || true
 
-"$TARGET_APP/Contents/MacOS/otohactl" update tick >/dev/null 2>&1 &
+"$TARGET_APP/Contents/MacOS/otohactl" update run >/dev/null 2>&1 &
 
 echo
-echo "安装完成！（已内置基础模型与 ONNX Runtime，并在后台自动追新最新签名模型）"
+echo "安装完成！（已内置纯 Rust 原生推理引擎与基础模型，并在后台自动追新最新签名模型）"
 echo "后续启用步骤："
 echo "  1. 打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」"
 echo "  2. 点击左下角「+」，在「简体中文」下选择「Otoha 音羽输入法」并添加"
