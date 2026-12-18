@@ -1,4 +1,4 @@
-/** Tauri 2 IPC 通信层封装，非 Tauri 浏览器预览态自动提供只读降级数据便于界面验收。 */
+/** Tauri 2 IPC 通信层封装；所有接口调用需在 Tauri 宿主环境中执行。 */
 
 import { invoke } from "@tauri-apps/api/core";
 import type {

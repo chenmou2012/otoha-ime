@@ -427,7 +427,7 @@ final class OtohaInputController: IMKInputController {
         return (false, "")
     }
 
-    func clearSession(client: (any IMKTextInput)?, sendClear: Bool) {
+    func clearSession(client: (any IMKTextInput)?, sendClear: Bool, clearMarked: Bool = true) {
         // 退格或前向删除清空 raw 后，ctxFrozen/candidates/confirmed 仍残留上一轮状态，需一并判定以通知后端清理会话缓存。
         let hadActiveSession = !raw.isEmpty || ctxFrozen || !candidates.isEmpty || !confirmed.isEmpty
         clearCompositionState()
@@ -438,7 +438,9 @@ final class OtohaInputController: IMKInputController {
                 shared.onDisconnect()
             }
         }
-        clearMarkedText(client: client)
+        if clearMarked {
+            clearMarkedText(client: client)
+        }
         if shared.activeController === self || shared.activeController == nil {
             shared.panel.hide()
         }
