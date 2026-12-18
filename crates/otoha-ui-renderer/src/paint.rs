@@ -2,7 +2,7 @@
 
 use cosmic_text::{Buffer, FontSystem, SwashCache, SwashContent};
 use tiny_skia::{
-    FillRule, GradientStop, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Point,
+    FillRule, GradientStop, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Point,
     RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
@@ -40,7 +40,7 @@ fn build_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-/// 绘制多层平滑扩散投影（12 层三次衰减，视觉接近原生高斯模糊且零 CPU 尖峰）。
+/// 绘制多层平滑扩散投影（6 层加权三次衰减，兼顾柔和边缘与亚毫秒 CPU 光栅化开销）。
 #[allow(clippy::too_many_arguments)]
 fn draw_soft_shadow(
     pixmap: &mut Pixmap,
@@ -53,15 +53,15 @@ fn draw_soft_shadow(
     alpha_mul: f32,
     transform: Transform,
 ) {
-    const STEPS: usize = 12;
+    const STEPS: usize = 6;
     let (sr, sg, sb) = pal.shadow_rgb;
     for i in (0..STEPS).rev() {
         let t = i as f32 / (STEPS - 1) as f32; // 1.0 = 最外圈, 0.0 = 最内圈
-        let spread = 0.5 + t * 8.5;
-        let dy = 0.8 + t * 6.5;
-        let falloff = (1.0 - t).powf(2.1);
-        let a = (pal.shadow_peak_alpha * 0.24 * falloff * alpha_mul).clamp(0.0, 1.0);
-        if a <= 0.0015 {
+        let spread = 0.8 + t * 8.2;
+        let dy = 1.0 + t * 6.2;
+        let falloff = (1.0 - t).powf(1.85);
+        let a = (pal.shadow_peak_alpha * 0.42 * falloff * alpha_mul).clamp(0.0, 1.0);
+        if a <= 0.002 {
             continue;
         }
         if let Some(path) = build_rounded_rect(
@@ -160,7 +160,7 @@ fn draw_chevron(
     }
 }
 
-/// 将单行 cosmic-text Buffer 光栅化并预乘合成至 tiny-skia Pixmap（支持差异区间逐字偏移与淡入）。
+/// 将单行 cosmic-text Buffer 光栅化并预乘合成至 tiny-skia Pixmap（带面板边界像素级裁切，消除形变期穿帮）。
 #[allow(clippy::too_many_arguments)]
 fn draw_buffer(
     pixmap: &mut Pixmap,
@@ -171,10 +171,18 @@ fn draw_buffer(
     origin_y: f32,
     scale: f32,
     color: Rgba,
+    clip_rect: (i32, i32, i32, i32),
     diff_range: Option<(usize, usize, f32, f32)>,
 ) {
     let pix_w = pixmap.width() as i32;
     let pix_h = pixmap.height() as i32;
+    let clip_x0 = clip_rect.0.clamp(0, pix_w);
+    let clip_y0 = clip_rect.1.clamp(0, pix_h);
+    let clip_x1 = clip_rect.2.clamp(clip_x0, pix_w);
+    let clip_y1 = clip_rect.3.clamp(clip_y0, pix_h);
+    if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
+        return;
+    }
     let dst = pixmap.data_mut();
 
     for run in buffer.layout_runs() {
@@ -210,6 +218,15 @@ fn draw_buffer(
             let base_x = physical.x + image.placement.left;
             let base_y = physical.y - image.placement.top;
 
+            // 提前整字形剔除与循环区间钳制，既防形变溢出又省去逐像素边界判断
+            let row_start = (clip_y0 - base_y).max(0);
+            let row_end = (clip_y1 - base_y).min(img_h);
+            let col_start = (clip_x0 - base_x).max(0);
+            let col_end = (clip_x1 - base_x).min(img_w);
+            if row_start >= row_end || col_start >= col_end {
+                continue;
+            }
+
             let base_alpha = (color.a * alpha_mul).clamp(0.0, 1.0);
             if base_alpha <= 0.002 {
                 continue;
@@ -220,22 +237,16 @@ fn draw_buffer(
                     let sr = color.r as f32;
                     let sg = color.g as f32;
                     let sb = color.b as f32;
-                    for row in 0..img_h {
+                    for row in row_start..row_end {
                         let py = base_y + row;
-                        if py < 0 || py >= pix_h {
-                            continue;
-                        }
                         let src_row = (row * img_w) as usize;
                         let dst_row = (py * pix_w) as usize;
-                        for col in 0..img_w {
-                            let px = base_x + col;
-                            if px < 0 || px >= pix_w {
-                                continue;
-                            }
+                        for col in col_start..col_end {
                             let cov = image.data[src_row + col as usize];
                             if cov == 0 {
                                 continue;
                             }
+                            let px = base_x + col;
                             let sa = (cov as f32 / 255.0) * base_alpha;
                             let inv = 1.0 - sa;
                             let off = (dst_row + px as usize) * 4;
@@ -249,23 +260,17 @@ fn draw_buffer(
                 }
                 SwashContent::Color => {
                     // 彩色 Emoji / 位图字形（swash 返回非预乘 RGBA）
-                    for row in 0..img_h {
+                    for row in row_start..row_end {
                         let py = base_y + row;
-                        if py < 0 || py >= pix_h {
-                            continue;
-                        }
                         let src_row = (row * img_w) as usize;
                         let dst_row = (py * pix_w) as usize;
-                        for col in 0..img_w {
-                            let px = base_x + col;
-                            if px < 0 || px >= pix_w {
-                                continue;
-                            }
+                        for col in col_start..col_end {
                             let si = (src_row + col as usize) * 4;
                             let a_u8 = image.data[si + 3];
                             if a_u8 == 0 {
                                 continue;
                             }
+                            let px = base_x + col;
                             let sa = (a_u8 as f32 / 255.0) * base_alpha;
                             let inv = 1.0 - sa;
                             let off = (dst_row + px as usize) * 4;
@@ -289,18 +294,11 @@ fn draw_buffer(
                     let sr = color.r as f32;
                     let sg = color.g as f32;
                     let sb = color.b as f32;
-                    for row in 0..img_h {
+                    for row in row_start..row_end {
                         let py = base_y + row;
-                        if py < 0 || py >= pix_h {
-                            continue;
-                        }
                         let src_row = (row * img_w) as usize;
                         let dst_row = (py * pix_w) as usize;
-                        for col in 0..img_w {
-                            let px = base_x + col;
-                            if px < 0 || px >= pix_w {
-                                continue;
-                            }
+                        for col in col_start..col_end {
                             let si = (src_row + col as usize) * 4;
                             let cov = ((image.data[si] as u16
                                 + image.data[si + 1] as u16
@@ -309,6 +307,7 @@ fn draw_buffer(
                             if cov == 0 {
                                 continue;
                             }
+                            let px = base_x + col;
                             let sa = (cov as f32 / 255.0) * base_alpha;
                             let inv = 1.0 - sa;
                             let off = (dst_row + px as usize) * 4;
@@ -336,7 +335,7 @@ pub fn render_frame_pixmap(
     now_ms: u64,
 ) {
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
-    if !motion.visible || layout.panel_w <= 0.0 || layout.panel_h <= 0.0 {
+    if !motion.is_drawable(now_ms) || layout.panel_w <= 0.0 || layout.panel_h <= 0.0 {
         return;
     }
 
@@ -353,6 +352,14 @@ pub fn render_frame_pixmap(
     let panel_y = SHADOW_TOP + dy;
     let anim_w = motion.panel_w.value(now_ms).max(48.0);
     let anim_h = motion.panel_h.value(now_ms).max(32.0);
+    let panel_right = panel_x + anim_w - 2.0;
+    let panel_bottom = panel_y + anim_h - 2.0;
+    let text_clip = (
+        ((panel_x + 2.0) * scale).floor() as i32,
+        ((panel_y + 2.0) * scale).floor() as i32,
+        (panel_right * scale).ceil() as i32,
+        (panel_bottom * scale).ceil() as i32,
+    );
     let transform = Transform::from_scale(scale, scale);
 
     // 1. 柔和投影
@@ -368,7 +375,7 @@ pub fn render_frame_pixmap(
         transform,
     );
 
-    // 2. 96% 不透明圆角 Mica 面板 + 裁切遮罩
+    // 2. 96% 不透明圆角 Mica 面板（直接复用 panel_path 填充微光，零全屏 Mask 堆分配与光栅化开销）
     let Some(panel_path) = build_rounded_rect(panel_x, panel_y, anim_w, anim_h, PANEL_RADIUS) else {
         return;
     };
@@ -377,14 +384,7 @@ pub fn render_frame_pixmap(
     panel_paint.anti_alias = true;
     pixmap.fill_path(&panel_path, &panel_paint, FillRule::Winding, transform, None);
 
-    // 建立圆角面板裁切蒙版（确保 Mica 柔光与面板形变期内容不越界溢出）
-    let mut clip = Mask::new(pixmap.width(), pixmap.height());
-    if let Some(m) = clip.as_mut() {
-        m.fill_path(&panel_path, FillRule::Winding, true, transform);
-    }
-    let clip_ref = clip.as_ref();
-
-    // 左上角微妙 Mica 青蓝环境光梯度
+    // 左上角微妙 Mica 青蓝环境光梯度（天然受 panel_path 圆角路径约束）
     if let Some(shader) = RadialGradient::new(
         Point::from_xy(panel_x + anim_w * 0.12, panel_y + anim_h * 0.08),
         Point::from_xy(panel_x + anim_w * 0.12, panel_y + anim_h * 0.08),
@@ -402,7 +402,7 @@ pub fn render_frame_pixmap(
             ..Paint::default()
         };
         sheen_paint.anti_alias = true;
-        pixmap.fill_path(&panel_path, &sheen_paint, FillRule::Winding, transform, clip_ref);
+        pixmap.fill_path(&panel_path, &sheen_paint, FillRule::Winding, transform, None);
     }
 
     // 3. 顶部预编辑区与分隔线
@@ -417,6 +417,7 @@ pub fn render_frame_pixmap(
                 panel_y + pre.aux_up_y,
                 scale,
                 pal.text_muted.with_alpha_mul(alpha),
+                text_clip,
                 None,
             );
         }
@@ -430,10 +431,13 @@ pub fn render_frame_pixmap(
                 panel_y + pre.preedit_y,
                 scale,
                 pal.text_secondary.with_alpha_mul(alpha),
+                text_clip,
                 None,
             );
         }
-        if let Some(cx) = pre.caret_x {
+        if let Some(cx) = pre.caret_x
+            && panel_x + cx + 1.6 <= panel_right
+        {
             let caret_h = (pre.row_h - 8.0).max(12.0);
             if let Some(rect) = build_rounded_rect(
                 panel_x + cx,
@@ -445,10 +449,10 @@ pub fn render_frame_pixmap(
                 let mut cp = Paint::default();
                 cp.set_color(pal.primary.with_alpha_mul(alpha).to_skia());
                 cp.anti_alias = true;
-                pixmap.fill_path(&rect, &cp, FillRule::Winding, transform, clip_ref);
+                pixmap.fill_path(&rect, &cp, FillRule::Winding, transform, None);
             }
         }
-        if !layout.candidates.is_empty() {
+        if !layout.candidates.is_empty() && anim_w > 20.0 {
             let mut pb = PathBuilder::new();
             pb.move_to(panel_x + 8.0, panel_y + pre.divider_y);
             pb.line_to(panel_x + anim_w - 8.0, panel_y + pre.divider_y);
@@ -459,25 +463,27 @@ pub fn render_frame_pixmap(
                     width: 1.0,
                     ..Stroke::default()
                 };
-                pixmap.stroke_path(&line, &lp, &stroke, transform, clip_ref);
+                pixmap.stroke_path(&line, &lp, &stroke, transform, None);
             }
         }
     }
 
-    // 4. 物理滑动的高亮候选焦点胶囊 + WinUI 3 左侧 3px 青蓝竖条
+    // 4. 物理滑动的高亮候选焦点胶囊 + WinUI 3 左侧 3px 青蓝竖条（受 panel_right/panel_bottom 约束）
     if motion.pill_visible {
         let px = panel_x + motion.pill_x.value(now_ms);
         let py = panel_y + motion.pill_y.value(now_ms);
-        let pw = motion.pill_w.value(now_ms);
-        let ph = motion.pill_h.value(now_ms);
-        if pw > 4.0
-            && ph > 4.0
+        let max_pw = (panel_right - px - 2.0).max(0.0);
+        let max_ph = (panel_bottom - py - 2.0).max(0.0);
+        let pw = motion.pill_w.value(now_ms).min(max_pw);
+        let ph = motion.pill_h.value(now_ms).min(max_ph);
+        if pw > 8.0
+            && ph > 8.0
             && let Some(pill_path) = build_rounded_rect(px, py, pw, ph, PILL_RADIUS)
         {
             let mut pp = Paint::default();
             pp.set_color(pal.pill_bg.with_alpha_mul(alpha).to_skia());
             pp.anti_alias = true;
-            pixmap.fill_path(&pill_path, &pp, FillRule::Winding, transform, clip_ref);
+            pixmap.fill_path(&pill_path, &pp, FillRule::Winding, transform, None);
 
             draw_elevation_border(
                 pixmap,
@@ -506,18 +512,21 @@ pub fn render_frame_pixmap(
                 let mut bp = Paint::default();
                 bp.set_color(pal.primary.with_alpha_mul(alpha).to_skia());
                 bp.anti_alias = true;
-                pixmap.fill_path(&bar_path, &bp, FillRule::Winding, transform, clip_ref);
+                pixmap.fill_path(&bar_path, &bp, FillRule::Winding, transform, None);
             }
         }
     }
 
-    // 5. 绘制候选词（Tab 差异柔光 -> 神经下划线 -> 序号/候选/注释文字）
+    // 5. 绘制候选词（Tab 差异柔光 -> 神经下划线 -> 序号/候选/注释文字，全受面板边界裁切）
     let active_diff = motion.diff_anim.filter(|d| d.is_active(now_ms));
 
     for cand in &layout.candidates {
         let is_active = layout.cursor_index == Some(cand.index);
         let tx = panel_x + cand.text_x;
         let ty = panel_y + cand.text_y;
+        if panel_x + cand.rect.x >= panel_right || panel_y + cand.rect.y >= panel_bottom {
+            continue;
+        }
 
         // 5a. Tab 差异字青蓝柔光背景（仅作用于候选 #0）
         let diff_glyph_params = if cand.index == 0
@@ -527,18 +536,23 @@ pub fn render_frame_pixmap(
             if glow > 0.01
                 && let Some((x0, x1)) =
                     byte_range_x_span(&cand.text.buffer, diff.start_byte, diff.end_byte)
-                && let Some(glow_path) = build_rounded_rect(
-                    tx + x0 - 2.5,
-                    ty + 1.0,
-                    (x1 - x0) + 5.0,
-                    cand.text.height - 2.0,
-                    4.5,
-                )
             {
-                let mut gp = Paint::default();
-                gp.set_color(pal.diff_glow.with_alpha_mul(alpha * glow).to_skia());
-                gp.anti_alias = true;
-                pixmap.fill_path(&glow_path, &gp, FillRule::Winding, transform, clip_ref);
+                let gx0 = tx + x0 - 2.5;
+                let gx1 = (tx + x1 + 2.5).min(panel_right - 2.0);
+                if gx1 > gx0 + 2.0
+                    && let Some(glow_path) = build_rounded_rect(
+                        gx0,
+                        ty + 1.0,
+                        gx1 - gx0,
+                        cand.text.height - 2.0,
+                        4.5,
+                    )
+                {
+                    let mut gp = Paint::default();
+                    gp.set_color(pal.diff_glow.with_alpha_mul(alpha * glow).to_skia());
+                    gp.anti_alias = true;
+                    pixmap.fill_path(&glow_path, &gp, FillRule::Winding, transform, None);
+                }
             }
             Some((
                 diff.start_byte,
@@ -550,22 +564,26 @@ pub fn render_frame_pixmap(
             None
         };
 
-        // 5b. 精致圆头神经预测下划线
+        // 5b. 精致圆头神经预测下划线（受 panel_right 裁切）
         if let Some((u0, u1)) = cand.underline_x {
-            let uy = ty + cand.text.height - 1.5;
-            let mut pb = PathBuilder::new();
-            pb.move_to(tx + u0 + 0.5, uy);
-            pb.line_to(tx + u1 - 0.5, uy);
-            if let Some(upath) = pb.finish() {
-                let mut up = Paint::default();
-                up.set_color(pal.neural_underline.with_alpha_mul(alpha).to_skia());
-                up.anti_alias = true;
-                let stroke = Stroke {
-                    width: 1.5,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                };
-                pixmap.stroke_path(&upath, &up, &stroke, transform, clip_ref);
+            let ux0 = tx + u0 + 0.5;
+            let ux1 = (tx + u1 - 0.5).min(panel_right - 3.0);
+            if ux1 > ux0 + 1.0 {
+                let uy = ty + cand.text.height - 1.5;
+                let mut pb = PathBuilder::new();
+                pb.move_to(ux0, uy);
+                pb.line_to(ux1, uy);
+                if let Some(upath) = pb.finish() {
+                    let mut up = Paint::default();
+                    up.set_color(pal.neural_underline.with_alpha_mul(alpha).to_skia());
+                    up.anti_alias = true;
+                    let stroke = Stroke {
+                        width: 1.5,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&upath, &up, &stroke, transform, None);
+                }
             }
         }
 
@@ -580,6 +598,7 @@ pub fn render_frame_pixmap(
                 panel_y + cand.label_y,
                 scale,
                 (if is_active { pal.label_active } else { pal.label }).with_alpha_mul(alpha),
+                text_clip,
                 None,
             );
         }
@@ -593,6 +612,7 @@ pub fn render_frame_pixmap(
             ty,
             scale,
             (if is_active { pal.text_active } else { pal.text }).with_alpha_mul(alpha),
+            text_clip,
             diff_glyph_params,
         );
 
@@ -606,13 +626,17 @@ pub fn render_frame_pixmap(
                 panel_y + cand.comment_y,
                 scale,
                 pal.text_muted.with_alpha_mul(alpha),
+                text_clip,
                 None,
             );
         }
     }
 
-    // 6. 翻页箭头
-    if let Some(pb) = layout.prev_btn {
+    // 6. 翻页箭头（展开未到位时贴近右缘且不溢出卡片）
+    if let Some(pb) = layout.prev_btn
+        && panel_x + pb.x + pb.w <= panel_right + 1.0
+        && panel_y + pb.y + pb.h <= panel_bottom + 1.0
+    {
         draw_chevron(
             pixmap,
             panel_x + pb.x + pb.w * 0.5,
@@ -623,7 +647,10 @@ pub fn render_frame_pixmap(
             transform,
         );
     }
-    if let Some(nb) = layout.next_btn {
+    if let Some(nb) = layout.next_btn
+        && panel_x + nb.x + nb.w <= panel_right + 1.0
+        && panel_y + nb.y + nb.h <= panel_bottom + 1.0
+    {
         draw_chevron(
             pixmap,
             panel_x + nb.x + nb.w * 0.5,
@@ -636,7 +663,9 @@ pub fn render_frame_pixmap(
     }
 
     // 7. 底部 AuxDown 提示
-    if let Some(aux) = &layout.aux_down {
+    if let Some(aux) = &layout.aux_down
+        && panel_y + aux.divider_y < panel_bottom
+    {
         let mut pb = PathBuilder::new();
         pb.move_to(panel_x + 8.0, panel_y + aux.divider_y);
         pb.line_to(panel_x + anim_w - 8.0, panel_y + aux.divider_y);
@@ -647,7 +676,7 @@ pub fn render_frame_pixmap(
                 width: 1.0,
                 ..Stroke::default()
             };
-            pixmap.stroke_path(&line, &lp, &stroke, transform, clip_ref);
+            pixmap.stroke_path(&line, &lp, &stroke, transform, None);
         }
         draw_buffer(
             pixmap,
@@ -658,6 +687,7 @@ pub fn render_frame_pixmap(
             panel_y + aux.y,
             scale,
             pal.text_muted.with_alpha_mul(alpha),
+            text_clip,
             None,
         );
     }

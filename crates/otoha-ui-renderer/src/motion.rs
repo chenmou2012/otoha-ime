@@ -1,4 +1,4 @@
-//! WinUI 3 / Fluent 2 可打断动效状态机与 Tab 差异字区间计算。
+//! WinUI 3 / Fluent 2 临界阻尼物理弹簧、极速呼出/退场与 Tab 差异字状态机。
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Easing {
@@ -8,6 +8,8 @@ pub enum Easing {
     FluentSpring,
     /// 平滑衰减（用于青蓝柔光淡出）
     EaseOutQuad,
+    /// WinUI 3 极短退场加速曲线（Accelerate）
+    EaseInQuad,
 }
 
 impl Easing {
@@ -23,6 +25,7 @@ impl Easing {
             Self::FluentDecel => solve_cubic_bezier(0.1, 0.9, 0.2, 1.0, t),
             Self::FluentSpring => solve_cubic_bezier(0.16, 1.0, 0.3, 1.0, t),
             Self::EaseOutQuad => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInQuad => t * t,
         }
     }
 }
@@ -116,22 +119,112 @@ impl Tween {
         now_ms.saturating_sub(self.start_ms) < self.duration_ms
     }
 
-    /// 可打断平滑重定位：从当前实时插值位置无缝转向新目标值。
-    pub fn retarget(&mut self, new_to: f32, now_ms: u64, duration_ms: u64, easing: Easing) {
-        if (self.to - new_to).abs() < 0.25 {
-            self.to = new_to;
+    pub fn start(&mut self, from: f32, to: f32, now_ms: u64, duration_ms: u64, easing: Easing) {
+        if duration_ms == 0 || (to - from).abs() < 1e-3 {
+            self.snap(to);
             return;
         }
-        if duration_ms == 0 {
-            self.snap(new_to);
-            return;
-        }
-        let current = self.value(now_ms);
-        self.from = current;
-        self.to = new_to;
+        self.from = from;
+        self.to = to;
         self.start_ms = now_ms;
         self.duration_ms = duration_ms;
         self.easing = easing;
+    }
+}
+
+/// 解析解临界阻尼弹簧（ζ = 1.0，零过冲、速度守恒、任意 dt 数值稳定）。
+/// 连打或快速选词切换目标时保留当前动量，彻底消除贝塞尔重启带来的顿挫感。
+#[derive(Debug, Clone, Copy)]
+pub struct Spring {
+    pos: f32,
+    vel: f32,
+    target: f32,
+    omega: f32,
+    last_ms: u64,
+    active: bool,
+}
+
+impl Spring {
+    pub const fn constant(v: f32) -> Self {
+        Self {
+            pos: v,
+            vel: 0.0,
+            target: v,
+            omega: 36.0,
+            last_ms: 0,
+            active: false,
+        }
+    }
+
+    pub fn snap(&mut self, v: f32, now_ms: u64) {
+        self.pos = v;
+        self.vel = 0.0;
+        self.target = v;
+        self.last_ms = now_ms;
+        self.active = false;
+    }
+
+    /// 精确推进至 `now_ms`（同毫秒重复调用幂等，无额外误差）。
+    pub fn evaluate(&self, now_ms: u64) -> (f32, f32, bool) {
+        if !self.active {
+            return (self.target, 0.0, false);
+        }
+        let dt_ms = now_ms.saturating_sub(self.last_ms);
+        if dt_ms == 0 {
+            return (self.pos, self.vel, true);
+        }
+        if dt_ms >= 2000 {
+            return (self.target, 0.0, false);
+        }
+        let dt = (dt_ms as f32) * 0.001;
+        let w = self.omega;
+        let x0 = self.pos - self.target;
+        let v0 = self.vel;
+        let exp = (-w * dt).exp();
+        let coeff = v0 + w * x0;
+        let x = (x0 + coeff * dt) * exp;
+        let v = (v0 - coeff * w * dt) * exp;
+        if x.abs() < 0.25 && v.abs() < 4.0 {
+            (self.target, 0.0, false)
+        } else {
+            (self.target + x, v, true)
+        }
+    }
+
+    pub fn advance(&mut self, now_ms: u64) {
+        if !self.active || now_ms <= self.last_ms {
+            return;
+        }
+        let (p, v, still_active) = self.evaluate(now_ms);
+        self.pos = p;
+        self.vel = v;
+        self.active = still_active;
+        self.last_ms = now_ms;
+    }
+
+    pub fn value(&self, now_ms: u64) -> f32 {
+        self.evaluate(now_ms).0
+    }
+
+    pub fn is_active(&self, now_ms: u64) -> bool {
+        self.evaluate(now_ms).2
+    }
+
+    /// 速度守恒重定位：先将弹簧推进到 `now_ms` 继承实时位置与速度，再无缝转向 `new_target`。
+    pub fn retarget(&mut self, new_target: f32, now_ms: u64, omega: f32, immediate: bool) {
+        if immediate || omega <= 0.0 {
+            self.snap(new_target, now_ms);
+            return;
+        }
+        self.advance(now_ms);
+        if !self.active && (self.pos - new_target).abs() < 0.25 {
+            self.snap(new_target, now_ms);
+            return;
+        }
+        self.target = new_target;
+        self.omega = omega;
+        self.last_ms = now_ms;
+        self.active = true;
     }
 }
 
@@ -155,7 +248,7 @@ impl DiffSpanAnim {
             return 0.0;
         }
         let p = Easing::FluentDecel.sample(elapsed as f32 / self.lift_duration_ms as f32);
-        4.0 * (1.0 - p)
+        3.5 * (1.0 - p)
     }
 
     pub fn glyph_alpha(&self, now_ms: u64) -> f32 {
@@ -167,7 +260,7 @@ impl DiffSpanAnim {
             return 1.0;
         }
         let p = Easing::FluentDecel.sample(elapsed as f32 / self.lift_duration_ms as f32);
-        0.35 + 0.65 * p
+        0.45 + 0.55 * p
     }
 
     pub fn glow_intensity(&self, now_ms: u64) -> f32 {
@@ -238,55 +331,131 @@ pub fn compute_utf8_diff_span(prev: &str, curr: &str) -> Option<(usize, usize)> 
     }
 }
 
-pub const ENTRANCE_MS: u64 = 150;
-pub const RESIZE_MS: u64 = 140;
-pub const PILL_GLIDE_MS: u64 = 180;
-pub const DIFF_LIFT_MS: u64 = 160;
-pub const DIFF_GLOW_MS: u64 = 320;
+pub const ENTRANCE_MS: u64 = 135;
+pub const ENTRANCE_INITIAL_ALPHA: f32 = 0.35;
+pub const EXIT_MS: u64 = 75;
+pub const PANEL_SPRING_OMEGA: f32 = 38.0;
+pub const PILL_SWITCH_OMEGA: f32 = 30.0;
+pub const PILL_TYPING_OMEGA: f32 = 46.0;
+pub const DIFF_LIFT_MS: u64 = 145;
+pub const DIFF_GLOW_MS: u64 = 280;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityPhase {
+    Hidden,
+    Visible,
+    Exiting,
+}
 
 #[derive(Debug, Clone)]
 pub struct MotionState {
-    pub visible: bool,
+    pub phase: VisibilityPhase,
     pub entrance: Tween,
-    pub panel_w: Tween,
-    pub panel_h: Tween,
-    pub pill_x: Tween,
-    pub pill_y: Tween,
-    pub pill_w: Tween,
-    pub pill_h: Tween,
+    pub exit_y: Tween,
+    pub panel_w: Spring,
+    pub panel_h: Spring,
+    pub pill_x: Spring,
+    pub pill_y: Spring,
+    pub pill_w: Spring,
+    pub pill_h: Spring,
     pub pill_visible: bool,
     pub diff_anim: Option<DiffSpanAnim>,
     pub prev_top1: String,
     pub prev_preedit_len: usize,
+    pub prev_cursor_index: Option<usize>,
 }
 
 impl Default for MotionState {
     fn default() -> Self {
         Self {
-            visible: false,
+            phase: VisibilityPhase::Hidden,
             entrance: Tween::constant(0.0),
-            panel_w: Tween::constant(0.0),
-            panel_h: Tween::constant(0.0),
-            pill_x: Tween::constant(0.0),
-            pill_y: Tween::constant(0.0),
-            pill_w: Tween::constant(0.0),
-            pill_h: Tween::constant(0.0),
+            exit_y: Tween::constant(0.0),
+            panel_w: Spring::constant(0.0),
+            panel_h: Spring::constant(0.0),
+            pill_x: Spring::constant(0.0),
+            pill_y: Spring::constant(0.0),
+            pill_w: Spring::constant(0.0),
+            pill_h: Spring::constant(0.0),
             pill_visible: false,
             diff_anim: None,
             prev_top1: String::new(),
             prev_preedit_len: 0,
+            prev_cursor_index: None,
         }
     }
 }
 
 impl MotionState {
-    pub fn hide(&mut self) {
-        self.visible = false;
+    /// 是否仍处于可见或退场淡出绘制阶段。
+    pub fn is_drawable(&self, now_ms: u64) -> bool {
+        match self.phase {
+            VisibilityPhase::Hidden => false,
+            VisibilityPhase::Visible => true,
+            VisibilityPhase::Exiting => {
+                self.entrance.is_active(now_ms) && self.entrance.value(now_ms) > 0.004
+            }
+        }
+    }
+
+    pub fn is_interactive(&self) -> bool {
+        self.phase == VisibilityPhase::Visible
+    }
+
+    /// 若退场动画已结束则收敛为 Hidden。
+    pub fn sync_phase(&mut self, now_ms: u64) {
+        if self.phase == VisibilityPhase::Exiting && !self.is_drawable(now_ms) {
+            self.hide_immediate();
+        }
+    }
+
+    /// 立即隐藏（跳过退场动画，用于 suspend 切回 classicui 或退场结束收敛）。
+    pub fn hide_immediate(&mut self) {
+        self.phase = VisibilityPhase::Hidden;
         self.entrance.snap(0.0);
+        self.exit_y.snap(0.0);
         self.pill_visible = false;
         self.diff_anim = None;
         self.prev_top1.clear();
         self.prev_preedit_len = 0;
+        self.prev_cursor_index = None;
+    }
+
+    /// 启动与唤起呼应的极短微弱淡出（75ms ease-in + 3.5px 轻沉），随时可被新按键 0ms 打断。
+    pub fn begin_exit(&mut self, now_ms: u64, reduced_motion: bool) {
+        if reduced_motion || self.phase == VisibilityPhase::Hidden {
+            self.hide_immediate();
+            return;
+        }
+        if self.phase == VisibilityPhase::Exiting {
+            return;
+        }
+        let cur_alpha = self.entrance.value(now_ms).clamp(0.0, 1.0);
+        if cur_alpha <= 0.02 {
+            self.hide_immediate();
+            return;
+        }
+        let cur_y = self.entrance_offset_y(now_ms);
+        self.panel_w.advance(now_ms);
+        self.panel_h.advance(now_ms);
+        self.pill_x.advance(now_ms);
+        self.pill_y.advance(now_ms);
+        self.pill_w.advance(now_ms);
+        self.pill_h.advance(now_ms);
+        // 冻结尺寸与胶囊位置，仅做极短透明淡出与微沉
+        let pw = self.panel_w.value(now_ms);
+        let ph = self.panel_h.value(now_ms);
+        self.panel_w.snap(pw, now_ms);
+        self.panel_h.snap(ph, now_ms);
+        self.phase = VisibilityPhase::Exiting;
+        self.entrance
+            .start(cur_alpha, 0.0, now_ms, EXIT_MS, Easing::EaseInQuad);
+        self.exit_y
+            .start(cur_y, cur_y + 3.5, now_ms, EXIT_MS, Easing::EaseInQuad);
+        self.diff_anim = None;
+        self.prev_top1.clear();
+        self.prev_preedit_len = 0;
+        self.prev_cursor_index = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -295,62 +464,65 @@ impl MotionState {
         target_w: f32,
         target_h: f32,
         target_pill: Option<(f32, f32, f32, f32)>,
+        cursor_index: Option<usize>,
         preedit_len: usize,
         top1_text: Option<&str>,
         now_ms: u64,
         reduced_motion: bool,
     ) {
-        let was_visible = self.visible;
-        self.visible = true;
+        let prev_phase = self.phase;
+        self.phase = VisibilityPhase::Visible;
 
-        if !was_visible {
-            // 首次呼出：尺寸与胶囊直接落位，只做整体呼出上浮 + 淡入
-            self.panel_w.snap(target_w);
-            self.panel_h.snap(target_h);
+        if prev_phase != VisibilityPhase::Visible {
+            // 首次呼出或打断极速退场：尺寸与胶囊直接落位，首帧即达 35% 透明度（不交白卷）
+            self.panel_w.snap(target_w, now_ms);
+            self.panel_h.snap(target_h, now_ms);
             if let Some((px, py, pw, ph)) = target_pill {
-                self.pill_x.snap(px);
-                self.pill_y.snap(py);
-                self.pill_w.snap(pw);
-                self.pill_h.snap(ph);
+                self.pill_x.snap(px, now_ms);
+                self.pill_y.snap(py, now_ms);
+                self.pill_w.snap(pw, now_ms);
+                self.pill_h.snap(ph, now_ms);
                 self.pill_visible = true;
             } else {
                 self.pill_visible = false;
             }
+            self.exit_y.snap(0.0);
             if reduced_motion {
                 self.entrance.snap(1.0);
             } else {
-                self.entrance = Tween {
-                    from: 0.0,
-                    to: 1.0,
-                    start_ms: now_ms,
-                    duration_ms: ENTRANCE_MS,
-                    easing: Easing::FluentDecel,
+                let start_alpha = if prev_phase == VisibilityPhase::Exiting {
+                    self.entrance.value(now_ms).max(ENTRANCE_INITIAL_ALPHA)
+                } else {
+                    ENTRANCE_INITIAL_ALPHA
                 };
+                self.entrance
+                    .start(start_alpha, 1.0, now_ms, ENTRANCE_MS, Easing::FluentDecel);
             }
             self.diff_anim = None;
         } else {
-            // 持续显示期间：平滑形变 + 焦点胶囊跟随
-            let resize_dur = if reduced_motion { 0 } else { RESIZE_MS };
+            // 持续显示期间：速度守恒临界阻尼弹簧平滑形变
             self.panel_w
-                .retarget(target_w, now_ms, resize_dur, Easing::FluentSpring);
+                .retarget(target_w, now_ms, PANEL_SPRING_OMEGA, reduced_motion);
             self.panel_h
-                .retarget(target_h, now_ms, resize_dur, Easing::FluentSpring);
+                .retarget(target_h, now_ms, PANEL_SPRING_OMEGA, reduced_motion);
 
             if let Some((px, py, pw, ph)) = target_pill {
                 if !self.pill_visible || reduced_motion {
-                    self.pill_x.snap(px);
-                    self.pill_y.snap(py);
-                    self.pill_w.snap(pw);
-                    self.pill_h.snap(ph);
+                    self.pill_x.snap(px, now_ms);
+                    self.pill_y.snap(py, now_ms);
+                    self.pill_w.snap(pw, now_ms);
+                    self.pill_h.snap(ph, now_ms);
                 } else {
-                    self.pill_x
-                        .retarget(px, now_ms, PILL_GLIDE_MS, Easing::FluentSpring);
-                    self.pill_y
-                        .retarget(py, now_ms, PILL_GLIDE_MS, Easing::FluentSpring);
-                    self.pill_w
-                        .retarget(pw, now_ms, PILL_GLIDE_MS, Easing::FluentSpring);
-                    self.pill_h
-                        .retarget(ph, now_ms, PILL_GLIDE_MS, Easing::FluentSpring);
+                    // 选词切换用舒展弹簧，连打仅词长变化用更紧致的阻尼防止拖尾
+                    let pill_omega = if cursor_index != self.prev_cursor_index {
+                        PILL_SWITCH_OMEGA
+                    } else {
+                        PILL_TYPING_OMEGA
+                    };
+                    self.pill_x.retarget(px, now_ms, pill_omega, false);
+                    self.pill_y.retarget(py, now_ms, pill_omega, false);
+                    self.pill_w.retarget(pw, now_ms, pill_omega, false);
+                    self.pill_h.retarget(ph, now_ms, pill_omega, false);
                 }
                 self.pill_visible = true;
             } else {
@@ -378,6 +550,7 @@ impl MotionState {
             }
         }
 
+        self.prev_cursor_index = cursor_index;
         self.prev_preedit_len = preedit_len;
         self.prev_top1.clear();
         if let Some(t) = top1_text {
@@ -386,25 +559,40 @@ impl MotionState {
     }
 
     pub fn needs_next_frame(&self, now_ms: u64) -> bool {
-        if !self.visible {
-            return false;
+        match self.phase {
+            VisibilityPhase::Hidden => false,
+            VisibilityPhase::Exiting => self.is_drawable(now_ms),
+            VisibilityPhase::Visible => {
+                self.entrance.is_active(now_ms)
+                    || self.panel_w.is_active(now_ms)
+                    || self.panel_h.is_active(now_ms)
+                    || (self.pill_visible
+                        && (self.pill_x.is_active(now_ms)
+                            || self.pill_y.is_active(now_ms)
+                            || self.pill_w.is_active(now_ms)
+                            || self.pill_h.is_active(now_ms)))
+                    || self.diff_anim.is_some_and(|d| d.is_active(now_ms))
+            }
         }
-        self.entrance.is_active(now_ms)
-            || self.panel_w.is_active(now_ms)
-            || self.panel_h.is_active(now_ms)
-            || (self.pill_visible
-                && (self.pill_x.is_active(now_ms)
-                    || self.pill_y.is_active(now_ms)
-                    || self.pill_w.is_active(now_ms)
-                    || self.pill_h.is_active(now_ms)))
-            || self.diff_anim.is_some_and(|d| d.is_active(now_ms))
     }
 
     pub fn entrance_alpha(&self, now_ms: u64) -> f32 {
+        if self.phase == VisibilityPhase::Hidden {
+            return 0.0;
+        }
         self.entrance.value(now_ms).clamp(0.0, 1.0)
     }
 
     pub fn entrance_offset_y(&self, now_ms: u64) -> f32 {
-        6.0 * (1.0 - self.entrance.value(now_ms).clamp(0.0, 1.0))
+        match self.phase {
+            VisibilityPhase::Hidden => 0.0,
+            VisibilityPhase::Exiting => self.exit_y.value(now_ms),
+            VisibilityPhase::Visible => {
+                let a = self.entrance.value(now_ms).clamp(0.0, 1.0);
+                let norm = ((a - ENTRANCE_INITIAL_ALPHA) / (1.0 - ENTRANCE_INITIAL_ALPHA))
+                    .clamp(0.0, 1.0);
+                4.5 * (1.0 - norm)
+            }
+        }
     }
 }

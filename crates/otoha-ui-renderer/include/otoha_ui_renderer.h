@@ -82,6 +82,9 @@ void otoha_ui_update_snapshot(OtohaUiRenderer *ui,
                               const OtohaUiSnapshotInput *snap,
                               uint64_t now_ms);
 
+/** 立即隐藏并清空动效状态（跳过退场淡出，用于挂起切回经典 UI）。 */
+void otoha_ui_reset_immediate(OtohaUiRenderer *ui);
+
 /** 测算当前时刻的窗口逻辑尺寸、物理缓冲尺寸及是否还需下一帧。 */
 OtohaUiFrameMetrics otoha_ui_measure(OtohaUiRenderer *ui, uint64_t now_ms);
 

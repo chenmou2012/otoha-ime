@@ -257,7 +257,10 @@ void OtohaUI::resume() {
 void OtohaUI::suspend() {
   suspended_ = true;
   last_ic_.unwatch();
-  pushSnapshotFromInputContext(nullptr, 1.0f);
+  last_display_.clear();
+  if (renderer_) {
+    otoha_ui_reset_immediate(renderer_);
+  }
   hideAllBackends();
   FCITX_INFO() << "otohaui: Fluent 2 animated candidate UI suspended";
 #ifdef OTOHA_UI_ENABLE_NOTIFICATIONITEM
@@ -296,7 +299,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
     OtohaUiSnapshotInput empty{};
     empty.visible = 0;
     otoha_ui_update_snapshot(renderer_, &empty, now_ms);
-    return false;
+    return otoha_ui_measure(renderer_, now_ms).visible != 0;
   }
 
   const auto& panel = ic->inputPanel();
@@ -376,7 +379,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
   snap.visible = visible ? 1 : 0;
 
   otoha_ui_update_snapshot(renderer_, &snap, now_ms);
-  return visible;
+  return otoha_ui_measure(renderer_, now_ms).visible != 0;
 }
 
 void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContext* ic) {
@@ -386,6 +389,7 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
 
   reloadStudioPrefsIfChanged(false);
   if (!settings_.enabled) {
+    if (renderer_) otoha_ui_reset_immediate(renderer_);
     hideAllBackends();
     notifyAvailabilityChanged();
     return;
@@ -393,13 +397,33 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
 
   if (!ic) {
     last_ic_.unwatch();
-    pushSnapshotFromInputContext(nullptr, 1.0f);
+    const bool still_drawing = pushSnapshotFromInputContext(nullptr, 1.0f);
+    if (!still_drawing) {
+      hideAllBackends();
+      return;
+    }
+    // 失焦触发 75ms 极短淡出时沿原显示后端把退场帧播完并自动收尾销毁
+    if (!last_display_.empty()) {
+#ifdef OTOHA_UI_ENABLE_WAYLAND
+      if (wayland_ && wayland_->supportsDisplay(last_display_)) {
+        wayland_->present(last_display_, true);
+        return;
+      }
+#endif
+#ifdef OTOHA_UI_ENABLE_XCB
+      if (xcb_ && xcb_->supportsDisplay(last_display_)) {
+        xcb_->present(last_display_, nullptr, true);
+        return;
+      }
+#endif
+    }
     hideAllBackends();
     return;
   }
 
   last_ic_ = ic->watch();
   const std::string display = ic->display();
+  last_display_ = display;
 
 #ifdef OTOHA_UI_ENABLE_WAYLAND
   if (wayland_ && wayland_->supportsDisplay(display)) {

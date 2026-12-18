@@ -119,6 +119,14 @@ impl OtohaUiRenderer {
         }
     }
 
+    /// 立即重置隐藏（跳过 75ms 退场淡出，用于 suspend 切换回 classicui 或销毁前清理）。
+    pub fn reset_immediate(&mut self) {
+        self.snapshot = PanelSnapshot::default();
+        self.layout = PanelLayout::empty();
+        self.motion.hide_immediate();
+        self.layout_dirty = false;
+    }
+
     pub fn update_snapshot(&mut self, snap: PanelSnapshot, now_ms: u64) {
         let has_content = snap.visible
             && (!snap.candidates.is_empty()
@@ -128,9 +136,14 @@ impl OtohaUiRenderer {
 
         if !has_content {
             self.snapshot = PanelSnapshot::default();
-            self.layout = PanelLayout::empty();
-            self.motion.hide();
             self.layout_dirty = false;
+            if self.config.reduced_motion || self.layout.panel_w <= 0.0 || self.layout.panel_h <= 0.0 {
+                self.layout = PanelLayout::empty();
+                self.motion.hide_immediate();
+            } else {
+                // 保留上一帧 layout 进行 75ms 极短淡出，与唤起呼应且随时可 0ms 打断
+                self.motion.begin_exit(now_ms, false);
+            }
             return;
         }
 
@@ -146,6 +159,7 @@ impl OtohaUiRenderer {
             self.layout.panel_w,
             self.layout.panel_h,
             self.layout.active_pill_rect(),
+            self.layout.cursor_index,
             preedit_len,
             top1,
             now_ms,
@@ -158,13 +172,17 @@ impl OtohaUiRenderer {
         if self.layout_dirty && self.snapshot.visible {
             self.rebuild_layout(now_ms);
         }
-        if !self.motion.visible || self.layout.panel_w <= 0.0 || self.layout.panel_h <= 0.0 {
+        self.motion.sync_phase(now_ms);
+        if !self.motion.is_drawable(now_ms) || self.layout.panel_w <= 0.0 || self.layout.panel_h <= 0.0 {
+            if !self.motion.is_drawable(now_ms) && !self.snapshot.visible {
+                self.layout = PanelLayout::empty();
+            }
             return OtohaUiFrameMetrics::default();
         }
         let cur_w = self.motion.panel_w.value(now_ms).max(self.layout.panel_w);
         let cur_h = self.motion.panel_h.value(now_ms).max(self.layout.panel_h);
         let logical_w = (cur_w + SHADOW_LEFT + SHADOW_RIGHT).ceil().max(1.0) as u32;
-        let logical_h = (cur_h + SHADOW_TOP + SHADOW_BOTTOM + 6.0).ceil().max(1.0) as u32;
+        let logical_h = (cur_h + SHADOW_TOP + SHADOW_BOTTOM + 8.0).ceil().max(1.0) as u32;
         let scale = self.config.scale_factor.clamp(0.75, 4.0);
         let buffer_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
         let buffer_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
@@ -217,7 +235,8 @@ impl OtohaUiRenderer {
         if self.layout_dirty && self.snapshot.visible {
             self.rebuild_layout(now_ms);
         }
-        if !self.motion.visible || width == 0 || height == 0 {
+        self.motion.sync_phase(now_ms);
+        if !self.motion.is_drawable(now_ms) || width == 0 || height == 0 {
             dst.fill(0);
             return false;
         }
@@ -244,7 +263,7 @@ impl OtohaUiRenderer {
     }
 
     pub fn hit_test(&self, logical_x: f32, logical_y: f32) -> i32 {
-        if !self.motion.visible {
+        if !self.motion.is_interactive() {
             return -1;
         }
         self.layout.hit_test(logical_x, logical_y)
@@ -374,6 +393,16 @@ pub unsafe extern "C" fn otoha_ui_update_snapshot(
 /// # Safety
 /// `ui` 必须有效或为 NULL。
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn otoha_ui_reset_immediate(ui: *mut OtohaUiRenderer) {
+    if !ui.is_null() {
+        // SAFETY: 非空指针。
+        unsafe { (&mut *ui).reset_immediate() };
+    }
+}
+
+/// # Safety
+/// `ui` 必须有效或为 NULL。
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn otoha_ui_measure(
     ui: *mut OtohaUiRenderer,
     now_ms: u64,
@@ -493,6 +522,31 @@ mod tests {
             has_next_page: true,
             visible: true,
         }
+    }
+
+    #[test]
+    fn entrance_first_frame_visible_and_exit_fade_interruptible() {
+        let mut ui = OtohaUiRenderer::new();
+        ui.update_snapshot(sample_snapshot("今天天气真不错", "神经", 0), 1000);
+        // 首帧 t=1000 必须立即有可见像素（alpha >= 0.35，不交白卷）
+        let m0 = ui.measure(1000);
+        assert_eq!(m0.visible, 1);
+        let p0 = ui.render_rgba(1000).expect("first frame must render");
+        assert!(p0.data().iter().skip(3).step_by(4).any(|&a| a >= 60));
+
+        // 正常关闭进入 75ms 极短退场：中途可见但不可命中点击，结束后自动归零
+        ui.update_snapshot(PanelSnapshot::default(), 1300);
+        assert_eq!(ui.measure(1330).visible, 1);
+        assert_eq!(ui.hit_test(40.0, 40.0), -1);
+        assert_eq!(ui.measure(1385).visible, 0);
+
+        // 退场中途 0ms 打断重开立即切回可见
+        ui.update_snapshot(sample_snapshot("今天", "", 0), 2000);
+        ui.update_snapshot(PanelSnapshot::default(), 2100);
+        assert_eq!(ui.measure(2120).visible, 1);
+        ui.update_snapshot(sample_snapshot("明天", "", 0), 2125);
+        assert_eq!(ui.measure(2125).visible, 1);
+        assert!(ui.motion.is_interactive());
     }
 
     #[test]

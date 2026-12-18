@@ -89,6 +89,8 @@ struct WaylandDisplayState {
 
   ShmBufferSlot slots[2];
   float scale_factor = 1.0f;
+  uint32_t alloc_logical_w = 0;
+  uint32_t alloc_logical_h = 0;
   bool mapped = false;
   bool pending_redraw = false;
   bool pointer_inside = false;
@@ -340,9 +342,36 @@ void WaylandDisplayState::renderAndCommit() {
   pending_redraw = false;
   chosen->owner = this;
 
-  const uint32_t stride = m.buffer_w * 4u;
-  const size_t need_bytes = static_cast<size_t>(stride) * m.buffer_h;
-  if (chosen->width != m.buffer_w || chosen->height != m.buffer_h || !chosen->buffer) {
+  // 会话内高水位分桶 SHM 尺寸（只增不缩，右侧/底侧保持全透明，隐藏时 destroySurface 重置），
+  // 消除连续打字与面板收缩动画期间的逐帧 memfd/mmap 重建与 KWin 表面几何抖动。
+  auto roundBucket = [](uint32_t v, uint32_t min_v, uint32_t step) -> uint32_t {
+    const uint32_t base = std::max(v, min_v);
+    return ((base + step - 1u) / step) * step;
+  };
+  uint32_t target_lw = roundBucket(m.logical_w, 256u, 64u);
+  uint32_t target_lh = roundBucket(m.logical_h, 72u, 32u);
+  if (mapped) {
+    target_lw = std::max(target_lw, alloc_logical_w);
+    target_lh = std::max(target_lh, alloc_logical_h);
+  }
+  alloc_logical_w = target_lw;
+  alloc_logical_h = target_lh;
+
+  uint32_t target_bw = 0;
+  uint32_t target_bh = 0;
+  if (viewport) {
+    const float sc = std::clamp(scale_factor, 0.75f, 4.0f);
+    target_bw = std::max(m.buffer_w, static_cast<uint32_t>(std::ceil(alloc_logical_w * sc)));
+    target_bh = std::max(m.buffer_h, static_cast<uint32_t>(std::ceil(alloc_logical_h * sc)));
+  } else {
+    const uint32_t int_scale = static_cast<uint32_t>(std::max(1l, std::lround(scale_factor)));
+    target_bw = std::max(m.buffer_w, alloc_logical_w * int_scale);
+    target_bh = std::max(m.buffer_h, alloc_logical_h * int_scale);
+  }
+
+  const uint32_t stride = target_bw * 4u;
+  const size_t need_bytes = static_cast<size_t>(stride) * target_bh;
+  if (chosen->width != target_bw || chosen->height != target_bh || !chosen->buffer) {
     chosen->destroy();
     int fd = createAnonymousShmFd(need_bytes);
     if (fd < 0) return;
@@ -357,8 +386,8 @@ void WaylandDisplayState::renderAndCommit() {
       ::munmap(mem, need_bytes);
       return;
     }
-    wl_buffer* buf = wl_shm_pool_create_buffer(pool, 0, static_cast<int32_t>(m.buffer_w),
-                                               static_cast<int32_t>(m.buffer_h),
+    wl_buffer* buf = wl_shm_pool_create_buffer(pool, 0, static_cast<int32_t>(target_bw),
+                                               static_cast<int32_t>(target_bh),
                                                static_cast<int32_t>(stride),
                                                WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
@@ -370,18 +399,19 @@ void WaylandDisplayState::renderAndCommit() {
     chosen->buffer = buf;
     chosen->data = static_cast<uint8_t*>(mem);
     chosen->size_bytes = need_bytes;
-    chosen->width = m.buffer_w;
-    chosen->height = m.buffer_h;
+    chosen->width = target_bw;
+    chosen->height = target_bh;
     chosen->stride = stride;
   }
 
+  std::memset(chosen->data, 0, chosen->size_bytes);
   const bool needs_more = otoha_ui_render_bgra(parent->renderer(), now_ms, chosen->data,
-                                               chosen->width, chosen->height, chosen->stride);
+                                               m.buffer_w, m.buffer_h, chosen->stride);
 
   if (viewport) {
     wl_surface_set_buffer_scale(surface, 1);
-    wp_viewport_set_destination(viewport, static_cast<int32_t>(m.logical_w),
-                                static_cast<int32_t>(m.logical_h));
+    wp_viewport_set_destination(viewport, static_cast<int32_t>(alloc_logical_w),
+                                static_cast<int32_t>(alloc_logical_h));
   } else {
     const int32_t int_scale = std::max(1, static_cast<int32_t>(std::lround(scale_factor)));
     wl_surface_set_buffer_scale(surface, int_scale);
@@ -424,6 +454,8 @@ void WaylandDisplayState::destroySurface() {
     surface = nullptr;
   }
   mapped = false;
+  alloc_logical_w = 0;
+  alloc_logical_h = 0;
 }
 
 void WaylandDisplayState::destroyAll() {

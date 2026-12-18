@@ -82,6 +82,7 @@ class OtohaUI final : public fcitx::UserInterface {
   bool suspended_ = true;
   bool last_layout_vertical_ = false;
   std::string studio_prefs_path_;
+  std::string last_display_;
   std::time_t studio_prefs_mtime_ = 0;
   bool studio_prefs_exists_ = false;
 
