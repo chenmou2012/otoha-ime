@@ -43,8 +43,8 @@ jobs:
         run: |
           cargo test --locked --workspace --lib --bins --tests
           cargo clippy --locked --all-targets --workspace -- -D warnings
-      - name: Build otoha-runtime & otoha-session for Swift IMK checks
-        run: cargo build --locked -p otoha-runtime -p otoha-session
+      - name: Build otoha-runtime, otoha-session & otoha-ui-renderer for Swift IMK checks
+        run: cargo build --locked -p otoha-runtime -p otoha-session -p otoha-ui-renderer
       - name: Compile Swift InputMethodKit frontend
         run: |
           SDK_PATH="$(xcrun --show-sdk-path)"
@@ -53,8 +53,9 @@ jobs:
             -swift-version 5 \
             -target "${SWIFT_ARCH}-apple-macos13.0" \
             -sdk "$SDK_PATH" \
-            -import-objc-header crates/otoha-session/include/otoha_session.h \
+            -import-objc-header frontends/macos/Sources/OtohaBridge.h \
             -framework Cocoa \
+            -framework QuartzCore \
             -framework InputMethodKit \
             -framework Carbon \
             frontends/macos/Sources/OtohaTypes.swift \
@@ -66,6 +67,7 @@ jobs:
             frontends/macos/Sources/OtohaPanelAndTelemetry.swift \
             frontends/macos/Sources/main.swift \
             target/debug/libotoha_session.a \
+            target/debug/libotoha_ui_renderer.a \
             -o "$RUNNER_TEMP/Otoha-macOS-CI"
       - name: Compile & run macOS Swift IPC smoke test
         run: |

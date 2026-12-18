@@ -709,8 +709,8 @@ onBeforeUnmount(() => {
                         notify(
                           patch.enabled !== undefined
                             ? patch.enabled
-                              ? '已启用 Fluent 2 流畅候选框（KDE Wayland / X11 即时生效）'
-                              : '已切回 Fcitx5 经典静态 UI'
+                              ? '已启用 Fluent 2 流畅候选框（即时生效）'
+                              : '已切回经典静态候选框'
                             : '流畅候选框偏好已保存并同步',
                         ),
                       )

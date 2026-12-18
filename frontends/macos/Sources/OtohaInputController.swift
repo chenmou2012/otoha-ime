@@ -84,6 +84,21 @@ final class OtohaInputController: IMKInputController {
             }
             self.selectCandidate(at: index, client: c)
         }
+        shared.panel.onPageTurn = { [weak self] delta in
+            guard let self = self, let c = self.activeClient ?? self.client() else {
+                return
+            }
+            let pageSize = max(3, min(self.shared.config.candidatePageSize, 9))
+            if delta < 0, self.pageStart > 0 {
+                self.pageStart = max(0, self.pageStart - pageSize)
+                self.highlightedIndex = self.pageStart
+                self.renderPanel(client: c)
+            } else if delta > 0, self.pageStart + pageSize < self.candidates.count {
+                self.pageStart += pageSize
+                self.highlightedIndex = self.pageStart
+                self.renderPanel(client: c)
+            }
+        }
         _ = shared.ensureSynced(forcePoll: true)
         let appId = clientBundleId(client)
         syncPrivacy(sensitive: isSensitiveInput(), excluded: isExcludedApp(appId))
@@ -113,7 +128,7 @@ final class OtohaInputController: IMKInputController {
         appHadInput = false
         pendingEarlySwitch = 0
         resetQuotes()
-        clearSession(client: client, sendClear: true)
+        clearSession(client: client, sendClear: true, immediateHide: true)
         super.deactivateServer(sender)
     }
 
@@ -427,7 +442,12 @@ final class OtohaInputController: IMKInputController {
         return (false, "")
     }
 
-    func clearSession(client: (any IMKTextInput)?, sendClear: Bool, clearMarked: Bool = true) {
+    func clearSession(
+        client: (any IMKTextInput)?,
+        sendClear: Bool,
+        clearMarked: Bool = true,
+        immediateHide: Bool = false
+    ) {
         // 退格或前向删除清空 raw 后，ctxFrozen/candidates/confirmed 仍残留上一轮状态，需一并判定以通知后端清理会话缓存。
         let hadActiveSession = !raw.isEmpty || ctxFrozen || !candidates.isEmpty || !confirmed.isEmpty
         clearCompositionState()
@@ -442,7 +462,7 @@ final class OtohaInputController: IMKInputController {
             clearMarkedText(client: client)
         }
         if shared.activeController === self || shared.activeController == nil {
-            shared.panel.hide()
+            shared.panel.hide(immediate: immediateHide)
         }
     }
 

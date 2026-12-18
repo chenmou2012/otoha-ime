@@ -4,6 +4,7 @@
 
 import AppKit
 import Foundation
+import QuartzCore
 
 struct CandidatePanelSnapshot {
     let preeditConfirmed: String
@@ -20,17 +21,195 @@ struct CandidatePanelSnapshot {
     let readonlyNotice: Bool
 }
 
-final class CandidatePanelController {
-    private let panel: NSPanel
-    private let contentView: CandidateContentView
-
-    var onSelectIndex: ((Int) -> Void)? {
-        didSet { contentView.onSelectIndex = onSelectIndex }
+/// 从 `~/.config/otoha/studio_ui.json` 读取的 Fluent 2 候选框偏好（与 Otoha Studio 热同步）。
+private struct FluentUiSettings {
+    enum ThemePref {
+        case auto
+        case dark
+        case light
     }
 
+    var enabled: Bool = true
+    var themePref: ThemePref = .auto
+    var studioThemeLight: Bool? = nil
+    var fontSizePx: Float = 17.5
+    var reducedMotion: Bool = false
+
+    func resolvedTheme() -> UInt8 {
+        switch themePref {
+        case .dark:
+            return UInt8(OTOHA_UI_THEME_DARK.rawValue)
+        case .light:
+            return UInt8(OTOHA_UI_THEME_LIGHT.rawValue)
+        case .auto:
+            if let light = studioThemeLight {
+                return light ? UInt8(OTOHA_UI_THEME_LIGHT.rawValue) : UInt8(OTOHA_UI_THEME_DARK.rawValue)
+            }
+            let isDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? UInt8(OTOHA_UI_THEME_DARK.rawValue) : UInt8(OTOHA_UI_THEME_LIGHT.rawValue)
+        }
+    }
+}
+
+/// 轻量 `stat()` 监听 `studio_ui.json` 变更，实现在 Otoha Studio 修改配色/字号/开关后即时生效。
+private final class FluentUiPrefsWatcher {
+    private let path: String
+    private var lastStatCheck: TimeInterval = 0
+    private var lastExists: Bool = false
+    private var lastMtimeSec: Int = 0
+    private var lastMtimeNsec: Int = 0
+    private(set) var settings = FluentUiSettings()
+
     init() {
-        let view = CandidateContentView(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
-        self.contentView = view
+        let env = ProcessInfo.processInfo.environment
+        if let xdg = env["XDG_CONFIG_HOME"], !xdg.isEmpty {
+            self.path = "\(xdg)/otoha/studio_ui.json"
+        } else {
+            let home = env["HOME"] ?? NSHomeDirectory()
+            self.path = "\(home)/.config/otoha/studio_ui.json"
+        }
+        reloadIfChanged(force: true)
+    }
+
+    func reloadIfChanged(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && now - lastStatCheck < 1.0 {
+            return
+        }
+        lastStatCheck = now
+
+        var st = stat()
+        let exists = stat(path, &st) == 0
+        if !exists {
+            if force || lastExists {
+                lastExists = false
+                lastMtimeSec = 0
+                lastMtimeNsec = 0
+                settings = FluentUiSettings()
+            }
+            return
+        }
+        let mSec = st.st_mtimespec.tv_sec
+        let mNsec = st.st_mtimespec.tv_nsec
+        if !force && lastExists && mSec == lastMtimeSec && mNsec == lastMtimeNsec {
+            return
+        }
+        lastExists = true
+        lastMtimeSec = mSec
+        lastMtimeNsec = mNsec
+
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return
+        }
+
+        var next = FluentUiSettings()
+        if let theme = obj["theme"] as? String {
+            if theme == "light" {
+                next.studioThemeLight = true
+            } else if theme == "dark" {
+                next.studioThemeLight = false
+            }
+        }
+        if let en = obj["fcitx5_fluent_ui_enabled"] as? Bool {
+            next.enabled = en
+        }
+        if let pref = obj["fcitx5_fluent_ui_theme"] as? String {
+            if pref == "dark" {
+                next.themePref = .dark
+            } else if pref == "light" {
+                next.themePref = .light
+            } else {
+                next.themePref = .auto
+            }
+        }
+        if let fs = obj["fcitx5_fluent_ui_font_size"] as? NSNumber {
+            let v = fs.floatValue
+            if v.isFinite {
+                next.fontSizePx = min(28.0, max(11.0, v))
+            }
+        }
+        if let rm = obj["fcitx5_fluent_ui_reduced_motion"] as? Bool {
+            next.reducedMotion = rm
+        }
+        settings = next
+    }
+}
+
+/// 纯 Rust Fluent 2 光栅化帧呈现视图：通过 `CALayer.contents` 直接绘制预乘 BGRA8888 图像，并转发命中测试。
+private final class FluentCandidateView: NSView {
+    var onHitTest: ((Float, Float) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.contentsGravity = .resize
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override var isOpaque: Bool { false }
+
+    func present(image: CGImage, scaleFactor: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = scaleFactor
+        layer?.contents = image
+        CATransaction.commit()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        // CoreGraphics/AppKit 视图默认左下角为原点，转换为渲染器使用的左上角逻辑坐标
+        let lx = Float(pt.x)
+        let ly = Float(bounds.height - pt.y)
+        onHitTest?(lx, ly)
+    }
+}
+
+final class CandidatePanelController {
+    private let panel: NSPanel
+    private let classicView: CandidateContentView
+    private let fluentView: FluentCandidateView
+    private let prefsWatcher = FluentUiPrefsWatcher()
+
+    /// 纯 Rust `otoha-ui-renderer` 实例指针（主线程独占访问；启动期在后台预热初始化避免阻塞首键）。
+    private var fluentRenderer: OpaquePointer?
+    private var usingFluentView: Bool = false
+    private var frameTimer: DispatchSourceTimer?
+    private var bgraBuffer: [UInt8] = []
+    private var lastAnchorRect: NSRect = .zero
+    private var lastScaleFactor: CGFloat = 2.0
+    private var lastPageStart: Int = 0
+    private var lastReadonlyNotice: Bool = false
+    private var fadingOut: Bool = false
+
+    /// macOS AppKit 为 72 DPI 逻辑点，而渲染器按 96 DPI 逻辑像素设计；
+    /// 乘以 0.82 光学比例使默认 17.5 落在 ~14.35 pt，并直接以物理分辨率光栅化保持 Retina 1:1 锐利。
+    private static let macOpticalScale: CGFloat = 0.82
+
+    private static let fluentColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let fluentBitmapInfo = CGBitmapInfo(
+        rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    )
+
+    var onSelectIndex: ((Int) -> Void)? {
+        didSet { classicView.onSelectIndex = onSelectIndex }
+    }
+
+    /// 点击 Fluent 2 候选框翻页箭头时回调：`-1` 表示上一页，`+1` 表示下一页。
+    var onPageTurn: ((Int) -> Void)?
+
+    init() {
+        let classic = CandidateContentView(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
+        let fluent = FluentCandidateView(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
+        self.classicView = classic
+        self.fluentView = fluent
 
         let p = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 64),
@@ -47,20 +226,330 @@ final class CandidatePanelController {
         p.ignoresMouseEvents = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         p.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
-        p.contentView = view
+        p.contentView = classic
         self.panel = p
+
+        fluent.onHitTest = { [weak self] lx, ly in
+            self?.handleFluentClick(logicalX: lx, logicalY: ly)
+        }
+
+        // 后台预热系统字体扫描与渲染器实例，完成后移交主线程独占持有
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ptr = otoha_ui_new()
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    if let p = ptr {
+                        otoha_ui_free(p)
+                    }
+                    return
+                }
+                self.fluentRenderer = ptr
+            }
+        }
+    }
+
+    deinit {
+        stopFrameTimer()
+        if let renderer = fluentRenderer {
+            otoha_ui_free(renderer)
+            fluentRenderer = nil
+        }
+    }
+
+    private static func monotonicNowMs() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds / 1_000_000
+    }
+
+    private func switchViewMode(fluent: Bool) {
+        guard usingFluentView != fluent else { return }
+        usingFluentView = fluent
+        if fluent {
+            // Fluent 渲染器内部自带 Mica 柔和投影，关闭系统窗口阴影防止双重重影
+            panel.hasShadow = false
+            panel.contentView = fluentView
+        } else {
+            stopFrameTimer()
+            fadingOut = false
+            if let r = fluentRenderer {
+                otoha_ui_reset_immediate(r)
+            }
+            panel.hasShadow = true
+            panel.contentView = classicView
+        }
     }
 
     func update(snapshot: CandidatePanelSnapshot, anchorRect: NSRect) {
-        let size = contentView.update(snapshot: snapshot)
-        let origin = computeOrigin(panelSize: size, anchorRect: anchorRect)
+        prefsWatcher.reloadIfChanged(force: false)
+        let shouldUseFluent = (fluentRenderer != nil) && prefsWatcher.settings.enabled && !snapshot.vertical
+        if shouldUseFluent, let renderer = fluentRenderer {
+            switchViewMode(fluent: true)
+            updateFluent(renderer: renderer, snapshot: snapshot, anchorRect: anchorRect)
+            return
+        }
+
+        switchViewMode(fluent: false)
+        let size = classicView.update(snapshot: snapshot)
+        let origin = computeOrigin(panelSize: size, anchorRect: anchorRect, anchorOffsetX: 0, anchorOffsetY: 0, shadowBottom: 0)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.orderFrontRegardless()
     }
 
-    func hide() {
+    func hide(immediate: Bool = false) {
+        if usingFluentView, let renderer = fluentRenderer {
+            if immediate || !panel.isVisible || prefsWatcher.settings.reducedMotion {
+                stopFrameTimer()
+                fadingOut = false
+                otoha_ui_reset_immediate(renderer)
+                if panel.isVisible {
+                    panel.orderOut(nil)
+                }
+                return
+            }
+            if fadingOut {
+                return
+            }
+            fadingOut = true
+            let nowMs = Self.monotonicNowMs()
+            var empty = OtohaUiSnapshotInput()
+            empty.preedit_cursor = -1
+            empty.cursor_index = -1
+            empty.visible = 0
+            otoha_ui_update_snapshot(renderer, &empty, nowMs)
+            renderFluentFrame(renderer: renderer, nowMs: nowMs, freezePosition: true)
+            return
+        }
+
+        stopFrameTimer()
+        fadingOut = false
         if panel.isVisible {
             panel.orderOut(nil)
+        }
+    }
+
+    private func updateFluent(renderer: OpaquePointer, snapshot: CandidatePanelSnapshot, anchorRect: NSRect) {
+        fadingOut = false
+        lastAnchorRect = anchorRect
+        lastPageStart = snapshot.pageStart
+        lastReadonlyNotice = snapshot.readonlyNotice
+
+        let targetScreen = Self.bestScreen(for: anchorRect)
+        let backingScale = max(1.0, min(4.0, targetScreen?.backingScaleFactor ?? 2.0))
+        lastScaleFactor = backingScale
+
+        let renderScale = Float(max(0.75, min(4.0, backingScale * Self.macOpticalScale)))
+        var cfg = OtohaUiConfig(
+            theme: prefsWatcher.settings.resolvedTheme(),
+            reduced_motion: prefsWatcher.settings.reducedMotion ? 1 : 0,
+            font_size_px: prefsWatcher.settings.fontSizePx,
+            scale_factor: renderScale
+        )
+        otoha_ui_set_config(renderer, &cfg)
+
+        // 将全部 UTF-8 字符串紧凑写入单一连续内存区，保证 C FFI 指针生命周期安全且无嵌套闭包开销
+        var arena: [UInt8] = []
+        arena.reserveCapacity(512)
+        func appendUtf8(_ s: String) -> (Int, Int) {
+            let start = arena.count
+            arena.append(contentsOf: s.utf8)
+            return (start, arena.count - start)
+        }
+
+        let preeditText = snapshot.showPreeditBar ? (snapshot.preeditConfirmed + snapshot.preeditTail) : ""
+        let preeditSpan = appendUtf8(preeditText)
+        let preeditCursor: Int32 = snapshot.showPreeditBar
+            ? Int32(snapshot.preeditConfirmed.utf8.count + snapshot.preeditCursorUtf8)
+            : -1
+        let auxUpSpan = appendUtf8("")
+        let auxDownSpan = appendUtf8("")
+
+        let end = min(snapshot.candidates.count, snapshot.pageStart + snapshot.pageSize)
+        let slice = snapshot.pageStart < end ? Array(snapshot.candidates[snapshot.pageStart..<end]) : []
+
+        struct SpanCand {
+            let label: (Int, Int)
+            let text: (Int, Int)
+            let comment: (Int, Int)
+            let ulEnd: Int
+        }
+        var spanCands: [SpanCand] = []
+        spanCands.reserveCapacity(slice.count)
+        for (offset, cand) in slice.enumerated() {
+            let labelStr = snapshot.readonlyNotice ? "" : "\(offset + 1)"
+            let ulEnd = snapshot.showUnderline ? cand.underlineBytes : 0
+            spanCands.append(SpanCand(
+                label: appendUtf8(labelStr),
+                text: appendUtf8(cand.text),
+                comment: appendUtf8(cand.comment),
+                ulEnd: ulEnd
+            ))
+        }
+
+        // 确保 arena 非空，使 withUnsafeBufferPointer 始终提供有效非空基址
+        if arena.isEmpty {
+            arena.append(0)
+        }
+
+        let relCursor: Int32
+        if snapshot.readonlyNotice || slice.isEmpty {
+            relCursor = -1
+        } else {
+            let rel = snapshot.highlightedIndex - snapshot.pageStart
+            relCursor = (rel >= 0 && rel < slice.count) ? Int32(rel) : -1
+        }
+        let hasPrev: UInt8 = (!snapshot.readonlyNotice && snapshot.pageStart > 0) ? 1 : 0
+        let hasNext: UInt8 = (!snapshot.readonlyNotice && snapshot.pageStart + snapshot.pageSize < snapshot.totalCount) ? 1 : 0
+        let hasContent = !preeditText.isEmpty || !slice.isEmpty
+        let nowMs = Self.monotonicNowMs()
+
+        arena.withUnsafeBufferPointer { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            let charBase = UnsafeRawPointer(base).assumingMemoryBound(to: CChar.self)
+            let ffiCands: [OtohaUiCandidateInput] = spanCands.map { sc in
+                OtohaUiCandidateInput(
+                    label_ptr: sc.label.1 > 0 ? charBase.advanced(by: sc.label.0) : nil,
+                    label_len: sc.label.1,
+                    text_ptr: sc.text.1 > 0 ? charBase.advanced(by: sc.text.0) : nil,
+                    text_len: sc.text.1,
+                    comment_ptr: sc.comment.1 > 0 ? charBase.advanced(by: sc.comment.0) : nil,
+                    comment_len: sc.comment.1,
+                    underline_start: 0,
+                    underline_end: sc.ulEnd
+                )
+            }
+            ffiCands.withUnsafeBufferPointer { candsBuf in
+                var snap = OtohaUiSnapshotInput(
+                    preedit_ptr: preeditSpan.1 > 0 ? charBase.advanced(by: preeditSpan.0) : nil,
+                    preedit_len: preeditSpan.1,
+                    preedit_cursor: preeditSpan.1 > 0 ? preeditCursor : -1,
+                    aux_up_ptr: auxUpSpan.1 > 0 ? charBase.advanced(by: auxUpSpan.0) : nil,
+                    aux_up_len: auxUpSpan.1,
+                    aux_down_ptr: auxDownSpan.1 > 0 ? charBase.advanced(by: auxDownSpan.0) : nil,
+                    aux_down_len: auxDownSpan.1,
+                    candidates: candsBuf.isEmpty ? nil : candsBuf.baseAddress,
+                    candidate_count: candsBuf.count,
+                    cursor_index: relCursor,
+                    has_prev_page: hasPrev,
+                    has_next_page: hasNext,
+                    visible: hasContent ? 1 : 0
+                )
+                otoha_ui_update_snapshot(renderer, &snap, nowMs)
+            }
+        }
+
+        renderFluentFrame(renderer: renderer, nowMs: nowMs, freezePosition: false)
+    }
+
+    private func renderFluentFrame(renderer: OpaquePointer, nowMs: UInt64, freezePosition: Bool) {
+        let metrics = otoha_ui_measure(renderer, nowMs)
+        if metrics.visible == 0 || metrics.buffer_w == 0 || metrics.buffer_h == 0 {
+            stopFrameTimer()
+            fadingOut = false
+            if panel.isVisible {
+                panel.orderOut(nil)
+            }
+            return
+        }
+
+        let bufW = Int(metrics.buffer_w)
+        let bufH = Int(metrics.buffer_h)
+        let stride = bufW * 4
+        let byteCount = stride * bufH
+        if bgraBuffer.count < byteCount {
+            bgraBuffer = [UInt8](repeating: 0, count: byteCount)
+        }
+
+        var needsNext = false
+        let image: CGImage? = bgraBuffer.withUnsafeMutableBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return nil }
+            needsNext = otoha_ui_render_bgra(
+                renderer,
+                nowMs,
+                base,
+                metrics.buffer_w,
+                metrics.buffer_h,
+                UInt32(stride)
+            )
+            let data = Data(bytes: base, count: byteCount) as CFData
+            guard let provider = CGDataProvider(data: data) else { return nil }
+            return CGImage(
+                width: bufW,
+                height: bufH,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: stride,
+                space: Self.fluentColorSpace,
+                bitmapInfo: Self.fluentBitmapInfo,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+            )
+        }
+
+        if let cgImg = image {
+            // 直接用物理缓冲尺寸除以 backingScaleFactor，确保 Retina 1:1 物理像素对齐无重采样模糊
+            let displaySize = NSSize(
+                width: CGFloat(bufW) / lastScaleFactor,
+                height: CGFloat(bufH) / lastScaleFactor
+            )
+            if !freezePosition || !panel.isVisible {
+                let origin = computeOrigin(
+                    panelSize: displaySize,
+                    anchorRect: lastAnchorRect,
+                    anchorOffsetX: CGFloat(metrics.anchor_offset_x) * Self.macOpticalScale,
+                    anchorOffsetY: CGFloat(metrics.anchor_offset_y) * Self.macOpticalScale,
+                    shadowBottom: 18.0 * Self.macOpticalScale
+                )
+                let nextFrame = NSRect(origin: origin, size: displaySize)
+                if panel.frame != nextFrame {
+                    panel.setFrame(nextFrame, display: false)
+                    fluentView.frame = NSRect(origin: .zero, size: displaySize)
+                }
+            }
+            fluentView.present(image: cgImg, scaleFactor: lastScaleFactor)
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
+        }
+
+        if needsNext || metrics.needs_next_frame != 0 {
+            ensureFrameTimerRunning()
+        } else {
+            stopFrameTimer()
+        }
+    }
+
+    private func ensureFrameTimerRunning() {
+        guard frameTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        // 8ms 帧间隔平滑适配 60Hz 与 120Hz ProMotion 屏幕，动效收敛后自动停止
+        timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.usingFluentView, let renderer = self.fluentRenderer else {
+                self?.stopFrameTimer()
+                return
+            }
+            self.renderFluentFrame(renderer: renderer, nowMs: Self.monotonicNowMs(), freezePosition: self.fadingOut)
+        }
+        frameTimer = timer
+        timer.resume()
+    }
+
+    private func stopFrameTimer() {
+        frameTimer?.cancel()
+        frameTimer = nil
+    }
+
+    private func handleFluentClick(logicalX: Float, logicalY: Float) {
+        guard !lastReadonlyNotice, let renderer = fluentRenderer else { return }
+        let invScale = Float(1.0 / Self.macOpticalScale)
+        let hit = otoha_ui_hit_test(renderer, logicalX * invScale, logicalY * invScale)
+        if hit >= 0 {
+            onSelectIndex?(lastPageStart + Int(hit))
+        } else if hit == -2 {
+            onPageTurn?(-1)
+        } else if hit == -3 {
+            onPageTurn?(1)
         }
     }
 
@@ -95,8 +584,14 @@ final class CandidatePanelController {
         return NSScreen.main ?? screens.first
     }
 
-    /// 根据宿主光标矩形与所在屏幕边界计算候选窗最佳位置，避免溢出屏幕边缘。
-    private func computeOrigin(panelSize: NSSize, anchorRect: NSRect) -> NSPoint {
+    /// 根据宿主光标矩形、阴影外边距与所在屏幕边界计算候选窗最佳位置，避免卡片主体溢出屏幕边缘。
+    private func computeOrigin(
+        panelSize: NSSize,
+        anchorRect: NSRect,
+        anchorOffsetX: CGFloat,
+        anchorOffsetY: CGFloat,
+        shadowBottom: CGFloat
+    ) -> NSPoint {
         let targetScreen = Self.bestScreen(for: anchorRect)
         let visible = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
@@ -109,27 +604,32 @@ final class CandidatePanelController {
             x = visible.midX - panelSize.width / 2
             y = visible.midY - panelSize.height / 2
         } else {
-            x = anchorRect.minX
-            // 默认置于光标下方；若下方空间不足则翻转至光标上方。
-            let belowY = anchorRect.minY - panelSize.height - gap
-            if belowY >= visible.minY + margin {
+            x = anchorRect.minX - anchorOffsetX
+            // 默认置于光标下方（卡片主体顶边对齐光标底边 - gap）；若下方空间不足则翻转至光标上方。
+            let belowY = anchorRect.minY - gap - (panelSize.height - anchorOffsetY)
+            if belowY + shadowBottom >= visible.minY + margin {
                 y = belowY
             } else {
-                y = anchorRect.maxY + gap
+                y = anchorRect.maxY + gap - shadowBottom
             }
         }
 
-        if x + panelSize.width > visible.maxX - margin {
-            x = visible.maxX - panelSize.width - margin
+        let maxX = visible.maxX - margin - (panelSize.width - anchorOffsetX)
+        let minX = visible.minX + margin - anchorOffsetX
+        if x > maxX {
+            x = maxX
         }
-        if x < visible.minX + margin {
-            x = visible.minX + margin
+        if x < minX {
+            x = minX
         }
-        if y + panelSize.height > visible.maxY - margin {
-            y = visible.maxY - panelSize.height - margin
+
+        let maxY = visible.maxY - margin - (panelSize.height - anchorOffsetY)
+        let minY = visible.minY + margin - shadowBottom
+        if y > maxY {
+            y = maxY
         }
-        if y < visible.minY + margin {
-            y = visible.minY + margin
+        if y < minY {
+            y = minY
         }
 
         return NSPoint(x: floor(x), y: floor(y))

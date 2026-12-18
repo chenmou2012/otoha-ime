@@ -30,7 +30,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "[1/5] 编译 otoha-runtime、otoha-session 与控制面 otohactl（release）..."
+echo "[1/5] 编译 otoha-runtime、otoha-session、otoha-ui-renderer 与控制面 otohactl（release）..."
 KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
 RT_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://api.otoha.madoromi.dev}"
 RT_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
@@ -42,7 +42,7 @@ OTOHA_UPDATE_PGP_KEYS_JSON="$RT_PGP_KEYS" \
 OTOHA_UPDATE_PUBKEYS_JSON="${OTOHA_UPDATE_PUBKEYS_JSON:-}" \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-session
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-session -p otoha-ui-renderer
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
@@ -104,8 +104,9 @@ swiftc \
   -swift-version 5 \
   -target "${SWIFT_ARCH}-apple-macos${MACOSX_DEPLOYMENT_TARGET}" \
   -sdk "$SDK_PATH" \
-  -import-objc-header "$ROOT/crates/otoha-session/include/otoha_session.h" \
+  -import-objc-header "$MACOS_DIR/Sources/OtohaBridge.h" \
   -framework Cocoa \
+  -framework QuartzCore \
   -framework InputMethodKit \
   -framework Carbon \
   "$MACOS_DIR/Sources/OtohaTypes.swift" \
@@ -117,6 +118,7 @@ swiftc \
   "$MACOS_DIR/Sources/OtohaPanelAndTelemetry.swift" \
   "$MACOS_DIR/Sources/main.swift" \
   "$ROOT/target/release/libotoha_session.a" \
+  "$ROOT/target/release/libotoha_ui_renderer.a" \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"
 
