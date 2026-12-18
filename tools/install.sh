@@ -8,7 +8,7 @@
 # 许可证：GPL-3.0-or-later
 set -eu
 
-OTOHA_DEFAULT_VERSION="0.5.0-rc.1"
+OTOHA_DEFAULT_VERSION="0.5.0-rc.2"
 OTOHA_DEFAULT_MODEL_ID="otoha-v2-flash-1217-w4dec-i8"
 OTOHA_DEFAULT_MODEL_FILENAME="otoha-v2-flash-1217-w4dec-i8.omp"
 OTOHA_DEFAULT_MODEL_URL="https://dl.otoha.madoromi.dev/models/otoha-v2-flash-1217-w4dec-i8.omp"
@@ -46,7 +46,7 @@ Otoha 音羽输入法安装程序（Linux Fcitx5）
 
 选项：
   -y, --yes              跳过交互确认（通过管道执行时默认启用）
-  --version <ver>        指定安装版本号（默认：0.5.0-rc.1）
+  --version <ver>        指定安装版本号（默认：0.5.0-rc.2）
   --no-sudo              Linux 纯用户态安装（将 libotoha.so 放在 ~/.otoha/fcitx5 并写 environment.d）
   --offline              纯离线模式（安装基础模型，关闭守护进程后台自动联网追新）
   --offline-dir <dir>    从本地目录读取离线归档与 .omp 基础模型包，不访问网络

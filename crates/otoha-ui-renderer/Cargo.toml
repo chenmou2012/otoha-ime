@@ -1,6 +1,6 @@
 [package]
 name = "otoha-ui-renderer"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 纯 Rust Fluent 2 候选框动效、排版与光栅化渲染静态库（零网络依赖、C99 ABI）"

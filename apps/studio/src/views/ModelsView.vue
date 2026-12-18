@@ -216,7 +216,7 @@ function trackLabel(track: string): string {
 }
 
 function isOnlineModelCompatible(m: ModelReleaseEntry): boolean {
-  const rt = props.runtimeVersion || props.updaterState?.app_version || "0.5.0-rc.1";
+  const rt = props.runtimeVersion || props.updaterState?.app_version || "0.5.0-rc.2";
   if (compareSemver(rt, m.min_runtime_version) < 0) return false;
   if (m.max_runtime_version && compareSemver(rt, m.max_runtime_version) > 0) return false;
   return true;

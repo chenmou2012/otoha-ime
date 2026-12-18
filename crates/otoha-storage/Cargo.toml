@@ -1,6 +1,6 @@
 [package]
 name = "otoha-storage"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法零网络本地持久化库（配置、SQLite 习惯学习与统计、用户短语、OpenPGP 诊断采集与每模型 SAE 补丁管理）"

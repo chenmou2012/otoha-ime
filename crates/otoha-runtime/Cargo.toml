@@ -1,6 +1,6 @@
 [package]
 name = "otoha-runtime"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 统一本地推理、持久化存储与内建 6h 更新轮询守护进程"

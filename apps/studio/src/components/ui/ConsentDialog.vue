@@ -152,7 +152,7 @@ function submitOffline() {
   "client_id": "&lt;本地可重置随机 UUID&gt;",
   "os": "linux",
   "arch": "x86_64 | aarch64",
-  "app_version": "0.5.0-rc.1",
+  "app_version": "0.5.0-rc.2",
   "model_id": "otoha-v2-flash-1217-w4dec-i8",
   "channel": "stable"
 }</pre>

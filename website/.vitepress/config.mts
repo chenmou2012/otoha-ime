@@ -68,15 +68,15 @@ export default defineConfig({
       { text: "模型与评测", link: "/models/benchmarks", activeMatch: "^/models/" },
       { text: "开发者", link: "/spec/architecture", activeMatch: "^/(spec|security)/" },
       {
-        text: "v0.5.0-rc.1",
+        text: "v0.5.0-rc.2",
         items: [
           {
             text: "更新日志（Changelog）",
             link: "/changelog",
           },
           {
-            text: "GitHub Release v0.5.0-rc.1",
-            link: `${GITHUB_URL}/releases/tag/v0.5.0-rc.1`,
+            text: "GitHub Release v0.5.0-rc.2",
+            link: `${GITHUB_URL}/releases/tag/v0.5.0-rc.2`,
           },
           {
             text: "线上签名更新目录",

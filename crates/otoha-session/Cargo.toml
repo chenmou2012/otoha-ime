@@ -1,6 +1,6 @@
 [package]
 name = "otoha-session"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 跨平台前端共享纯计算规则与会话核心（零 IO、零外部依赖、C ABI 静态库）"

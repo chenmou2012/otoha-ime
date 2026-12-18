@@ -1,6 +1,6 @@
 [package]
 name = "otoha-rt"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法纯本地核心推理库（零网络、零异步、零 IPC、零 SQLite、零 ORT，纯 Rust SIMD OMP v2.0）"

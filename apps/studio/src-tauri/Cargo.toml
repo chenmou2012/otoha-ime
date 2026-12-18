@@ -1,6 +1,6 @@
 [package]
 name = "otoha-studio"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法可选 Linux 图形控制面板（零网络依赖，直连 otoha-runtime Unix Socket）"

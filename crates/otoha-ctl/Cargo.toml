@@ -1,6 +1,6 @@
 [package]
 name = "otoha-ctl"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 音羽输入法薄型命令行控制壳（直连本地 Unix Socket 守护进程 + Linux systemd --user 托管，零网络依赖）"

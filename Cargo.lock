@@ -3337,7 +3337,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "otoha-ctl"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-protocol"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-rt"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-runtime"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3403,11 +3403,11 @@ dependencies = [
 
 [[package]]
 name = "otoha-session"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 
 [[package]]
 name = "otoha-storage"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3426,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-studio"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "otoha-protocol",
@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-ui-renderer"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "cosmic-text",
  "png 0.17.16",
@@ -3448,7 +3448,7 @@ dependencies = [
 
 [[package]]
 name = "otoha-updater"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

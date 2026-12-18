@@ -1,6 +1,6 @@
 [package]
 name = "otoha-updater"
-version = "0.5.0-rc.1"
+version = "0.5.0-rc.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Otoha 签名更新目录校验、多镜像下载、Linux 原子热升级与 6h 后台轮询服务（全工作区唯一含网络依赖的 crate）"

@@ -35,7 +35,7 @@ import type {
   UpdaterStateSnapshot,
 } from "../types/updater";
 
-const PREVIEW_VERSION = "0.5.0-rc.1";
+const PREVIEW_VERSION = "0.5.0-rc.2";
 
 const FLYPY_KEYMAP: KeyCapMeta[] = [
   { key: "q", initial: "q", finals: ["iu"] },
