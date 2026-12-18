@@ -3,7 +3,7 @@
 //! 许可证：GPL-3.0-or-later
 
 use crate::ctl;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::{
     App, AppHandle, Emitter, Manager,
@@ -41,7 +41,9 @@ pub(crate) fn show_main_window(app: &AppHandle) {
 
 pub(crate) fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        if win.is_visible().unwrap_or(false) {
+        let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
+        if visible && !minimized {
             let _ = win.hide();
         } else {
             show_main_window(app);
@@ -284,17 +286,12 @@ pub(crate) fn sync_tray(app: &AppHandle) {
     }
 }
 
-fn spawn_toggle_bool_config(app: &AppHandle, field: &'static str, default_val: bool) {
+fn spawn_toggle_bool_config(app: &AppHandle, field: &'static str) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let cur = if let Ok(st) = ctl::rpc(json!({"type": "status"}), Duration::from_secs(2)).await
-            && let Some(val) = st[field].as_bool()
+        if let Ok(st) = ctl::rpc(json!({"type": "status"}), Duration::from_secs(2)).await
+            && let Some(cur_val) = st[field].as_bool()
         {
-            Some(val)
-        } else {
-            Some(default_val)
-        };
-        if let Some(cur_val) = cur {
             let mut patch = serde_json::Map::new();
             patch.insert(field.to_owned(), json!(!cur_val));
             let _ = ctl::rpc(
@@ -326,10 +323,10 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             let _ = app.emit("otoha-open-tab", "updates");
         }
         "quit" => app.exit(0),
-        "toggle_privacy" => spawn_toggle_bool_config(app, "privacy_mode", false),
-        "toggle_enabled" => spawn_toggle_bool_config(app, "enabled", true),
-        "toggle_partial" => spawn_toggle_bool_config(app, "partial_completion_enabled", true),
-        "toggle_trad" => spawn_toggle_bool_config(app, "traditional_chinese", false),
+        "toggle_privacy" => spawn_toggle_bool_config(app, "privacy_mode"),
+        "toggle_enabled" => spawn_toggle_bool_config(app, "enabled"),
+        "toggle_partial" => spawn_toggle_bool_config(app, "partial_completion_enabled"),
+        "toggle_trad" => spawn_toggle_bool_config(app, "traditional_chinese"),
         other if other.starts_with(SCHEME_PREFIX) => {
             let sid = other[SCHEME_PREFIX.len()..].to_owned();
             let handle = app.clone();
@@ -404,5 +401,3 @@ pub(crate) fn setup_tray(app: &App) -> tauri::Result<()> {
 
     Ok(())
 }
-
-use serde_json::Value;

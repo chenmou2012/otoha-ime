@@ -10,6 +10,7 @@ defineProps<{
   hasUpdatesBadge: boolean;
   online: boolean;
   saving: boolean;
+  studioVersion: string;
   status: StatusPayload | null;
   config: RuntimeConfig | null;
 }>();
@@ -37,10 +38,10 @@ const emit = defineEmits<{
       <span
         v-else
         class="text-xs font-bold text-primary"
-        :title="`Otoha 音羽 ${status?.runtime_version ? 'v' + status.runtime_version : 'v0.4'}`"
+        :title="`Otoha 音羽 v${status?.runtime_version || studioVersion}`"
       >音</span>
       <span v-if="!collapsed" class="mono-num text-[11px] text-text-muted">
-        {{ status?.runtime_version ? `v${status.runtime_version}` : "v0.4" }}
+        v{{ status?.runtime_version || studioVersion }}
       </span>
     </div>
 

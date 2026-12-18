@@ -19,6 +19,7 @@ import DisclosureSection from "../components/ui/DisclosureSection.vue";
 import SegmentedControl from "../components/ui/SegmentedControl.vue";
 import ToggleSwitch from "../components/ui/ToggleSwitch.vue";
 import { INFERENCE_CENTER_TITLE } from "../composables/navigation";
+import { compareSemver } from "../utils/semver";
 import type {
   InstalledLexiconPack,
   InstalledRulePack,
@@ -215,46 +216,6 @@ function trackLabel(track: string): string {
   return track;
 }
 
-function splitSemverParts(raw: string): { core: number[]; pre: string[] } {
-  const withoutBuild = raw.trim().split("+", 1)[0] ?? "";
-  const dashIdx = withoutBuild.indexOf("-");
-  const coreStr = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
-  const preStr = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : "";
-  const core = coreStr.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pre = preStr ? preStr.split(".") : [];
-  return { core, pre };
-}
-
-function compareSemver(a: string, b: string): number {
-  const va = splitSemverParts(a);
-  const vb = splitSemverParts(b);
-  for (let i = 0; i < 3; i++) {
-    const diff = (va.core[i] ?? 0) - (vb.core[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  if (va.pre.length === 0 && vb.pre.length > 0) return 1;
-  if (va.pre.length > 0 && vb.pre.length === 0) return -1;
-  const len = Math.max(va.pre.length, vb.pre.length);
-  for (let i = 0; i < len; i++) {
-    const ia = va.pre[i];
-    const ib = vb.pre[i];
-    if (ia === undefined) return -1;
-    if (ib === undefined) return 1;
-    const na = /^\d+$/.test(ia) ? Number.parseInt(ia, 10) : null;
-    const nb = /^\d+$/.test(ib) ? Number.parseInt(ib, 10) : null;
-    if (na !== null && nb !== null) {
-      if (na !== nb) return na - nb;
-    } else if (na !== null) {
-      return -1;
-    } else if (nb !== null) {
-      return 1;
-    } else if (ia !== ib) {
-      return ia < ib ? -1 : 1;
-    }
-  }
-  return 0;
-}
-
 function isOnlineModelCompatible(m: ModelReleaseEntry): boolean {
   const rt = props.runtimeVersion || props.updaterState?.app_version || "0.5.0-rc.1";
   if (compareSemver(rt, m.min_runtime_version) < 0) return false;
@@ -408,7 +369,7 @@ function openInstalledWithSae() {
           <button
             v-if="updaterState?.settings.pinned_model_id"
             type="button"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="inline-flex items-center gap-1.5 rounded-[6px] border border-primary/45 bg-primary-bg px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
             @click="emit('unpin-model')"
           >
@@ -522,7 +483,7 @@ function openInstalledWithSae() {
             <button
               v-if="updaterState?.settings.update_check_enabled"
               type="button"
-              :disabled="Boolean(checkingUpdates) || updaterState.checking || saving"
+              :disabled="!online || Boolean(checkingUpdates) || updaterState.checking || saving"
               class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
               @click="emit('check-updates')"
             >

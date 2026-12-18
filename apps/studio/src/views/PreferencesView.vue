@@ -63,6 +63,7 @@ const emit = defineEmits<{
         :app-modes="appModes"
         :loading-app-modes="loadingAppModes"
         :saving="saving"
+        :online="online"
         @patch-config="(p) => emit('patch-config', p)"
         @clear-learning="(inc) => emit('clear-learning', inc)"
         @open-learned-tab="emit('open-learned-tab')"

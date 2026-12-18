@@ -17,6 +17,7 @@ const props = defineProps<{
   appModes?: AppModeEntry[];
   loadingAppModes?: boolean;
   saving: boolean;
+  online: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -93,7 +94,7 @@ function confirmClearLearning() {
         </div>
         <ToggleSwitch
           :model-value="config.privacy_mode"
-          :disabled="saving"
+          :disabled="!online || saving"
           label="隐私模式（严格无痕 ZDR）"
           @update:model-value="(v) => emit('patch-config', { privacy_mode: v })"
         />
@@ -119,7 +120,7 @@ function confirmClearLearning() {
         </div>
         <ToggleSwitch
           :model-value="config.learning_enabled"
-          :disabled="saving || config.privacy_mode"
+          :disabled="!online || saving || config.privacy_mode"
           label="本地用户输入习惯学习"
           @update:model-value="(v) => emit('patch-config', { learning_enabled: v })"
         />
@@ -142,7 +143,7 @@ function confirmClearLearning() {
         </div>
         <ToggleSwitch
           :model-value="config.context_disambiguation_enabled ?? true"
-          :disabled="saving || config.privacy_mode"
+          :disabled="!online || saving || config.privacy_mode"
           label="模型前文语境消歧"
           @update:model-value="(v) => emit('patch-config', { context_disambiguation_enabled: v })"
         />
@@ -153,6 +154,7 @@ function confirmClearLearning() {
         :app-modes="appModes"
         :loading-app-modes="loadingAppModes"
         :saving="saving"
+        :online="online"
         @patch-config="(p) => emit('patch-config', p)"
         @refresh-app-modes="emit('refresh-app-modes')"
         @set-app-mode="(a, m) => emit('set-app-mode', a, m)"
@@ -176,7 +178,7 @@ function confirmClearLearning() {
           </button>
           <button
             type="button"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="inline-flex items-center gap-1.5 rounded-[6px] border border-error/45 bg-error-bg px-3 py-1.5 text-xs font-semibold text-error hover:bg-error/15 disabled:opacity-45"
             @click="openClearModal"
           >
@@ -234,7 +236,7 @@ function confirmClearLearning() {
             </button>
             <button
               type="button"
-              :disabled="saving"
+              :disabled="!online || saving"
               class="inline-flex items-center gap-1.5 rounded-[6px] bg-error px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:opacity-90 disabled:opacity-45"
               @click="confirmClearLearning"
             >

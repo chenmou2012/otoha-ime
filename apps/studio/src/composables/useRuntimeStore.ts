@@ -24,8 +24,13 @@ import type {
   UserPhrase,
 } from "../types/runtime";
 
-export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boolean>) {
+export function useRuntimeStore(
+  notify: (msg: string) => void,
+  saving: Ref<boolean>,
+  onClearProgress?: () => void,
+) {
   const online = ref(false);
+  const studioVersion = ref("");
   const status = ref<StatusPayload | null>(null);
   const config = ref<RuntimeConfig | null>(null);
   const schemes = ref<SchemeMeta[]>([]);
@@ -77,6 +82,9 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
 
   function applySnapshot(snap: StudioSnapshotPayload) {
     online.value = Boolean(snap.runtime_online);
+    if (snap.studio_version) {
+      studioVersion.value = snap.studio_version;
+    }
     status.value = snap.status ?? null;
     if (snap.config?.config) {
       config.value = snap.config.config;
@@ -110,12 +118,16 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     }
   }
 
-  async function fetchUnifiedSnapshot(): Promise<StudioSnapshotPayload | null> {
-    if (snapshotInFlight) {
+  async function fetchUnifiedSnapshot(force = false): Promise<StudioSnapshotPayload | null> {
+    if (!force && snapshotInFlight) {
       return snapshotInFlight;
     }
+    if (force) {
+      bumpSnapshotEpoch();
+    }
     const startEpoch = snapshotEpoch;
-    const task = (async () => {
+    let task: Promise<StudioSnapshotPayload | null> | null = null;
+    task = (async () => {
       try {
         const snap = await api.getStudioSnapshot();
         if (startEpoch === snapshotEpoch) {
@@ -129,7 +141,9 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
         }
         return null;
       } finally {
-        snapshotInFlight = null;
+        if (snapshotInFlight === task) {
+          snapshotInFlight = null;
+        }
       }
     })();
     snapshotInFlight = task;
@@ -205,6 +219,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   let lastLearnedQuery = "";
 
   async function refreshLearnedEntries(query?: string, limit = 100, offset = 0) {
+    if (!online.value) return;
     const effectiveQuery = query !== undefined ? query : lastLearnedQuery;
     lastLearnedQuery = effectiveQuery;
     const seq = ++learnedReqSeq;
@@ -282,6 +297,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   }
 
   async function refreshAppModes() {
+    if (!online.value) return;
     loadingAppModes.value = true;
     try {
       const res = await api.listAppModes();
@@ -339,6 +355,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   }
 
   async function refreshTraceStatus() {
+    if (!online.value) return;
     loadingTrace.value = true;
     try {
       const res = await api.getTraceStatus();
@@ -549,6 +566,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     } catch (e) {
       notify(`下载安装词库包失败：${String(e)}`);
     } finally {
+      onClearProgress?.();
       saving.value = false;
     }
   }
@@ -557,24 +575,37 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     if (lexiconIds.length === 0) return;
     saving.value = true;
     const installed: string[] = [];
+    let failedMsg: string | null = null;
     try {
       for (const lexiconId of lexiconIds) {
         const res = await api.downloadLexiconPack(lexiconId, true);
         if (!res.ok) {
-          notify(res.error || `安装推荐词库包 ${lexiconId} 失败`);
+          failedMsg = res.error || `安装推荐词库包 ${lexiconId} 失败`;
           break;
         }
         installed.push(res.lexicon_id ?? lexiconId);
       }
-      if (installed.length > 0) {
-        await refreshCore();
-        await refreshExtensionPacks();
-        notify(`已按推荐优先级安装并启用：${installed.join("、")}`);
-      }
     } catch (e) {
-      notify(`安装推荐词库组合失败：${String(e)}`);
+      failedMsg = `安装推荐词库组合失败：${String(e)}`;
     } finally {
-      saving.value = false;
+      onClearProgress?.();
+      try {
+        if (installed.length > 0) {
+          await refreshCore();
+          await refreshExtensionPacks();
+        }
+      } finally {
+        saving.value = false;
+      }
+    }
+    if (failedMsg) {
+      notify(
+        installed.length > 0
+          ? `已安装 ${installed.join("、")}，但后续失败：${failedMsg}`
+          : failedMsg,
+      );
+    } else if (installed.length > 0) {
+      notify(`已按推荐优先级安装并启用：${installed.join("、")}`);
     }
   }
 
@@ -630,6 +661,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
     } catch (e) {
       notify(`下载安装规则包失败：${String(e)}`);
     } finally {
+      onClearProgress?.();
       saving.value = false;
     }
   }
@@ -900,14 +932,19 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
   }
 
   async function handleResetStats() {
+    saving.value = true;
     try {
       const res = await api.resetStats();
       if (res.ok) {
         await refreshStats();
         notify("本地统计数据已清空");
+      } else {
+        notify("清空本地统计数据失败");
       }
     } catch (e) {
       notify(`清空失败：${String(e)}`);
+    } finally {
+      saving.value = false;
     }
   }
 
@@ -943,6 +980,7 @@ export function useRuntimeStore(notify: (msg: string) => void, saving: Ref<boole
 
   return {
     online,
+    studioVersion,
     status,
     config,
     schemes,

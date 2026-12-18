@@ -29,6 +29,7 @@ const props = defineProps<{
   telemetryPreview: HeartbeatPayload | null;
   checking: boolean;
   saving: boolean;
+  online: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -128,7 +129,7 @@ async function copyText(id: string, text: string) {
 }
 
 function saveCustomEndpoint() {
-  if (props.saving) return;
+  if (!props.online || props.saving) return;
   emit("patch-settings", { custom_endpoint: endpointInput.value.trim() });
 }
 </script>
@@ -144,7 +145,7 @@ function saveCustomEndpoint() {
       </div>
       <button
         type="button"
-        :disabled="isChecking || saving || !state?.settings.update_check_enabled"
+        :disabled="!online || isChecking || saving || !state?.settings.update_check_enabled"
         class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
         @click="emit('check-now')"
       >
@@ -222,7 +223,7 @@ function saveCustomEndpoint() {
                 !(stagedApp && stagedApp.version === preferredApp.version)
               "
               type="button"
-              :disabled="saving || Boolean(state.busy_task)"
+              :disabled="!online || saving || Boolean(state.busy_task)"
               class="inline-flex items-center gap-1.5 rounded-[6px] bg-primary px-3.5 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
               @click="emit('download-app', preferredApp.version)"
             >
@@ -251,7 +252,7 @@ function saveCustomEndpoint() {
           </div>
           <button
             type="button"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="rounded-[6px] bg-primary px-3 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
             @click="emit('apply-app-update', stagedApp.version)"
           >
@@ -337,7 +338,7 @@ function saveCustomEndpoint() {
             </div>
             <ToggleSwitch
               :model-value="state.settings.update_check_enabled"
-              :disabled="saving"
+              :disabled="!online || saving"
               label="联网检查更新与公告"
               @update:model-value="(v) => emit('patch-settings', { update_check_enabled: v })"
             />
@@ -350,7 +351,7 @@ function saveCustomEndpoint() {
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_update_model"
-              :disabled="saving || !state.settings.update_check_enabled"
+              :disabled="!online || saving || !state.settings.update_check_enabled"
               label="自动更新推荐模型"
               @update:model-value="(v) => emit('patch-settings', { auto_update_model: v })"
             />
@@ -363,7 +364,7 @@ function saveCustomEndpoint() {
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_update_packs"
-              :disabled="saving || !state.settings.update_check_enabled"
+              :disabled="!online || saving || !state.settings.update_check_enabled"
               label="自动更新已安装的官方词库与规则包"
               @update:model-value="(v) => emit('patch-settings', { auto_update_packs: v })"
             />
@@ -385,7 +386,7 @@ function saveCustomEndpoint() {
             <SegmentedControl
               :model-value="state.settings.model_update_scope"
               :options="SCOPE_OPTIONS"
-              :disabled="saving || !state.settings.update_check_enabled || !state.settings.auto_update_model"
+              :disabled="!online || saving || !state.settings.update_check_enabled || !state.settings.auto_update_model"
               @update:model-value="(v) => emit('patch-settings', { model_update_scope: v as 'preferred' | 'current_track' })"
             />
           </div>
@@ -399,7 +400,7 @@ function saveCustomEndpoint() {
             </div>
             <ToggleSwitch
               :model-value="state.settings.auto_download_app_update"
-              :disabled="saving || !state.settings.update_check_enabled"
+              :disabled="!online || saving || !state.settings.update_check_enabled"
               label="后台预下载程序升级包"
               @update:model-value="(v) => emit('patch-settings', { auto_download_app_update: v })"
             />
@@ -413,7 +414,7 @@ function saveCustomEndpoint() {
             <SegmentedControl
               :model-value="state.settings.channel"
               :options="CHANNEL_OPTIONS"
-              :disabled="saving"
+              :disabled="!online || saving"
               @update:model-value="(v) => emit('patch-settings', { channel: v as 'stable' | 'beta' })"
             />
           </div>
@@ -428,7 +429,7 @@ function saveCustomEndpoint() {
               </div>
               <ToggleSwitch
                 :model-value="state.settings.telemetry_enabled"
-                :disabled="saving || !state.settings.update_check_enabled"
+                :disabled="!online || saving || !state.settings.update_check_enabled"
                 label="匿名活跃用户统计"
                 @update:model-value="(v) => emit('patch-settings', { telemetry_enabled: v })"
               />
@@ -444,8 +445,8 @@ function saveCustomEndpoint() {
               <button
                 v-if="state.settings.telemetry_enabled"
                 type="button"
-                :disabled="saving"
-                class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-primary hover:text-primary"
+                :disabled="!online || saving"
+                class="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
                 @click="emit('reset-telemetry-id')"
               >
                 <RotateCcw class="h-3 w-3" />
@@ -471,7 +472,7 @@ function saveCustomEndpoint() {
               />
               <button
                 type="button"
-                :disabled="saving"
+                :disabled="!online || saving"
                 class="rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
                 @click="saveCustomEndpoint"
               >
@@ -508,7 +509,7 @@ function saveCustomEndpoint() {
                       <button
                         v-if="state.can_auto_update_app && !rel.yanked && rel.assets[assetKey]"
                         type="button"
-                        :disabled="saving || Boolean(state.busy_task)"
+                        :disabled="!online || saving || Boolean(state.busy_task)"
                         class="rounded-[4px] border border-primary/45 bg-primary-bg px-2.5 py-0.5 text-xs text-primary hover:bg-primary hover:text-text-on-color disabled:opacity-45"
                         @click="emit('download-app', rel.version)"
                       >

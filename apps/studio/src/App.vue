@@ -66,7 +66,9 @@ function notify(msg: string) {
   }, 2600);
 }
 
-const runtime = useRuntimeStore(notify, saving);
+const runtime = useRuntimeStore(notify, saving, () => {
+  updater.updateProgress.value = null;
+});
 const updater = useUpdaterStore({
   notify,
   saving,
@@ -75,6 +77,12 @@ const updater = useUpdaterStore({
   refreshModels: runtime.refreshModels,
 });
 
+const STUDIO_FALLBACK_VERSION = "0.5.0-rc.1";
+
+const studioVersion = computed(
+  () => runtime.studioVersion.value.trim() || STUDIO_FALLBACK_VERSION,
+);
+
 const currentNavItem = computed(
   () => ALL_NAV_ITEMS.find((i) => i.id === activeTab.value) ?? ALL_NAV_ITEMS[0],
 );
@@ -82,7 +90,7 @@ const currentNavItem = computed(
 /** 后台推理引擎版本与当前 Otoha Studio 版本不一致（常见于包管理器升级后未重启后台服务）。 */
 const runtimeVersionMismatch = computed(() => {
   const rt = runtime.status.value?.runtime_version?.trim();
-  const app = updater.updaterState.value?.app_version?.trim();
+  const app = studioVersion.value;
   return Boolean(runtime.online.value && rt && app && rt !== app);
 });
 
@@ -318,9 +326,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
-async function refreshFromUnifiedSnapshot() {
+async function refreshFromUnifiedSnapshot(force = false) {
   if (!isTauriEnv()) return;
-  const snap = await runtime.fetchUnifiedSnapshot();
+  const snap = await runtime.fetchUnifiedSnapshot(force);
   if (snap) {
     updater.applySnapshot(snap);
   }
@@ -336,7 +344,7 @@ onMounted(async () => {
 
   if (isTauriEnv()) {
     unlistenState = await listen("otoha-state-changed", () => {
-      void refreshFromUnifiedSnapshot().then(() => {
+      void refreshFromUnifiedSnapshot(true).then(() => {
         if (activeTab.value === "dashboard" && runtime.online.value) {
           void runtime.refreshStats();
         } else if (activeTab.value === "lexicon") {
@@ -393,6 +401,7 @@ onBeforeUnmount(() => {
       :has-updates-badge="updater.hasUpdatesBadge.value"
       :online="runtime.online.value"
       :saving="saving"
+      :studio-version="studioVersion"
       :status="runtime.status.value"
       :config="runtime.config.value"
       @select-tab="handleSelectTab"
@@ -501,6 +510,7 @@ onBeforeUnmount(() => {
         :trace-capture-active="traceCaptureActive"
         :online="runtime.online.value"
         :runtime-version-mismatch="runtimeVersionMismatch"
+        :studio-version="studioVersion"
         :show-zero-model-onboarding="showZeroModelOnboarding"
         :status="runtime.status.value"
         :updater-state="updater.updaterState.value"
@@ -700,6 +710,7 @@ onBeforeUnmount(() => {
             :telemetry-preview="updater.telemetryPreview.value"
             :checking="updater.checkingUpdates.value"
             :saving="saving"
+            :online="runtime.online.value"
             @check-now="updater.handleCheckUpdates"
             @patch-settings="updater.handlePatchUpdaterSettings"
             @reset-telemetry-id="updater.handleResetTelemetryId"

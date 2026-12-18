@@ -15,6 +15,7 @@ defineProps<{
   traceCaptureActive: boolean;
   online: boolean;
   runtimeVersionMismatch: boolean;
+  studioVersion: string;
   showZeroModelOnboarding: boolean;
   status: StatusPayload | null;
   updaterState: UpdaterStateSnapshot | null;
@@ -160,7 +161,7 @@ function confirmClearFromBanner() {
       <span>
         后台推理引擎仍运行旧版本
         <strong class="mono-num font-semibold">v{{ status?.runtime_version }}</strong>
-        （控制面板为 <strong class="mono-num font-semibold">v{{ updaterState?.app_version }}</strong>），重启引擎后新特性即可即时生效。
+        （控制面板为 <strong class="mono-num font-semibold">v{{ studioVersion }}</strong>），重启引擎后新特性即可即时生效。
       </span>
     </div>
     <button

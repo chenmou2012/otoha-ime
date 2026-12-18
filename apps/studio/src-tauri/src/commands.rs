@@ -31,14 +31,37 @@ fn unwrap_snapshot(val: Value) -> Result<Value, String> {
         .ok_or_else(|| "守护进程未返回更新状态快照".to_owned())
 }
 
+fn emit_progress_done(app: &AppHandle, kind: &str, target_id: &str) {
+    let _ = app.emit(
+        "otoha-update-progress",
+        json!({
+            "kind": kind,
+            "target_id": target_id,
+            "stage": "done",
+            "mirror_name": "",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "percent": 100.0,
+            "message": "",
+        }),
+    );
+}
+
 /// 单次聚合获取引擎状态、配置、模型、SAE 补丁、词库/规则包、方案、服务托管态、更新目录与遥测预览。
 #[tauri::command]
 pub async fn get_studio_snapshot() -> Result<Value, String> {
+    let studio_version = env!("CARGO_PKG_VERSION");
     match ctl::rpc(json!({"type": "get_studio_snapshot", "tray": false}), RPC_SHORT).await {
-        Ok(val) => Ok(val),
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("studio_version".to_owned(), json!(studio_version));
+            }
+            Ok(val)
+        }
         Err(_) => Ok(json!({
             "ok": true,
             "runtime_online": false,
+            "studio_version": studio_version,
             "status": Value::Null,
             "config": Value::Null,
             "models": Value::Null,
@@ -212,6 +235,7 @@ pub async fn download_lexicon_pack(
         },
     )
     .await;
+    emit_progress_done(&app, "lexicon", &lexicon_id);
     match res {
         Ok(val) => {
             let _ = app.emit("otoha-state-changed", ());
@@ -280,6 +304,7 @@ pub async fn download_rule_pack(
         },
     )
     .await;
+    emit_progress_done(&app, "rule", &rule_id);
     match res {
         Ok(val) => {
             let _ = app.emit("otoha-state-changed", ());
@@ -426,14 +451,44 @@ pub async fn list_app_modes() -> Result<Value, String> {
     rpc_ok(json!({"type": "list_app_modes"}), RPC_SHORT).await
 }
 
+pub(crate) fn merge_app_mode_overrides(
+    existing: Option<&serde_json::Map<String, Value>>,
+    target_app: &str,
+    mode: &str,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let app_key = target_app.trim();
+    if app_key.is_empty() || app_key.len() > 128 || app_key.chars().any(char::is_control) {
+        return Err("无效的应用标识".to_owned());
+    }
+    let normalized_mode = mode.trim().to_ascii_lowercase();
+    let mut overrides = existing.cloned().unwrap_or_default();
+    match normalized_mode.as_str() {
+        "auto" => {
+            overrides.retain(|k, _| k.trim() != app_key);
+        }
+        "zh" | "en" => {
+            overrides.retain(|k, _| k.trim() != app_key);
+            overrides.insert(app_key.to_owned(), Value::String(normalized_mode));
+        }
+        _ => {
+            return Err("不支持的应用初始模式（仅允许 auto / zh / en）".to_owned());
+        }
+    }
+    Ok(overrides)
+}
+
 #[tauri::command]
 pub async fn set_app_mode_override(
     app: AppHandle,
     target_app: String,
     mode: String,
 ) -> Result<Value, String> {
-    let mut overrides = serde_json::Map::new();
-    overrides.insert(target_app.clone(), Value::String(mode.clone()));
+    let current = rpc_ok(json!({"type": "get_config"}), RPC_SHORT).await?;
+    let existing = current
+        .get("config")
+        .and_then(|c| c.get("app_mode_overrides"))
+        .and_then(Value::as_object);
+    let overrides = merge_app_mode_overrides(existing, &target_app, &mode)?;
     let mut res = rpc_ok(
         json!({
             "type": "update_config",
@@ -442,8 +497,8 @@ pub async fn set_app_mode_override(
         RPC_SHORT,
     )
     .await?;
-    res["app"] = json!(target_app);
-    res["mode"] = json!(mode);
+    res["app"] = json!(target_app.trim());
+    res["mode"] = json!(mode.trim().to_ascii_lowercase());
     sync_tray_async(&app).await;
     let _ = app.emit("otoha-state-changed", ());
     Ok(res)
@@ -515,7 +570,7 @@ pub async fn submit_network_consent(app: AppHandle, consent: Value) -> Result<Va
         let app_c = app.clone();
         tauri::async_runtime::spawn(async move {
             let app_prog = app_c.clone();
-            if let Err(err) = ctl::rpc_stream(
+            match ctl::rpc_stream(
                 json!({
                     "type": "updater_check_now",
                     "force": false,
@@ -529,19 +584,22 @@ pub async fn submit_network_consent(app: AppHandle, consent: Value) -> Result<Va
             )
             .await
             {
-                let _ = app_c.emit(
-                    "otoha-update-progress",
-                    json!({
-                        "kind": "catalog",
-                        "target_id": "",
-                        "stage": "error",
-                        "mirror_name": "",
-                        "downloaded_bytes": 0,
-                        "total_bytes": 0,
-                        "percent": 0.0,
-                        "message": err.to_string(),
-                    }),
-                );
+                Ok(_) => emit_progress_done(&app_c, "catalog", ""),
+                Err(err) => {
+                    let _ = app_c.emit(
+                        "otoha-update-progress",
+                        json!({
+                            "kind": "catalog",
+                            "target_id": "",
+                            "stage": "error",
+                            "mirror_name": "",
+                            "downloaded_bytes": 0,
+                            "total_bytes": 0,
+                            "percent": 0.0,
+                            "message": err.to_string(),
+                        }),
+                    );
+                }
             }
             let _ = app_c.emit("otoha-state-changed", ());
             let _ = app_c.emit("otoha-updater-changed", ());
@@ -741,6 +799,17 @@ pub(crate) fn validate_external_url(url: &str) -> Result<&str, String> {
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<Value, String> {
     let trimmed = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    let mut child = std::process::Command::new("open")
+        .arg(trimmed)
+        .spawn()
+        .map_err(|e| format!("无法调用 open 打开链接：{e}"))?;
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", trimmed])
+        .spawn()
+        .map_err(|e| format!("无法打开外部链接：{e}"))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
     let mut child = std::process::Command::new("xdg-open")
         .arg(trimmed)
         .spawn()
@@ -851,6 +920,17 @@ pub async fn open_share_card_dir(app: AppHandle) -> Result<Value, String> {
 }
 
 fn open_local_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut child = std::process::Command::new("open")
+        .arg(dir)
+        .spawn()
+        .map_err(|e| format!("无法打开访达：{e}"))?;
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("explorer")
+        .arg(dir)
+        .spawn()
+        .map_err(|e| format!("无法打开资源管理器：{e}"))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
     let mut child = std::process::Command::new("xdg-open")
         .arg(dir)
         .spawn()
@@ -985,5 +1065,25 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_app_mode_overrides_preserves_other_entries() {
+        let mut initial = serde_json::Map::new();
+        initial.insert("firefox".to_owned(), json!("zh"));
+        initial.insert("kitty".to_owned(), json!("en"));
+
+        let added = merge_app_mode_overrides(Some(&initial), "code", "en").unwrap();
+        assert_eq!(added.get("firefox").and_then(Value::as_str), Some("zh"));
+        assert_eq!(added.get("kitty").and_then(Value::as_str), Some("en"));
+        assert_eq!(added.get("code").and_then(Value::as_str), Some("en"));
+
+        let removed = merge_app_mode_overrides(Some(&added), "kitty", "auto").unwrap();
+        assert_eq!(removed.get("firefox").and_then(Value::as_str), Some("zh"));
+        assert!(!removed.contains_key("kitty"));
+        assert_eq!(removed.get("code").and_then(Value::as_str), Some("en"));
+
+        assert!(merge_app_mode_overrides(Some(&added), " ", "en").is_err());
+        assert!(merge_app_mode_overrides(Some(&added), "code", "invalid").is_err());
     }
 }

@@ -12,11 +12,12 @@ use otoha_protocol::{
 };
 use serde_json::{Value, json};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
 const WORKER_UNIT: &str = "otoha-worker.service";
 
 /// 返回当前生效的本地 Unix Socket 地址（支持 `OTOHA_WORKER_SOCKET` 覆盖）。
@@ -71,6 +72,7 @@ where
     .map_err(|e| anyhow!("IPC 流式任务执行异常：{e}"))?
 }
 
+#[cfg(target_os = "linux")]
 fn has_systemd_user_bus() -> bool {
     std::env::var("XDG_RUNTIME_DIR")
         .ok()
@@ -78,7 +80,9 @@ fn has_systemd_user_bus() -> bool {
         .is_some_and(|rt| PathBuf::from(rt).join("systemd/private").exists())
 }
 
+#[cfg(target_os = "linux")]
 fn unit_exists_anywhere(unit: &str) -> bool {
+    use std::path::Path;
     let user_dir = std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.is_empty())
@@ -96,6 +100,7 @@ fn unit_exists_anywhere(unit: &str) -> bool {
         || Path::new("/etc/systemd/user").join(unit).is_file()
 }
 
+#[cfg(target_os = "linux")]
 fn is_unit_enabled(unit: &str) -> bool {
     has_systemd_user_bus()
         && Command::new("systemctl")
@@ -108,6 +113,11 @@ fn is_unit_enabled(unit: &str) -> bool {
 }
 
 fn locate_runtime_bin() -> PathBuf {
+    let bin_name = if cfg!(windows) {
+        "otoha-runtime.exe"
+    } else {
+        "otoha-runtime"
+    };
     if let Ok(env_bin) = std::env::var("OTOHA_RUNTIME_BIN")
         && !env_bin.trim().is_empty()
     {
@@ -116,51 +126,111 @@ fn locate_runtime_bin() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let adj = dir.join("otoha-runtime");
+        let adj = dir.join(bin_name);
         if adj.is_file() {
             return adj;
         }
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
+    #[cfg(unix)]
     {
-        for rel in [".otoha/current/bin/otoha-runtime", ".local/bin/otoha-runtime"] {
-            let p = PathBuf::from(&home).join(rel);
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            for rel in [".otoha/current/bin/otoha-runtime", ".local/bin/otoha-runtime"] {
+                let p = PathBuf::from(&home).join(rel);
+                if p.is_file() {
+                    return p;
+                }
+            }
+        }
+        for sys in [
+            "/usr/lib/otoha/otoha-runtime",
+            "/usr/lib64/otoha/otoha-runtime",
+            "/usr/local/bin/otoha-runtime",
+            "/usr/bin/otoha-runtime",
+        ] {
+            let p = PathBuf::from(sys);
             if p.is_file() {
                 return p;
             }
         }
     }
-    for sys in [
-        "/usr/lib/otoha/otoha-runtime",
-        "/usr/lib64/otoha/otoha-runtime",
-        "/usr/bin/otoha-runtime",
-    ] {
-        let p = PathBuf::from(sys);
-        if p.is_file() {
-            return p;
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
+            && !local_app_data.is_empty()
+        {
+            let p = PathBuf::from(&local_app_data)
+                .join("Otoha")
+                .join(bin_name);
+            if p.is_file() {
+                return p;
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.is_empty()
+        {
+            let p = PathBuf::from(&profile)
+                .join(".otoha")
+                .join("current")
+                .join("bin")
+                .join(bin_name);
+            if p.is_file() {
+                return p;
+            }
         }
     }
-    PathBuf::from("otoha-runtime")
+    PathBuf::from(bin_name)
 }
 
-/// 构造离线状态下的本地 Linux 服务状态快照。
+fn spawn_runtime_detached(bin: &std::path::Path, ep: &str) -> std::io::Result<std::process::Child> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["serve", "--auto", ep])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+}
+
+/// 构造离线状态下的本地服务状态快照。
 pub fn offline_service_status() -> ServiceStatus {
-    let has_bus = has_systemd_user_bus();
+    #[cfg(target_os = "linux")]
+    let (manager, installed, enabled) = {
+        let has_bus = has_systemd_user_bus();
+        (
+            if has_bus { "systemd-user" } else { "direct" },
+            unit_exists_anywhere(WORKER_UNIT),
+            is_unit_enabled(WORKER_UNIT),
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (manager, installed, enabled) = ("direct", false, false);
+
     ServiceStatus {
-        platform: "linux".to_owned(),
-        manager: if has_bus {
-            "systemd-user".to_owned()
-        } else {
-            "direct".to_owned()
-        },
+        platform: std::env::consts::OS.to_owned(),
+        manager: manager.to_owned(),
         runtime_online: false,
-        runtime_service_installed: unit_exists_anywhere(WORKER_UNIT),
-        runtime_service_enabled: is_unit_enabled(WORKER_UNIT),
+        runtime_service_installed: installed,
+        runtime_service_enabled: enabled,
         background_updater_active: false,
         update_poll_interval_secs: DEFAULT_UPDATE_POLL_INTERVAL_SECS,
         runtime_bin: locate_runtime_bin().to_string_lossy().to_string(),
-        ctl_bin: "otohactl".to_owned(),
+        ctl_bin: if cfg!(windows) {
+            "otohactl.exe".to_owned()
+        } else {
+            "otohactl".to_owned()
+        },
     }
 }
 
@@ -175,13 +245,14 @@ fn wait_for_online(ep: &str, timeout: Duration) -> bool {
     false
 }
 
-/// 确保本地 `otoha-runtime` 在线：若已在线直接返回，否则优先 `systemctl --user start otoha-worker.service`，回退直接拉起。
+/// 确保本地 `otoha-runtime` 在线：若已在线直接返回，否则优先 `systemctl --user start otoha-worker.service`（Linux），回退直接拉起。
 pub async fn ensure_runtime_online() -> Result<()> {
     let ep = endpoint();
     tokio::task::spawn_blocking(move || {
         if client_roundtrip(&ep, &json!({"type": "status"}), Duration::from_millis(400)).is_ok() {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
         if has_systemd_user_bus() && unit_exists_anywhere(WORKER_UNIT) {
             let ok = Command::new("systemctl")
                 .args(["--user", "start", WORKER_UNIT])
@@ -195,17 +266,7 @@ pub async fn ensure_runtime_online() -> Result<()> {
             }
         }
         let bin = locate_runtime_bin();
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            let _ = Command::new(&bin)
-                .args(["serve", "--auto", &ep])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn();
-        }
+        let _ = spawn_runtime_detached(&bin, &ep);
         if wait_for_online(&ep, Duration::from_secs(4)) {
             Ok(())
         } else {
@@ -216,10 +277,11 @@ pub async fn ensure_runtime_online() -> Result<()> {
     .map_err(|e| anyhow!("拉起守护进程任务异常：{e}"))?
 }
 
-/// 平滑重启本地 `otoha-runtime` 守护进程（优先 `systemctl --user restart otoha-worker.service`，回退 IPC shutdown + 拉起）。
+/// 平滑重启本地 `otoha-runtime` 守护进程（Linux 优先 `systemctl --user restart otoha-worker.service`，回退 IPC shutdown + 拉起）。
 pub async fn restart_runtime_service() -> Result<String> {
     let ep = endpoint();
     tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
         if has_systemd_user_bus() && unit_exists_anywhere(WORKER_UNIT) {
             let status = Command::new("systemctl")
                 .args(["--user", "restart", WORKER_UNIT])
@@ -240,22 +302,12 @@ pub async fn restart_runtime_service() -> Result<String> {
             std::thread::sleep(Duration::from_millis(80));
         }
         let bin = locate_runtime_bin();
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            Command::new(&bin)
-                .args(["serve", "--auto", &ep])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()
-                .map_err(|e| anyhow!("无法启动 {}：{e}", bin.display()))?;
-        }
+        spawn_runtime_detached(&bin, &ep)
+            .map_err(|e| anyhow!("无法启动 {}：{e}", bin.display()))?;
         if wait_for_online(&ep, Duration::from_secs(5)) {
             Ok("已重新启动本地 otoha-runtime 守护进程".to_owned())
         } else {
-            bail!("已重启 otoha-runtime，但等待本地 Unix Socket 就绪超时")
+            bail!("已重启 otoha-runtime，但等待本地 IPC 端点就绪超时")
         }
     })
     .await

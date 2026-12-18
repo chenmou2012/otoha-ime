@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-vue-next";
 import ToggleSwitch from "../ui/ToggleSwitch.vue";
+import { isSemverNewer } from "../../utils/semver";
 import type {
   InstalledLexiconPack,
   InstalledRulePack,
@@ -88,29 +89,6 @@ const PERMISSION_LABELS: Record<string, string> = {
   read_clock: "读取本地时钟",
   rewrite_commit: "改写上屏文本",
 };
-
-function parseSemver(ver: string): [number, number, number, string] | null {
-  const clean = ver.trim().replace(/^v/i, "");
-  const [core, pre = ""] = clean.split("-", 2);
-  const parts = core.split(".");
-  if (parts.length !== 3) return null;
-  const nums = parts.map((p) => Number.parseInt(p, 10));
-  if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
-  return [nums[0], nums[1], nums[2], pre];
-}
-
-function isSemverNewer(candidate: string, current: string): boolean {
-  const a = parseSemver(candidate);
-  const b = parseSemver(current);
-  if (!a || !b) return candidate !== current;
-  for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i];
-  }
-  if (a[3] === b[3]) return false;
-  if (a[3] === "") return true;
-  if (b[3] === "") return false;
-  return a[3] > b[3];
-}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -354,6 +332,7 @@ function submitRuleSettings(pack: InstalledRulePack) {
 }
 
 function submitLocalOlp() {
+  if (!props.online || props.saving) return;
   const path = localOlpPath.value.trim();
   if (!path) return;
   emit("import-lexicon", path, true);
@@ -362,6 +341,7 @@ function submitLocalOlp() {
 }
 
 function submitLocalOrp() {
+  if (!props.online || props.saving) return;
   const path = localOrpPath.value.trim();
   if (!path) return;
   emit("import-rule", path, true);
@@ -410,7 +390,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
         <button
           v-if="updaterState?.settings.update_check_enabled"
           type="button"
-          :disabled="checkingUpdates || saving"
+          :disabled="!online || checkingUpdates || saving"
           class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
           @click="emit('check-updates')"
         >
@@ -456,7 +436,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
       </div>
       <button
         type="button"
-        :disabled="!online || saving"
+        :disabled="!online || saving || Boolean(updaterState?.busy_task)"
         class="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-primary px-3 py-1.5 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
         @click="installRecommendedLexiconBundle"
       >
@@ -608,7 +588,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
             <button
               v-if="item.remote && (!item.installed || item.hasUpdate)"
               type="button"
-              :disabled="!online || saving"
+              :disabled="!online || saving || Boolean(updaterState?.busy_task)"
               class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
               @click="emit('download-lexicon', item.id, !item.installed || item.installed.enabled)"
             >
@@ -806,7 +786,7 @@ function isLastEnabled(id: string, list: string[]): boolean {
               <button
                 v-if="item.remote && (!item.installed || item.hasUpdate)"
                 type="button"
-                :disabled="!online || saving"
+                :disabled="!online || saving || Boolean(updaterState?.busy_task)"
                 class="inline-flex items-center gap-1 rounded-[6px] bg-primary px-2.5 py-1 text-xs font-semibold text-text-on-color hover:bg-primary-light disabled:opacity-45"
                 @click="emit('download-rule', item.id, !item.installed || item.installed.enabled)"
               >
@@ -890,14 +870,14 @@ function isLastEnabled(id: string, list: string[]): boolean {
 
                   <input
                     v-else-if="def.type === 'int' || def.type === 'float'"
-                    :value="Number(settingsDraft[def.key] ?? def.default ?? 0)"
+                    :value="settingsDraft[def.key] ?? def.default ?? 0"
                     type="number"
                     :step="def.type === 'int' ? 1 : 'any'"
                     :min="def.min ?? undefined"
                     :max="def.max ?? undefined"
                     :disabled="!online || saving"
                     class="mono-num w-28 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1 text-right text-xs text-text"
-                    @input="(e) => (settingsDraft[def.key] = Number((e.target as HTMLInputElement).value))"
+                    @input="(e) => (settingsDraft[def.key] = (e.target as HTMLInputElement).value)"
                   />
 
                   <input

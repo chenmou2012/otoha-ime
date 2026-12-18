@@ -210,11 +210,27 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
 
     #[cfg(windows)]
     {
+        use std::ffi::c_void;
         use std::ptr;
-        use windows_sys::Win32::System::Registry::{
-            HKEY, HKEY_CURRENT_USER, REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteValueW,
-            RegSetValueExW,
-        };
+
+        type Hkey = *mut c_void;
+        const HKEY_CURRENT_USER: Hkey = (-2147483647i32 as isize) as Hkey;
+        const REG_SZ: u32 = 1;
+
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn RegCreateKeyW(hkey: Hkey, lp_sub_key: *const u16, phk_result: *mut Hkey) -> u32;
+            fn RegSetValueExW(
+                hkey: Hkey,
+                lp_value_name: *const u16,
+                reserved: u32,
+                dw_type: u32,
+                lp_data: *const u8,
+                cb_data: u32,
+            ) -> u32;
+            fn RegDeleteValueW(hkey: Hkey, lp_value_name: *const u16) -> u32;
+            fn RegCloseKey(hkey: Hkey) -> u32;
+        }
 
         fn to_wide(s: &str) -> Vec<u16> {
             use std::os::windows::ffi::OsStrExt;
@@ -226,7 +242,7 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
 
         let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
         let val_name = to_wide("OtohaStudio");
-        let mut hkey: HKEY = ptr::null_mut();
+        let mut hkey: Hkey = ptr::null_mut();
         let rc = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut hkey) };
         if rc != 0 || hkey.is_null() {
             return Err(format!("打开当前用户自启注册表项失败（错误码 {rc}）"));

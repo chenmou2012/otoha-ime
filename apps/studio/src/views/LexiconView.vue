@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 词库与短语页：专注管理自定义短语、内置输入快捷工具与本地自学习短语。 */
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
   Check,
@@ -76,6 +76,7 @@ function switchSection(next: "phrases" | "learned") {
 const searchQuery = ref("");
 const learnedQuery = ref("");
 let learnedSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let copiedBackupTimer: ReturnType<typeof setTimeout> | null = null;
 const clearModalOpen = ref(false);
 const clearIncludeStats = ref(false);
 const editingId = ref<string | null>(null);
@@ -85,6 +86,15 @@ const importRawText = ref("");
 const importMerge = ref(true);
 const copiedBackup = ref(false);
 
+function handleEscapeKey(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    if (clearModalOpen.value) clearModalOpen.value = false;
+    if (importModalOpen.value) importModalOpen.value = false;
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", handleEscapeKey));
+
 function triggerLearnedSearch() {
   if (learnedSearchTimer) clearTimeout(learnedSearchTimer);
   learnedSearchTimer = setTimeout(() => {
@@ -93,9 +103,14 @@ function triggerLearnedSearch() {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleEscapeKey);
   if (learnedSearchTimer) {
     clearTimeout(learnedSearchTimer);
     learnedSearchTimer = null;
+  }
+  if (copiedBackupTimer) {
+    clearTimeout(copiedBackupTimer);
+    copiedBackupTimer = null;
   }
 });
 
@@ -259,6 +274,7 @@ function openEditForm(p: UserPhrase) {
 }
 
 function submitPhraseForm() {
+  if (!props.online || props.saving) return;
   const code = draft.code.trim().toLowerCase();
   const text = draft.text.trim();
   if (!code || !text) return;
@@ -312,7 +328,11 @@ function deletePhrase(id: string) {
 
 function escapeBackupText(raw: string): string {
   // 与后端 parse_import_text 反转义规则严格对称，防止多行或含制表符的短语在备份导出后破坏行结构。
-  return raw.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+  return raw
+    .replace(/\r/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t");
 }
 
 async function copyBackupTsv() {
@@ -321,8 +341,10 @@ async function copyBackupTsv() {
     await navigator.clipboard.writeText(lines.join("\n"));
     copiedBackup.value = true;
     emit("notify", `已复制 ${lines.length} 条短语至剪贴板`);
-    setTimeout(() => {
+    if (copiedBackupTimer) clearTimeout(copiedBackupTimer);
+    copiedBackupTimer = setTimeout(() => {
       copiedBackup.value = false;
+      copiedBackupTimer = null;
     }, 1800);
   } catch {
     emit("notify", "剪贴板写入失败");
@@ -330,6 +352,7 @@ async function copyBackupTsv() {
 }
 
 function submitImport() {
+  if (!props.online || props.saving) return;
   if (!importRawText.value.trim()) return;
   emit("import-phrases", importRawText.value, importMerge.value);
   importRawText.value = "";
@@ -382,7 +405,7 @@ function submitImport() {
           </div>
           <button
             type="button"
-            :disabled="loadingLearned"
+            :disabled="!online || loadingLearned"
             class="inline-flex items-center gap-1 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-secondary hover:border-border-strong hover:text-text disabled:opacity-45"
             @click="emit('refresh-learned', learnedQuery.trim())"
           >
@@ -391,7 +414,7 @@ function submitImport() {
           </button>
           <button
             type="button"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="inline-flex items-center gap-1 rounded-[6px] border border-error/45 bg-error-bg px-2.5 py-1 text-xs font-semibold text-error hover:bg-error/15 disabled:opacity-45"
             @click="openClearModal"
           >
@@ -486,7 +509,7 @@ function submitImport() {
                 <button
                   type="button"
                   title="遗忘该词条并阻止后续自动学回"
-                  :disabled="saving"
+                  :disabled="!online || saving"
                   class="inline-flex items-center gap-1 rounded-[4px] border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-error/50 hover:bg-error-bg hover:text-error disabled:opacity-45"
                   @click="emit('forget-learned', entry.pinyin_key, entry.word, learnedQuery.trim())"
                 >

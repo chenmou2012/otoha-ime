@@ -32,6 +32,7 @@ import type {
 export interface StudioSnapshotPayload {
   ok: boolean;
   runtime_online: boolean;
+  studio_version?: string;
   status: StatusPayload | null;
   config: { config_version: number; config: RuntimeConfig; model_id?: string } | null;
   models: { active_model_id: string; models: ModelInfo[] } | null;

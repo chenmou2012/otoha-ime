@@ -154,7 +154,7 @@ find "${dir}" -name '*.jsonl.pgp' -type f | sort |
 });
 
 function handleTraceSwitchChange(next: boolean) {
-  if (props.saving) return;
+  if (!props.online || props.saving) return;
   if (next) {
     traceConsentModalOpen.value = true;
   } else {
@@ -190,7 +190,7 @@ function handleConfirmClearTrace() {
 }
 
 function addBlockedKeyword() {
-  if (props.saving) return;
+  if (!props.online || props.saving) return;
   const trimmed = newBlockedKeyword.value.trim();
   if (!trimmed) return;
   if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -219,7 +219,7 @@ function addBlockedKeyword() {
 }
 
 function removeBlockedKeyword(word: string) {
-  if (props.saving) return;
+  if (!props.online || props.saving) return;
   const cur = props.config.trace_capture?.blocked_keywords ?? [];
   emit("patch-config", {
     trace_capture: {
@@ -285,7 +285,7 @@ async function copyDecryptSnippet() {
         </div>
         <ToggleSwitch
           :model-value="traceEnabled"
-          :disabled="saving"
+          :disabled="!online || saving"
           label="启用本地 OpenPGP 加密输入诊断语料采集"
           @update:model-value="handleTraceSwitchChange"
         />
@@ -297,7 +297,7 @@ async function copyDecryptSnippet() {
           <div class="flex items-center gap-2">
             <button
               type="button"
-              :disabled="saving"
+              :disabled="!online || saving"
               class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
               @click="traceConsentModalOpen = true"
             >
@@ -306,7 +306,7 @@ async function copyDecryptSnippet() {
             </button>
             <button
               type="button"
-              :disabled="loadingTrace"
+              :disabled="!online || loadingTrace"
               class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2.5 py-1 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
               @click="emit('refresh-trace-status')"
             >
@@ -383,7 +383,7 @@ async function copyDecryptSnippet() {
             {{ showBlockedKeywords ? kw : maskKeyword(kw) }}
             <button
               type="button"
-              :disabled="saving"
+              :disabled="!online || saving"
               class="text-text-muted hover:text-error disabled:opacity-45"
               @click="removeBlockedKeyword(kw)"
             >
@@ -397,13 +397,14 @@ async function copyDecryptSnippet() {
             v-model="newBlockedKeyword"
             :type="showBlockedKeywords ? 'text' : 'password'"
             autocomplete="off"
+            :disabled="!online || saving"
             placeholder="输入不希望落盘的敏感字符串（如密钥前缀、身份证号、姓名）"
-            class="flex-1 rounded-[6px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:border-primary"
+            class="flex-1 rounded-[6px] border border-border-strong bg-bg-sunken px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:border-primary disabled:opacity-45"
             @keydown.enter.prevent="addBlockedKeyword"
           />
           <button
             type="button"
-            :disabled="!newBlockedKeyword.trim() || saving"
+            :disabled="!online || !newBlockedKeyword.trim() || saving"
             class="inline-flex items-center gap-1 rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
             @click="addBlockedKeyword"
           >
@@ -427,7 +428,7 @@ async function copyDecryptSnippet() {
             min="16"
             max="4096"
             step="16"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="otoha-range flex-1"
             @change="commitTraceMaxDiskMib"
           />
@@ -446,7 +447,7 @@ async function copyDecryptSnippet() {
         </div>
         <ToggleSwitch
           :model-value="Boolean(traceCfg?.record_intermediate_composes)"
-          :disabled="saving"
+          :disabled="!online || saving"
           label="记录每击键中间候选快照"
           @update:model-value="
             (v) => emit('patch-config', { trace_capture: { record_intermediate_composes: v } })
@@ -467,7 +468,8 @@ async function copyDecryptSnippet() {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary"
+            :disabled="!online"
+            class="inline-flex items-center gap-1.5 rounded-[6px] border border-border-strong bg-bg-panel px-3 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
             @click="emit('open-trace-dir')"
           >
             <FolderOpen class="h-3.5 w-3.5" />
@@ -476,7 +478,7 @@ async function copyDecryptSnippet() {
         </div>
         <button
           type="button"
-          :disabled="saving"
+          :disabled="!online || saving"
           class="inline-flex items-center gap-1.5 rounded-[6px] border border-error/50 bg-error-bg px-3 py-1.5 text-xs font-semibold text-error hover:bg-error/15 disabled:opacity-45"
           @click="traceClearModalOpen = true"
         >

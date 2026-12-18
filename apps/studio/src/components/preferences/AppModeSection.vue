@@ -10,6 +10,7 @@ const props = defineProps<{
   appModes?: AppModeEntry[];
   loadingAppModes?: boolean;
   saving: boolean;
+  online: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -61,7 +62,7 @@ function appModeSubtitle(entry: AppModeEntry): string {
 }
 
 function pinManualAppMode(mode: "zh" | "en") {
-  if (props.saving) return;
+  if (!props.online || props.saving) return;
   const trimmed = newAppModeTarget.value.trim();
   if (!trimmed || trimmed.length > 128 || /[\u0000-\u001f\u007f]/.test(trimmed)) return;
   emit("set-app-mode", trimmed, mode);
@@ -88,7 +89,7 @@ function pinManualAppMode(mode: "zh" | "en") {
       </div>
       <ToggleSwitch
         :model-value="config.auto_app_mode_enabled"
-        :disabled="saving"
+        :disabled="!online || saving"
         label="按应用自动记忆初始中英文"
         @update:model-value="(v) => emit('patch-config', { auto_app_mode_enabled: v })"
       />
@@ -102,7 +103,7 @@ function pinManualAppMode(mode: "zh" | "en") {
         <div class="flex items-center gap-2">
           <button
             type="button"
-            :disabled="loadingAppModes"
+            :disabled="!online || loadingAppModes"
             class="rounded-[5px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
             @click="emit('refresh-app-modes')"
           >
@@ -111,7 +112,7 @@ function pinManualAppMode(mode: "zh" | "en") {
           <button
             v-if="hasLearnedAppModeStats && !config.privacy_mode"
             type="button"
-            :disabled="saving"
+            :disabled="!online || saving"
             class="inline-flex items-center gap-1 rounded-[5px] border border-border-strong bg-bg-panel px-2 py-0.5 text-[11px] text-text-secondary hover:border-error/60 hover:text-error disabled:opacity-45"
             @click="emit('reset-app-mode')"
           >
@@ -164,7 +165,7 @@ function pinManualAppMode(mode: "zh" | "en") {
                 ]"
                 :key="opt.value"
                 type="button"
-                :disabled="saving"
+                :disabled="!online || saving"
                 class="px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-45"
                 :class="
                   appModeSelection(entry) === opt.value
@@ -183,7 +184,7 @@ function pinManualAppMode(mode: "zh" | "en") {
               v-if="entry.zh_score + entry.en_score > 0.01 && !config.privacy_mode"
               type="button"
               title="重置该应用的自动学习统计"
-              :disabled="saving"
+              :disabled="!online || saving"
               class="rounded-[5px] p-1 text-text-muted hover:bg-bg-sunken hover:text-error disabled:opacity-45"
               @click="emit('reset-app-mode', entry.app)"
             >
@@ -204,7 +205,7 @@ function pinManualAppMode(mode: "zh" | "en") {
         />
         <button
           type="button"
-          :disabled="!newAppModeTarget.trim() || saving"
+          :disabled="!online || !newAppModeTarget.trim() || saving"
           class="rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
           @click="pinManualAppMode('en')"
         >
@@ -212,7 +213,7 @@ function pinManualAppMode(mode: "zh" | "en") {
         </button>
         <button
           type="button"
-          :disabled="!newAppModeTarget.trim() || saving"
+          :disabled="!online || !newAppModeTarget.trim() || saving"
           class="rounded-[6px] border border-border-strong bg-bg-panel px-2.5 py-1.5 text-xs text-text-secondary hover:border-primary hover:text-primary disabled:opacity-45"
           @click="pinManualAppMode('zh')"
         >
