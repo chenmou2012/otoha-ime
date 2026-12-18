@@ -1219,6 +1219,30 @@ unsafe fn store_16_neon(
     }
 }
 
+/// 稳定版 Rust 的 AArch64 `sdot` 有符号 4×8 位整数点积累加封装。
+///
+/// 标准库 `vdotq_s32` 在稳定版工具链上仍受 `stdarch_neon_dotprod` 门控，
+/// 此处通过内联汇编直接发射等价的 `sdot` 指令，以保证 Apple Silicon 与 ARM64 稳定版可编译。
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,dotprod")]
+#[inline]
+unsafe fn vdotq_s32_sdot(
+    mut acc: std::arch::aarch64::int32x4_t,
+    a: std::arch::aarch64::int8x16_t,
+    b: std::arch::aarch64::int8x16_t,
+) -> std::arch::aarch64::int32x4_t {
+    unsafe {
+        core::arch::asm!(
+            "sdot {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack),
+        );
+    }
+    acc
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,dotprod")]
 #[allow(clippy::too_many_arguments, unused_unsafe)]
@@ -1315,9 +1339,9 @@ unsafe fn w4a8_gemm_aarch64_dotprod(
                             let w_lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(raw, mask_0f)), eight_s8);
                             let w_hi =
                                 vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8::<4>(raw)), eight_s8);
-                            a0[q] = vdotq_s32(vdotq_s32(a0[q], w_lo, x0_lo), w_hi, x0_hi);
-                            a1[q] = vdotq_s32(vdotq_s32(a1[q], w_lo, x1_lo), w_hi, x1_hi);
-                            a2[q] = vdotq_s32(vdotq_s32(a2[q], w_lo, x2_lo), w_hi, x2_hi);
+                            a0[q] = vdotq_s32_sdot(vdotq_s32_sdot(a0[q], w_lo, x0_lo), w_hi, x0_hi);
+                            a1[q] = vdotq_s32_sdot(vdotq_s32_sdot(a1[q], w_lo, x1_lo), w_hi, x1_hi);
+                            a2[q] = vdotq_s32_sdot(vdotq_s32_sdot(a2[q], w_lo, x2_lo), w_hi, x2_hi);
                         }
                     }
 
@@ -1358,7 +1382,7 @@ unsafe fn w4a8_gemm_aarch64_dotprod(
                             let w_lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(raw, mask_0f)), eight_s8);
                             let w_hi =
                                 vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8::<4>(raw)), eight_s8);
-                            *acc = vdotq_s32(vdotq_s32(*acc, w_lo, x0_lo), w_hi, x0_hi);
+                            *acc = vdotq_s32_sdot(vdotq_s32_sdot(*acc, w_lo, x0_lo), w_hi, x0_hi);
                         }
                     }
 

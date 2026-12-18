@@ -971,7 +971,7 @@ impl SessionContextStore {
 
     /// 清除并物理擦除全部 256 个槽位及冻结/临时缓冲（隐私模式开启、总开关关闭或退出时调用）。
     pub fn clear_all(&mut self) {
-        for slot in &mut self.slab {
+        for slot in self.slab.iter_mut() {
             slot.wipe_all();
         }
         self.frozen_snapshot.wipe_full();

@@ -348,12 +348,19 @@ pub(crate) mod tests {
         if Command::new("gpg").arg("--version").output().is_err() {
             return;
         }
-        let tmp = std::env::temp_dir().join(format!(
-            "otoha_gpg_interop_{}_{}",
+        // macOS 默认 TMPDIR（/var/folders/...）较长，叠加 gpg-agent 套接字名会超出 Unix 104 字节路径上限，
+        // Unix 测试优先使用 /tmp 下的短目录名。
+        let base_tmp = if cfg!(unix) {
+            std::path::PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = base_tmp.join(format!(
+            "ogpg-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            chrono::Utc::now().timestamp_subsec_nanos()
         ));
-        let gnupg_home = tmp.join("gnupg");
+        let gnupg_home = tmp.join("g");
         std::fs::create_dir_all(&gnupg_home).unwrap();
         #[cfg(unix)]
         {
