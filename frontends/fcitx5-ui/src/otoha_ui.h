@@ -78,6 +78,7 @@ class OtohaUI final : public fcitx::UserInterface {
   fcitx::Instance* instance_ = nullptr;
   OtohaUiRenderer* renderer_ = nullptr;
   UiSettings settings_;
+  bool initialized_ = false;
   bool suspended_ = true;
   bool last_layout_vertical_ = false;
   std::string studio_prefs_path_;

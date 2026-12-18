@@ -247,7 +247,8 @@ void XcbDisplayState::destroy() {
 }
 
 XcbBackend::XcbBackend(OtohaUI* parent) : parent_(parent) {
-  auto* xcb_addon = parent_->instance()->addonManager().addon("xcb", true);
+  // 构造函数内禁止传 forceLoad=true（Fcitx5 loadAddons 不可重入）；xcb 已通过 OptionalDependencies 预先加载
+  auto* xcb_addon = parent_->instance()->addonManager().addon("xcb", false);
   if (!xcb_addon) return;
 
   created_cb_ = xcb_addon->call<fcitx::IXCBModule::addConnectionCreatedCallback>(

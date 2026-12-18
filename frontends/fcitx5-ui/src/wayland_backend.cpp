@@ -429,7 +429,8 @@ void WaylandDisplayState::destroyAll() {
 }
 
 WaylandBackend::WaylandBackend(OtohaUI* parent) : parent_(parent) {
-  auto* wl_addon = parent_->instance()->addonManager().addon("wayland", true);
+  // 构造函数内禁止传 forceLoad=true（Fcitx5 loadAddons 不可重入）；wayland 已通过 OptionalDependencies 预先加载
+  auto* wl_addon = parent_->instance()->addonManager().addon("wayland", false);
   if (!wl_addon) return;
 
   created_cb_ = wl_addon->call<fcitx::IWaylandModule::addConnectionCreatedCallback>(

@@ -132,6 +132,7 @@ OtohaUI::OtohaUI(fcitx::Instance* instance)
 #ifdef OTOHA_UI_ENABLE_XCB
   xcb_ = std::make_unique<XcbBackend>(this);
 #endif
+  initialized_ = true;
 
   // 轻量 2 秒周期 stat() 监听 studio_ui.json 变更，保证 Studio 切主题或一键回退经典 UI 秒生效
   prefs_watch_timer_ = instance_->eventLoop().addTimeEvent(
@@ -237,14 +238,16 @@ bool OtohaUI::available() {
 }
 
 void OtohaUI::notifyAvailabilityChanged() {
-  if (instance_) {
+  if (initialized_ && instance_) {
     instance_->userInterfaceManager().updateAvailability();
   }
 }
 
 void OtohaUI::resume() {
   suspended_ = false;
+  FCITX_INFO() << "otohaui: Fluent 2 animated candidate UI resumed";
 #ifdef OTOHA_UI_ENABLE_NOTIFICATIONITEM
+  // notificationitem 为 OnDemand=True，在 loadAddons 完成后的 resume() 中按需加载并启用托盘图标
   if (auto* ni = instance_->addonManager().addon("notificationitem", true)) {
     ni->call<fcitx::INotificationItem::enable>();
   }
