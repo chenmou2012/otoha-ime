@@ -350,8 +350,9 @@ pub fn install_services() -> Result<String> {
     }
 
     run_systemctl(&["daemon-reload"])?;
-    run_systemctl(&["enable", "--force", "--now", WORKER_UNIT])?;
-    Ok("已通过 systemd --user 启用 otoha-worker.service（内建 6h 后台更新轮询）".to_owned())
+    run_systemctl(&["enable", "--force", WORKER_UNIT])?;
+    run_systemctl(&["restart", WORKER_UNIT])?;
+    Ok("已通过 systemd --user 启用并重启 otoha-worker.service（内建 6h 后台更新轮询）".to_owned())
 }
 
 pub fn uninstall_services() -> Result<String> {

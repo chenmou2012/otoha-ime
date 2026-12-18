@@ -559,9 +559,9 @@ install_linux() {
   # 预解包自包含基础模型（已有 OMP v2.0 模型时跳过重下）
   ensure_linux_base_model "$OTOHA_HOME/current/bin/otoha-runtime" "$work_dir"
 
-  log_info "正在注册并启动后台推理守护进程（otoha-worker.service）..."
+  log_info "正在注册并重启后台推理守护进程（otoha-worker.service）..."
   "$OTOHA_HOME/current/bin/otohactl" service install || log_warn "后台服务自动注册未完成，可稍后手动运行 otohactl service install"
-  "$OTOHA_HOME/current/bin/otohactl" service ensure --quiet >/dev/null 2>&1 || true
+  "$OTOHA_HOME/current/bin/otohactl" service restart >/dev/null 2>&1 || "$OTOHA_HOME/current/bin/otohactl" service ensure --quiet >/dev/null 2>&1 || true
 
   # 配置后台自动追新模型授权（需在守护进程就绪后执行，且仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
   if [ "$OFFLINE_MODE" -eq 1 ]; then
