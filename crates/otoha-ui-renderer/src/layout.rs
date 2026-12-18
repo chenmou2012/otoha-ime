@@ -1,5 +1,7 @@
 //! 基于 cosmic-text 的候选框排版与精确逐字几何测算（支持横排/竖排与命中测试）。
 
+use std::collections::HashMap;
+
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight};
 
 use crate::tokens::{
@@ -54,6 +56,107 @@ pub struct RenderConfig {
     pub scale_factor: f32,
 }
 
+/// 启动期探测并锁定的字体回退链（简体中文优先 + 西文无衬线 + 等宽数字序号）。
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedFonts {
+    pub cjk_sc: Option<String>,
+    pub latin_sans: Option<String>,
+    pub label_mono: Option<String>,
+}
+
+const SC_FONT_PRIORITY: &[&str] = &[
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "Source Han Sans CN",
+    "MiSans",
+    "HarmonyOS Sans SC",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
+];
+
+const LATIN_SANS_PRIORITY: &[&str] = &[
+    "Inter",
+    "Geist",
+    "Noto Sans",
+    "Segoe UI",
+    "SF Pro Text",
+    "Roboto",
+    "DejaVu Sans",
+    "Liberation Sans",
+];
+
+const LABEL_MONO_PRIORITY: &[&str] = &[
+    "Geist Mono",
+    "JetBrains Mono",
+    "JetBrains Mono NL",
+    "Noto Sans Mono",
+    "Cascadia Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+];
+
+impl ResolvedFonts {
+    /// 扫描已加载的系统字体库，按简体优先链锁定默认 sans-serif，彻底避免回退至 JP/TC 字形。
+    pub fn detect_and_lock(font_system: &mut FontSystem) -> Self {
+        let mut available: HashMap<String, String> = HashMap::new();
+        for face in font_system.db().faces() {
+            for (fam, _) in &face.families {
+                available
+                    .entry(fam.to_ascii_lowercase())
+                    .or_insert_with(|| fam.clone());
+            }
+        }
+        let pick = |list: &[&str]| -> Option<String> {
+            list.iter()
+                .find_map(|name| available.get(&name.to_ascii_lowercase()).cloned())
+        };
+
+        let cjk_sc = pick(SC_FONT_PRIORITY);
+        let latin_sans = pick(LATIN_SANS_PRIORITY);
+        let label_mono = pick(LABEL_MONO_PRIORITY);
+
+        if let Some(sc) = &cjk_sc {
+            font_system.db_mut().set_sans_serif_family(sc.clone());
+        }
+        if let Some(mono) = &label_mono {
+            font_system.db_mut().set_monospace_family(mono.clone());
+        }
+
+        Self {
+            cjk_sc,
+            latin_sans,
+            label_mono,
+        }
+    }
+
+    pub fn cjk_family(&self) -> Family<'_> {
+        self.cjk_sc
+            .as_deref()
+            .map(Family::Name)
+            .unwrap_or(Family::SansSerif)
+    }
+
+    pub fn preedit_family(&self, text: &str) -> Family<'_> {
+        if text.is_ascii()
+            && let Some(latin) = self.latin_sans.as_deref()
+        {
+            return Family::Name(latin);
+        }
+        self.cjk_family()
+    }
+
+    pub fn label_family(&self) -> Family<'_> {
+        self.label_mono
+            .as_deref()
+            .map(Family::Name)
+            .unwrap_or(Family::Monospace)
+    }
+}
+
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
@@ -61,7 +164,7 @@ impl Default for RenderConfig {
             layout_vertical: false,
             reduced_motion: false,
             show_preedit: true,
-            font_size_px: 19.0,
+            font_size_px: 17.5,
             scale_factor: 1.0,
         }
     }
@@ -179,10 +282,11 @@ pub fn shape_single_line(
     font_size: f32,
     line_height: f32,
     weight: Weight,
+    family: Family<'_>,
 ) -> ShapedText {
     let mut buffer = Buffer::new(font_system, Metrics::new(font_size, line_height));
     buffer.set_size(font_system, None, None);
-    let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
+    let attrs = Attrs::new().family(family).weight(weight);
     buffer.set_text(font_system, text, attrs, Shaping::Advanced);
     buffer.shape_until_scroll(font_system, false);
 
@@ -243,6 +347,7 @@ pub fn cursor_byte_to_x(buffer: &Buffer, byte_offset: usize) -> f32 {
 
 pub fn build_layout(
     font_system: &mut FontSystem,
+    fonts: &ResolvedFonts,
     snap: &PanelSnapshot,
     cfg: &RenderConfig,
 ) -> PanelLayout {
@@ -268,7 +373,14 @@ pub fn build_layout(
         let y = cur_y + PREEDIT_PAD_Y;
 
         let aux_shaped = if show_aux_up {
-            let st = shape_single_line(font_system, &snap.aux_up, preedit_fs, preedit_lh, Weight::NORMAL);
+            let st = shape_single_line(
+                font_system,
+                &snap.aux_up,
+                preedit_fs,
+                preedit_lh,
+                Weight::NORMAL,
+                fonts.cjk_family(),
+            );
             let ax = x;
             x += st.width + if show_preedit_str { 8.0 } else { 0.0 };
             Some((st, ax))
@@ -277,7 +389,14 @@ pub fn build_layout(
         };
 
         let (pre_shaped, pre_x, caret_x) = if show_preedit_str {
-            let st = shape_single_line(font_system, &snap.preedit, preedit_fs, preedit_lh, Weight::MEDIUM);
+            let st = shape_single_line(
+                font_system,
+                &snap.preedit,
+                preedit_fs,
+                preedit_lh,
+                Weight::MEDIUM,
+                fonts.preedit_family(&snap.preedit),
+            );
             let px = x;
             let cx = snap
                 .preedit_cursor
@@ -350,6 +469,7 @@ pub fn build_layout(
                         label_fs,
                         label_lh,
                         if is_active { Weight::SEMIBOLD } else { Weight::MEDIUM },
+                        fonts.label_family(),
                     );
                     max_label_w = max_label_w.max(st.width);
                     Some(st)
@@ -362,6 +482,7 @@ pub fn build_layout(
                     base_fs,
                     base_lh,
                     if is_active { Weight::MEDIUM } else { Weight::NORMAL },
+                    fonts.cjk_family(),
                 );
                 let underline_x = if c.underline_end > c.underline_start {
                     byte_range_x_span(&text.buffer, c.underline_start, c.underline_end)
@@ -375,6 +496,7 @@ pub fn build_layout(
                         comment_fs,
                         comment_lh,
                         Weight::NORMAL,
+                        fonts.cjk_family(),
                     ))
                 } else {
                     None
@@ -477,6 +599,7 @@ pub fn build_layout(
                         label_fs,
                         label_lh,
                         if is_active { Weight::SEMIBOLD } else { Weight::MEDIUM },
+                        fonts.label_family(),
                     ))
                 } else {
                     None
@@ -487,6 +610,7 @@ pub fn build_layout(
                     base_fs,
                     base_lh,
                     if is_active { Weight::MEDIUM } else { Weight::NORMAL },
+                    fonts.cjk_family(),
                 );
                 let underline_x = if c.underline_end > c.underline_start {
                     byte_range_x_span(&text.buffer, c.underline_start, c.underline_end)
@@ -500,6 +624,7 @@ pub fn build_layout(
                         comment_fs,
                         comment_lh,
                         Weight::NORMAL,
+                        fonts.cjk_family(),
                     ))
                 } else {
                     None
@@ -582,6 +707,7 @@ pub fn build_layout(
             comment_fs,
             comment_lh,
             Weight::NORMAL,
+            fonts.cjk_family(),
         );
         max_content_w = max_content_w.max(st.width + PREEDIT_PAD_X * 2.0);
         let y = divider_y + 5.0;

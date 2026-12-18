@@ -7,10 +7,10 @@ pub mod tokens;
 
 use std::slice;
 
-use cosmic_text::{FontSystem, SwashCache};
+use cosmic_text::{FontSystem, SwashCache, fontdb};
 use tiny_skia::Pixmap;
 
-use crate::layout::{CandidateInput, PanelLayout, PanelSnapshot, RenderConfig, build_layout};
+use crate::layout::{CandidateInput, PanelLayout, PanelSnapshot, RenderConfig, ResolvedFonts, build_layout};
 use crate::motion::MotionState;
 use crate::paint::{copy_rgba_to_bgra, render_frame_pixmap};
 use crate::tokens::{SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, SHADOW_BOTTOM, ThemeMode};
@@ -73,6 +73,7 @@ pub struct OtohaUiFrameMetrics {
 
 pub struct OtohaUiRenderer {
     font_system: FontSystem,
+    fonts: ResolvedFonts,
     swash_cache: SwashCache,
     config: RenderConfig,
     snapshot: PanelSnapshot,
@@ -84,8 +85,13 @@ pub struct OtohaUiRenderer {
 
 impl OtohaUiRenderer {
     pub fn new() -> Self {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let mut font_system = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
+        let fonts = ResolvedFonts::detect_and_lock(&mut font_system);
         Self {
-            font_system: FontSystem::new(),
+            font_system,
+            fonts,
             swash_cache: SwashCache::new(),
             config: RenderConfig::default(),
             snapshot: PanelSnapshot::default(),
@@ -94,6 +100,10 @@ impl OtohaUiRenderer {
             pixmap: None,
             layout_dirty: false,
         }
+    }
+
+    pub fn resolved_fonts(&self) -> &ResolvedFonts {
+        &self.fonts
     }
 
     pub fn set_config(&mut self, cfg: RenderConfig) {
@@ -129,7 +139,7 @@ impl OtohaUiRenderer {
     }
 
     fn rebuild_layout(&mut self, now_ms: u64) {
-        self.layout = build_layout(&mut self.font_system, &self.snapshot, &self.config);
+        self.layout = build_layout(&mut self.font_system, &self.fonts, &self.snapshot, &self.config);
         let top1 = self.snapshot.candidates.first().map(|c| c.text.as_str());
         let preedit_len = self.snapshot.preedit.chars().count();
         self.motion.on_layout_updated(
@@ -297,7 +307,7 @@ pub unsafe extern "C" fn otoha_ui_set_config(
         font_size_px: if c.font_size_px.is_finite() && c.font_size_px > 0.0 {
             c.font_size_px.clamp(11.0, 28.0)
         } else {
-            19.0
+            17.5
         },
         scale_factor: if c.scale_factor.is_finite() && c.scale_factor > 0.0 {
             c.scale_factor.clamp(0.75, 4.0)
@@ -483,6 +493,19 @@ mod tests {
             has_next_page: true,
             visible: true,
         }
+    }
+
+    #[test]
+    fn resolved_fonts_locks_simplified_chinese_over_jp() {
+        let ui = OtohaUiRenderer::new();
+        let fonts = ui.resolved_fonts();
+        if let Some(sc) = &fonts.cjk_sc {
+            assert!(
+                !sc.contains("JP") && !sc.contains("KR"),
+                "cjk_sc 不应落入 JP/KR 字形: {sc}"
+            );
+        }
+        assert!((RenderConfig::default().font_size_px - 17.5).abs() < 0.01);
     }
 
     #[test]

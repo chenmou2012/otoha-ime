@@ -83,7 +83,7 @@ const THEME_OPTIONS: { value: FluentUiThemeMode; label: string }[] = [
               type="range"
               min="12"
               max="26"
-              step="1"
+              step="0.5"
               :disabled="saving"
               class="otoha-range flex-1"
               @change="
@@ -93,8 +93,8 @@ const THEME_OPTIONS: { value: FluentUiThemeMode; label: string }[] = [
                   })
               "
             />
-            <span class="mono-num w-11 text-right text-xs font-semibold text-text">
-              {{ fontSize }} px
+            <span class="mono-num w-14 text-right text-xs font-semibold text-text">
+              {{ Number.isInteger(fontSize) ? fontSize : fontSize.toFixed(1) }} px
             </span>
           </div>
         </template>

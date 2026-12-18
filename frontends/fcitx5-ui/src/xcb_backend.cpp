@@ -111,7 +111,9 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
                     XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, mask, values);
 
   gc = xcb_generate_id(conn);
-  xcb_create_gc(conn, gc, window, 0, nullptr);
+  const uint32_t gc_mask = XCB_GC_GRAPHICS_EXPOSURES;
+  const uint32_t gc_vals[1] = {0u};
+  xcb_create_gc(conn, gc, window, gc_mask, gc_vals);
 
   // 设置 WM_NAME 与 WM_CLASS，使 KWin XWayland 按 Fcitx 候选浮窗规则处理堆叠
   constexpr char kWmName[] = "Otoha Fluent Input Window";
@@ -208,12 +210,16 @@ void XcbDisplayState::hide() {
     xcb_flush(conn);
   }
   mapped = false;
+  win_w = 0;
+  win_h = 0;
+  last_win_x = INT_MIN;
+  last_win_y = INT_MIN;
 }
 
 void XcbDisplayState::scheduleFrame() {
   if (!parent || !parent->instance() || frame_timer) return;
   frame_timer = parent->instance()->eventLoop().addTimeEvent(
-      CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 8333ULL, 2000ULL,
+      CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 16000ULL, 2000ULL,
       [this](fcitx::EventSourceTime*, uint64_t) {
         frame_timer.reset();
         if (mapped) renderFrame(false);
@@ -245,22 +251,39 @@ void XcbDisplayState::renderFrame(bool force_raise) {
     y = std::max(0, last_cursor_y - static_cast<int32_t>(h) + m.anchor_offset_y - 4);
   }
 
-  // 先在离屏 32-bit pixmap 上完成全部条带上传，再原子 copy_area 到窗口，彻底消除闪烁
-  const uint32_t stride = w * 4u;
-  pixel_buf.resize(static_cast<size_t>(stride) * h);
-  const bool needs_more =
-      otoha_ui_render_bgra(parent->renderer(), now_ms, pixel_buf.data(), w, h, stride);
-
-  ensurePixmap(w, h);
-  const uint32_t max_rows = std::max(1u, 65536u / std::max(stride, 1u));
-  for (uint32_t row = 0; row < h; row += max_rows) {
-    const uint32_t chunk_h = std::min(max_rows, h - row);
-    xcb_put_image(conn, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, gc, static_cast<uint16_t>(w),
-                  static_cast<uint16_t>(chunk_h), 0, static_cast<int16_t>(row), 0, 32,
-                  chunk_h * stride, pixel_buf.data() + static_cast<size_t>(row) * stride);
+  // 高水位分桶窗口尺寸（透明 ARGB 区域完全不可见，输入会话期间只增不缩），
+  // 彻底避免 XWayland 因每次按键/收缩动画调用 configure_window(W|H) 重建后备缓冲导致闪烁。
+  auto roundBucket = [](uint32_t v, uint32_t min_v, uint32_t step) -> uint32_t {
+    const uint32_t base = std::max(v, min_v);
+    return ((base + step - 1u) / step) * step;
+  };
+  const uint32_t max_avail_w = static_cast<uint32_t>(std::max(1, scr_w - x));
+  const uint32_t max_avail_h = static_cast<uint32_t>(std::max(1, scr_h - y));
+  uint32_t alloc_w = std::max(w, std::min(roundBucket(w, 512u, 128u), max_avail_w));
+  uint32_t alloc_h = std::max(h, std::min(roundBucket(h, 96u, 64u), max_avail_h));
+  if (mapped) {
+    alloc_w = std::max(alloc_w, win_w);
+    alloc_h = std::max(alloc_h, win_h);
   }
 
-  // 仅在几何变更或显式置顶请求时发送 configure_window，避免动画帧反复触发 XWayland 重分配
+  // 先清零整张离屏缓冲，再以 alloc_stride 渲染有效候选框区域，右侧/底侧保持全透明
+  const uint32_t alloc_stride = alloc_w * 4u;
+  pixel_buf.resize(static_cast<size_t>(alloc_stride) * alloc_h);
+  std::memset(pixel_buf.data(), 0, pixel_buf.size());
+  const bool needs_more =
+      otoha_ui_render_bgra(parent->renderer(), now_ms, pixel_buf.data(), w, h, alloc_stride);
+
+  ensurePixmap(alloc_w, alloc_h);
+  const uint32_t max_rows = std::max(1u, 65536u / std::max(alloc_stride, 1u));
+  for (uint32_t row = 0; row < alloc_h; row += max_rows) {
+    const uint32_t chunk_h = std::min(max_rows, alloc_h - row);
+    xcb_put_image(conn, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, gc, static_cast<uint16_t>(alloc_w),
+                  static_cast<uint16_t>(chunk_h), 0, static_cast<int16_t>(row), 0, 32,
+                  chunk_h * alloc_stride,
+                  pixel_buf.data() + static_cast<size_t>(row) * alloc_stride);
+  }
+
+  // 仅在首次映射、坐标变化、高水位扩容或显式置顶时发 configure_window
   uint16_t cfg_mask = 0;
   uint32_t cfg_vals[5];
   size_t cfg_n = 0;
@@ -271,12 +294,12 @@ void XcbDisplayState::renderFrame(bool force_raise) {
     last_win_x = x;
     last_win_y = y;
   }
-  if (!mapped || w != win_w || h != win_h) {
+  if (!mapped || alloc_w != win_w || alloc_h != win_h) {
     cfg_mask |= XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT;
-    cfg_vals[cfg_n++] = w;
-    cfg_vals[cfg_n++] = h;
-    win_w = w;
-    win_h = h;
+    cfg_vals[cfg_n++] = alloc_w;
+    cfg_vals[cfg_n++] = alloc_h;
+    win_w = alloc_w;
+    win_h = alloc_h;
   }
   if (!mapped || force_raise) {
     cfg_mask |= XCB_CONFIG_WINDOW_STACK_MODE;
@@ -408,6 +431,7 @@ void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bo
       st->last_cursor_h = rect.height();
     }
   }
+  st->frame_timer.reset();
   st->renderFrame(/*force_raise=*/true);
 }
 
