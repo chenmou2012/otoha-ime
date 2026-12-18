@@ -91,6 +91,7 @@ const mockConfig: RuntimeConfig = {
   enabled: true,
   active_model_id: "otoha-v2-flash-1217-w4dec-i8",
   input_scheme: "flypy",
+  double_pinyin_preedit_mode: "expanded",
   beam_width: 0,
   beam_prune_gap: 5.5,
   beam_prune_gap_auto: true,

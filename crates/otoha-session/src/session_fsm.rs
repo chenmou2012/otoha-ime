@@ -1299,7 +1299,7 @@ impl SessionFsm {
             return tool_out;
         }
 
-        // 9. 双拼分号韵母键与常规编码字母 / 撇号。
+        // 9. 双拼分号韵母键（仅当前音节处于偶数韵母位时作为编码插入；奇数声母位交由后续标点顶屏处理）与常规编码字母 / 撇号。
         let in_tool_mode = self.in_tool_mode(cfg);
         if !in_tool_mode
             && ev.key == FsmKeyCode::Ascii
@@ -1307,11 +1307,19 @@ impl SessionFsm {
             && !ev.has_shift()
             && cfg.scheme_uses_semicolon
         {
-            self.insert_at_cursor(';');
-            self.keystrokes = self.keystrokes.saturating_add(1);
-            out.consumed = true;
-            out.need_compose = true;
-            return out;
+            let before_cursor = &self.raw[self.seg_start..self.cursor];
+            let since_quote = before_cursor
+                .rsplit_once('\'')
+                .map_or(before_cursor, |(_, tail)| tail);
+            // 前导未分隔字符数为奇数时，本次 `;` 落在双拼第二键（韵母位），如 `k;` -> `king`/`ting`；
+            // 为偶数时（如 `jb` 或 `k;` 之后），`;` 落在下一音节声母位，放行给标点一键顶屏（输出 `；`）。
+            if since_quote.len() % 2 == 1 {
+                self.insert_at_cursor(';');
+                self.keystrokes = self.keystrokes.saturating_add(1);
+                out.consumed = true;
+                out.need_compose = true;
+                return out;
+            }
         }
         if ev.key == FsmKeyCode::Ascii
             && !ev.has_shift()
@@ -3119,17 +3127,45 @@ mod tests {
         assert_eq!(fsm.cursor(), 2);
     }
 
-    // 41. 双拼分号韵母键在开启 scheme_uses_semicolon 时正常插入
+    // 41. 双拼分号韵母键在开启 scheme_uses_semicolon 时区分韵母位与标点顶屏位
     #[test]
     fn shuangpin_semicolon_inserts_when_enabled() {
         let mut fsm = SessionFsm::new();
         let cfg = FsmConfig {
             scheme_uses_semicolon: true,
+            punct_auto_commit: true,
+            punct_auto_commit_mask: 0xFF,
             ..FsmConfig::default()
         };
+        // 41a. 空串直接输出中文分号 `；`
+        let empty_sc = fsm.on_key(FsmKeyEvent::ascii(b';', 0), &cfg);
+        assert!(empty_sc.consumed && fsm.last_commit().commit_text == "；");
+
+        // 41b. 单声母后（奇数位 → 偶数韵母位）作为双拼韵母键插入
         type_letters(&mut fsm, "k", &cfg);
         let sc = fsm.on_key(FsmKeyEvent::ascii(b';', 0), &cfg);
         assert!(sc.consumed && sc.need_compose && fsm.raw() == "k;");
+
+        // 41c. 完整双拼音节后（偶数位 → 新音节奇数声母位）触发中文标点一键顶屏
+        fsm.apply_compose_response(
+            Some("kan".into()),
+            Some(0),
+            vec![mk_cand("看", "otoha_top1", 0, 2)],
+            1,
+            false,
+            0,
+            false,
+            &cfg,
+        );
+        let commit_sc = fsm.on_key(FsmKeyEvent::ascii(b';', 0), &cfg);
+        assert!(commit_sc.consumed && fsm.last_commit().commit_text == "看；");
+        assert!(fsm.last_commit().punct_auto_commit);
+        assert!(!fsm.is_composing());
+
+        // 41d. 多音节中途第三个字母后（`jbk` -> 3 字节）继续把 `;` 作为韵母键插入
+        type_letters(&mut fsm, "jbk", &cfg);
+        let mid_sc = fsm.on_key(FsmKeyEvent::ascii(b';', 0), &cfg);
+        assert!(mid_sc.consumed && mid_sc.need_compose && fsm.raw() == "jbk;");
     }
 
     // 42. 只读离线/无模型提示态下空格与数字键均被拦截，不把提示文案上屏

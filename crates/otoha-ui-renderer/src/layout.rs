@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight};
 
 use crate::tokens::{
-    ITEM_GAP_H, ITEM_PAD_LEFT, ITEM_PAD_RIGHT, ITEM_PAD_Y, LABEL_TEXT_GAP, PAGER_BTN_H,
-    PAGER_BTN_W, PANEL_PAD_X, PANEL_PAD_Y, PREEDIT_PAD_X, PREEDIT_PAD_Y, SHADOW_BOTTOM,
-    SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, TEXT_COMMENT_GAP,
+    DEFAULT_MAX_LOGICAL_W, ITEM_GAP_H, ITEM_PAD_LEFT, ITEM_PAD_RIGHT, ITEM_PAD_Y, LABEL_TEXT_GAP,
+    PAGER_BTN_H, PAGER_BTN_W, PANEL_PAD_X, PANEL_PAD_Y, PREEDIT_PAD_X, PREEDIT_PAD_Y,
+    SHADOW_BOTTOM, SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, TEXT_COMMENT_GAP,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -41,6 +41,7 @@ pub struct PanelSnapshot {
     pub aux_down: String,
     pub candidates: Vec<CandidateInput>,
     pub cursor_index: Option<usize>,
+    pub page_index: Option<i32>,
     pub has_prev_page: bool,
     pub has_next_page: bool,
     pub visible: bool,
@@ -52,6 +53,7 @@ pub struct RenderConfig {
     pub reduced_motion: bool,
     pub font_size_px: f32,
     pub scale_factor: f32,
+    pub max_logical_w: f32,
 }
 
 /// 启动期探测并锁定的字体回退链（简体中文优先 + 西文无衬线 + 等宽数字序号）。
@@ -162,6 +164,7 @@ impl Default for RenderConfig {
             reduced_motion: false,
             font_size_px: 17.5,
             scale_factor: 1.0,
+            max_logical_w: DEFAULT_MAX_LOGICAL_W,
         }
     }
 }
@@ -176,6 +179,8 @@ pub struct PreeditRowLayout {
     pub preedit: Option<ShapedText>,
     pub preedit_x: f32,
     pub preedit_y: f32,
+    pub preedit_scroll_x: f32,
+    pub preedit_view_w: f32,
     pub caret_x: Option<f32>,
     pub aux_up: Option<ShapedText>,
     pub aux_up_x: f32,
@@ -384,7 +389,14 @@ pub fn build_layout(
             None
         };
 
-        let (pre_shaped, pre_x, caret_x) = if show_preedit_str {
+        let max_panel_w = if cfg.max_logical_w.is_finite() && cfg.max_logical_w >= 320.0 {
+            cfg.max_logical_w
+        } else {
+            DEFAULT_MAX_LOGICAL_W
+        };
+        let avail_pre_w = (max_panel_w - PANEL_PAD_X * 2.0 - PREEDIT_PAD_X - (x - PANEL_PAD_X)).max(160.0);
+
+        let (pre_shaped, pre_x, pre_scroll_x, pre_view_w, caret_x) = if show_preedit_str {
             let st = shape_single_line(
                 font_system,
                 &snap.preedit,
@@ -394,13 +406,23 @@ pub fn build_layout(
                 fonts.preedit_family(&snap.preedit),
             );
             let px = x;
-            let cx = snap
+            let caret_rel = snap
                 .preedit_cursor
-                .map(|c| px + cursor_byte_to_x(&st.buffer, c.min(snap.preedit.len())));
-            x += st.width + 2.0;
-            (Some(st), px, cx)
+                .map(|c| cursor_byte_to_x(&st.buffer, c.min(snap.preedit.len())));
+            // 超长预编辑防溢出：超过可用宽度时按光标位置自动左滚，保证光标始终可见且不撑爆屏幕
+            let (scroll_x, view_w) = if st.width > avail_pre_w {
+                let focus_x = caret_rel.unwrap_or(st.width);
+                let max_scroll = (st.width - avail_pre_w).max(0.0);
+                let sx = (focus_x - (avail_pre_w - 14.0)).clamp(0.0, max_scroll);
+                (sx, avail_pre_w)
+            } else {
+                (0.0, st.width)
+            };
+            let cx = caret_rel.map(|rel| px + (rel - scroll_x).clamp(0.0, view_w));
+            x += view_w + 2.0;
+            (Some(st), px, scroll_x, view_w, cx)
         } else {
-            (None, x, None)
+            (None, x, 0.0, 0.0, None)
         };
 
         let header_w = x + PREEDIT_PAD_X - PANEL_PAD_X;
@@ -419,6 +441,8 @@ pub fn build_layout(
             preedit: pre_shaped,
             preedit_x: pre_x,
             preedit_y: y,
+            preedit_scroll_x: pre_scroll_x,
+            preedit_view_w: pre_view_w,
             caret_x,
             aux_up,
             aux_up_x,

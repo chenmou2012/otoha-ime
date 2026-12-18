@@ -5,6 +5,7 @@ import {
   Hash,
   Languages,
   Repeat,
+  Type,
 } from "lucide-vue-next";
 import SegmentedControl from "../ui/SegmentedControl.vue";
 import SettingsCard from "../ui/SettingsCard.vue";
@@ -37,6 +38,14 @@ const CYCLE_KEY_OPTIONS: { value: RuntimeConfig["sentence_cycle_key"]; label: st
   { value: "tab", label: "Tab" },
   { value: "grave", label: "反引号 `" },
   { value: "off", label: "关闭" },
+];
+
+const DP_PREEDIT_OPTIONS: {
+  value: RuntimeConfig["double_pinyin_preedit_mode"];
+  label: string;
+}[] = [
+  { value: "expanded", label: "展开全拼" },
+  { value: "compact", label: "紧凑原码" },
 ];
 
 function togglePunctKey(ch: string) {
@@ -121,6 +130,22 @@ function togglePunctKey(ch: string) {
           :disabled="!online || saving"
           label="输出繁体中文"
           @update:model-value="(v) => emit('patch-config', { traditional_chinese: v })"
+        />
+      </template>
+    </SettingsCard>
+
+    <SettingsCard
+      v-if="config.input_scheme !== 'full_pinyin'"
+      title="双拼预编辑显示"
+      description="展开全拼便于核对音节读音，紧凑原码直接显示按键编码（如 ve'ui'bu'vg）"
+      :icon="Type"
+    >
+      <template #action>
+        <SegmentedControl
+          :model-value="config.double_pinyin_preedit_mode"
+          :options="DP_PREEDIT_OPTIONS"
+          :disabled="!online || saving"
+          @update:model-value="(v) => emit('patch-config', { double_pinyin_preedit_mode: v })"
         />
       </template>
     </SettingsCard>

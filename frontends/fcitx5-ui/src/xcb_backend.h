@@ -24,6 +24,7 @@ class XcbBackend {
   bool hasAnySupport() const;
   bool supportsDisplay(const std::string& display) const;
   float scaleFactorForDisplay(const std::string& display) const;
+  uint32_t maxLogicalWidthForDisplay(const std::string& display) const;
 
   void present(const std::string& display, fcitx::InputContext* ic, bool visible,
                bool freeze_pos = false);

@@ -337,6 +337,8 @@ pub const EXIT_MS: u64 = 75;
 pub const PANEL_SPRING_OMEGA: f32 = 38.0;
 pub const PILL_SWITCH_OMEGA: f32 = 30.0;
 pub const PILL_TYPING_OMEGA: f32 = 46.0;
+pub const CARET_SPRING_OMEGA: f32 = 50.0;
+pub const PAGE_GLIDE_MS: u64 = 90;
 pub const DIFF_LIFT_MS: u64 = 145;
 pub const DIFF_GLOW_MS: u64 = 280;
 
@@ -359,10 +361,16 @@ pub struct MotionState {
     pub pill_w: Spring,
     pub pill_h: Spring,
     pub pill_visible: bool,
+    pub caret_x: Spring,
+    pub caret_visible: bool,
+    pub page_slide_x: Tween,
+    pub page_alpha: Tween,
     pub diff_anim: Option<DiffSpanAnim>,
     pub prev_top1: String,
+    pub prev_preedit: String,
     pub prev_preedit_len: usize,
     pub prev_cursor_index: Option<usize>,
+    pub prev_page_index: Option<i32>,
 }
 
 impl Default for MotionState {
@@ -378,10 +386,16 @@ impl Default for MotionState {
             pill_w: Spring::constant(0.0),
             pill_h: Spring::constant(0.0),
             pill_visible: false,
+            caret_x: Spring::constant(0.0),
+            caret_visible: false,
+            page_slide_x: Tween::constant(0.0),
+            page_alpha: Tween::constant(1.0),
             diff_anim: None,
             prev_top1: String::new(),
+            prev_preedit: String::new(),
             prev_preedit_len: 0,
             prev_cursor_index: None,
+            prev_page_index: None,
         }
     }
 }
@@ -415,10 +429,15 @@ impl MotionState {
         self.entrance.snap(0.0);
         self.exit_y.snap(0.0);
         self.pill_visible = false;
+        self.caret_visible = false;
+        self.page_slide_x.snap(0.0);
+        self.page_alpha.snap(1.0);
         self.diff_anim = None;
         self.prev_top1.clear();
+        self.prev_preedit.clear();
         self.prev_preedit_len = 0;
         self.prev_cursor_index = None;
+        self.prev_page_index = None;
     }
 
     /// 启动与唤起呼应的极短微弱淡出（75ms ease-in + 3.5px 轻沉），随时可被新按键 0ms 打断。
@@ -442,11 +461,16 @@ impl MotionState {
         self.pill_y.advance(now_ms);
         self.pill_w.advance(now_ms);
         self.pill_h.advance(now_ms);
+        self.caret_x.advance(now_ms);
         // 冻结尺寸与胶囊位置，仅做极短透明淡出与微沉
         let pw = self.panel_w.value(now_ms);
         let ph = self.panel_h.value(now_ms);
         self.panel_w.snap(pw, now_ms);
         self.panel_h.snap(ph, now_ms);
+        let cx = self.caret_x.value(now_ms);
+        self.caret_x.snap(cx, now_ms);
+        self.page_slide_x.snap(0.0);
+        self.page_alpha.snap(1.0);
         self.phase = VisibilityPhase::Exiting;
         self.entrance
             .start(cur_alpha, 0.0, now_ms, EXIT_MS, Easing::EaseInQuad);
@@ -454,8 +478,10 @@ impl MotionState {
             .start(cur_y, cur_y + 3.5, now_ms, EXIT_MS, Easing::EaseInQuad);
         self.diff_anim = None;
         self.prev_top1.clear();
+        self.prev_preedit.clear();
         self.prev_preedit_len = 0;
         self.prev_cursor_index = None;
+        self.prev_page_index = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -464,17 +490,20 @@ impl MotionState {
         target_w: f32,
         target_h: f32,
         target_pill: Option<(f32, f32, f32, f32)>,
+        target_caret_x: Option<f32>,
         cursor_index: Option<usize>,
-        preedit_len: usize,
+        page_index: Option<i32>,
+        preedit: &str,
         top1_text: Option<&str>,
         now_ms: u64,
         reduced_motion: bool,
     ) {
         let prev_phase = self.phase;
+        let preedit_len = preedit.chars().count();
         self.phase = VisibilityPhase::Visible;
 
         if prev_phase != VisibilityPhase::Visible {
-            // 首次呼出或打断极速退场：尺寸与胶囊直接落位，首帧即达 35% 透明度（不交白卷）
+            // 首次呼出或打断极速退场：尺寸、胶囊与光标直接落位，首帧即达 35% 透明度（不交白卷）
             self.panel_w.snap(target_w, now_ms);
             self.panel_h.snap(target_h, now_ms);
             if let Some((px, py, pw, ph)) = target_pill {
@@ -486,6 +515,14 @@ impl MotionState {
             } else {
                 self.pill_visible = false;
             }
+            if let Some(cx) = target_caret_x {
+                self.caret_x.snap(cx, now_ms);
+                self.caret_visible = true;
+            } else {
+                self.caret_visible = false;
+            }
+            self.page_slide_x.snap(0.0);
+            self.page_alpha.snap(1.0);
             self.exit_y.snap(0.0);
             if reduced_motion {
                 self.entrance.snap(1.0);
@@ -506,8 +543,30 @@ impl MotionState {
             self.panel_h
                 .retarget(target_h, now_ms, PANEL_SPRING_OMEGA, reduced_motion);
 
+            // 检测同句翻页（预编辑不变且页码发生变化），触发极轻 ±4px 方向滑入
+            let page_dir: f32 = if !reduced_motion
+                && preedit == self.prev_preedit
+                && let (Some(curr_p), Some(prev_p)) = (page_index, self.prev_page_index)
+                && curr_p != prev_p
+            {
+                if curr_p > prev_p { 1.0 } else { -1.0 }
+            } else {
+                0.0
+            };
+
+            if page_dir != 0.0 {
+                self.page_slide_x
+                    .start(4.0 * page_dir, 0.0, now_ms, PAGE_GLIDE_MS, Easing::FluentDecel);
+                self.page_alpha
+                    .start(0.65, 1.0, now_ms, PAGE_GLIDE_MS, Easing::FluentDecel);
+            } else if preedit != self.prev_preedit {
+                self.page_slide_x.snap(0.0);
+                self.page_alpha.snap(1.0);
+            }
+
             if let Some((px, py, pw, ph)) = target_pill {
-                if !self.pill_visible || reduced_motion {
+                if !self.pill_visible || reduced_motion || page_dir != 0.0 {
+                    // 翻页时焦点胶囊直接对齐新页首项，避免跨栏回飞
                     self.pill_x.snap(px, now_ms);
                     self.pill_y.snap(py, now_ms);
                     self.pill_w.snap(pw, now_ms);
@@ -529,8 +588,20 @@ impl MotionState {
                 self.pill_visible = false;
             }
 
-            // Tab 整句轮换或原地候选取词替换：仅当预编辑音节长度一致且候选 #0 文本发生变化时触发
+            if let Some(cx) = target_caret_x {
+                if !self.caret_visible || reduced_motion {
+                    self.caret_x.snap(cx, now_ms);
+                } else {
+                    self.caret_x.retarget(cx, now_ms, CARET_SPRING_OMEGA, false);
+                }
+                self.caret_visible = true;
+            } else {
+                self.caret_visible = false;
+            }
+
+            // Tab 整句轮换或原地候选取词替换：仅当预编辑音节长度一致、未翻页且候选 #0 变化时触发
             if !reduced_motion
+                && page_dir == 0.0
                 && let Some(curr) = top1_text
                 && !self.prev_top1.is_empty()
                 && preedit_len == self.prev_preedit_len
@@ -545,12 +616,15 @@ impl MotionState {
                         glow_duration_ms: DIFF_GLOW_MS,
                     });
                 }
-            } else if preedit_len != self.prev_preedit_len {
+            } else if preedit_len != self.prev_preedit_len || page_dir != 0.0 {
                 self.diff_anim = None;
             }
         }
 
         self.prev_cursor_index = cursor_index;
+        self.prev_page_index = page_index;
+        self.prev_preedit.clear();
+        self.prev_preedit.push_str(preedit);
         self.prev_preedit_len = preedit_len;
         self.prev_top1.clear();
         if let Some(t) = top1_text {
@@ -571,6 +645,9 @@ impl MotionState {
                             || self.pill_y.is_active(now_ms)
                             || self.pill_w.is_active(now_ms)
                             || self.pill_h.is_active(now_ms)))
+                    || (self.caret_visible && self.caret_x.is_active(now_ms))
+                    || self.page_slide_x.is_active(now_ms)
+                    || self.page_alpha.is_active(now_ms)
                     || self.diff_anim.is_some_and(|d| d.is_active(now_ms))
             }
         }

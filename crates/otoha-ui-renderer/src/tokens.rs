@@ -49,6 +49,8 @@ pub struct Palette {
     pub divider: Rgba,
     /// 选中候选焦点胶囊背景
     pub pill_bg: Rgba,
+    /// 鼠标悬停轻质底纹（Magpie subtle hover）
+    pub hover_bg: Rgba,
     /// 选中候选焦点胶囊边框
     pub pill_border: Rgba,
     /// 选中候选焦点胶囊顶边高光
@@ -92,6 +94,7 @@ impl Palette {
                 border_bottom: Rgba::new(0, 0, 0, 0.36),
                 divider: Rgba::new(255, 255, 255, 0.065),
                 pill_bg: Rgba::new(0x32, 0x37, 0x42, 0.94),
+                hover_bg: Rgba::new(255, 255, 255, 0.065),
                 pill_border: Rgba::new(255, 255, 255, 0.09),
                 pill_highlight: Rgba::new(255, 255, 255, 0.12),
                 primary: Rgba::new(0x24, 0xc4, 0xb6, 1.0),
@@ -116,6 +119,7 @@ impl Palette {
                 border_bottom: Rgba::new(15, 23, 42, 0.16),
                 divider: Rgba::new(15, 23, 42, 0.065),
                 pill_bg: Rgba::new(0xec, 0xf1, 0xf6, 0.96),
+                hover_bg: Rgba::new(15, 23, 42, 0.055),
                 pill_border: Rgba::new(15, 23, 42, 0.075),
                 pill_highlight: Rgba::new(255, 255, 255, 0.95),
                 primary: Rgba::new(0x0d, 0x8a, 0x80, 1.0),
@@ -160,3 +164,4 @@ pub const PAGER_BTN_W: f32 = 22.0;
 pub const PAGER_BTN_H: f32 = 24.0;
 pub const PREEDIT_PAD_X: f32 = 8.0;
 pub const PREEDIT_PAD_Y: f32 = 4.0;
+pub const DEFAULT_MAX_LOGICAL_W: f32 = 920.0;

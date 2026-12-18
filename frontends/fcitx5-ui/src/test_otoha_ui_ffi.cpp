@@ -17,6 +17,7 @@ int main() {
   cfg.reduced_motion = 0;
   cfg.font_size_px = 17.5f;
   cfg.scale_factor = 1.5f;
+  cfg.max_logical_w = 920;
   otoha_ui_set_config(ui, &cfg);
 
   const std::string preedit = "ni'hao'shi'jie";
@@ -34,6 +35,7 @@ int main() {
   snap.candidates = cands;
   snap.candidate_count = 2;
   snap.cursor_index = 0;
+  snap.page_index = 0;
   snap.has_prev_page = 0;
   snap.has_next_page = 1;
   snap.visible = 1;
@@ -59,6 +61,12 @@ int main() {
     if (b != 0) ++non_zero;
   }
   assert(non_zero > 200);
+
+  // 验证悬停目标去重（仅状态变化返回 true）
+  assert(otoha_ui_set_hover(ui, 1));
+  assert(!otoha_ui_set_hover(ui, 1));
+  assert(otoha_ui_set_hover(ui, -1));
+  assert(!otoha_ui_set_hover(ui, -1));
 
   // 隐藏触发 75ms 极短淡出，结束后自动归零；reset_immediate 立即清空
   snap.visible = 0;

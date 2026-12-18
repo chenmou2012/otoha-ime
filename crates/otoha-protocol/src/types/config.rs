@@ -39,6 +39,9 @@ fn default_input_scheme() -> String {
 fn default_candidate_nav_mode() -> String {
     "horizontal".to_owned()
 }
+fn default_double_pinyin_preedit_mode() -> String {
+    "expanded".to_owned()
+}
 fn default_candidate_page_size() -> usize {
     7
 }
@@ -209,9 +212,13 @@ pub struct RuntimeConfig {
     #[serde(default = "default_candidate_page_size")]
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub candidate_page_size: usize,
-    /// 是否在宿主文本框内显示行内预编辑（关闭时固定在悬浮候选窗内展示，候选框不随打字移动）
+    /// 是否在宿主文本框内显示行内预编辑（保留旧字段兼容，已固定关闭）
     #[serde(default)]
     pub inline_preedit: bool,
+    /// 双拼候选窗顶部预编辑显示风格：`expanded`（展开完整全拼，默认）| `compact`（紧凑双拼原码分段）
+    #[serde(default = "default_double_pinyin_preedit_mode")]
+    #[cfg_attr(feature = "ts-export", ts(type = "\"expanded\" | \"compact\""))]
+    pub double_pinyin_preedit_mode: String,
     /// 是否为神经预测候选词绘制底线下划线标识（默认开启）
     #[serde(default = "default_true")]
     pub candidate_underline: bool,
@@ -306,6 +313,7 @@ impl Default for RuntimeConfig {
             candidate_nav_mode: default_candidate_nav_mode(),
             candidate_page_size: default_candidate_page_size(),
             inline_preedit: false,
+            double_pinyin_preedit_mode: default_double_pinyin_preedit_mode(),
             candidate_underline: true,
             tools_enabled: ToolsConfig::default(),
             stats_enabled: true,
@@ -373,6 +381,11 @@ impl RuntimeConfig {
         // 固定横排候选栏与候选窗内预编辑（保留旧字段反序列化兼容，统一归一化为 horizontal / false）
         self.candidate_nav_mode = default_candidate_nav_mode();
         self.inline_preedit = false;
+        let dp_mode = self.double_pinyin_preedit_mode.trim().to_ascii_lowercase();
+        self.double_pinyin_preedit_mode = match dp_mode.as_str() {
+            "expanded" | "compact" => dp_mode,
+            _ => default_double_pinyin_preedit_mode(),
+        };
         self.candidate_page_size = self.candidate_page_size.clamp(3, 9);
         let allowed_puncts = [",", ".", ";", ":", "!", "?", "\\", "^"];
         let mut kept_puncts = Vec::new();
@@ -555,6 +568,9 @@ impl RuntimeConfig {
         }
         if let Some(v) = patch.inline_preedit {
             self.inline_preedit = v;
+        }
+        if let Some(v) = patch.double_pinyin_preedit_mode {
+            self.double_pinyin_preedit_mode = v;
         }
         if let Some(v) = patch.candidate_underline {
             self.candidate_underline = v;
@@ -820,6 +836,9 @@ pub struct ConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub inline_preedit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "\"expanded\" | \"compact\""))]
+    pub double_pinyin_preedit_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub candidate_underline: Option<bool>,

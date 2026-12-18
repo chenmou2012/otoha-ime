@@ -158,15 +158,36 @@ static const wl_pointer_listener kPointerListener = {
       st->pointer_inside = (surf != nullptr && surf == st->surface);
       st->pointer_x = wl_fixed_to_double(sx);
       st->pointer_y = wl_fixed_to_double(sy);
+      if (st->pointer_inside && st->mapped && st->parent && st->parent->renderer()) {
+        const int32_t hit = otoha_ui_hit_test(st->parent->renderer(),
+                                              static_cast<float>(st->pointer_x),
+                                              static_cast<float>(st->pointer_y));
+        if (otoha_ui_set_hover(st->parent->renderer(), hit)) {
+          st->renderAndCommit();
+        }
+      }
     },
     .leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) {
       auto* st = static_cast<WaylandDisplayState*>(data);
       st->pointer_inside = false;
+      if (st->mapped && st->parent && st->parent->renderer()) {
+        if (otoha_ui_set_hover(st->parent->renderer(), -1)) {
+          st->renderAndCommit();
+        }
+      }
     },
     .motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
       auto* st = static_cast<WaylandDisplayState*>(data);
       st->pointer_x = wl_fixed_to_double(sx);
       st->pointer_y = wl_fixed_to_double(sy);
+      if (st->pointer_inside && st->mapped && st->parent && st->parent->renderer()) {
+        const int32_t hit = otoha_ui_hit_test(st->parent->renderer(),
+                                              static_cast<float>(st->pointer_x),
+                                              static_cast<float>(st->pointer_y));
+        if (otoha_ui_set_hover(st->parent->renderer(), hit)) {
+          st->renderAndCommit();
+        }
+      }
     },
     .button = [](void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
       auto* st = static_cast<WaylandDisplayState*>(data);
@@ -292,6 +313,9 @@ void WaylandDisplayState::hide() {
   cancelFrameCallback();
   pending_redraw = false;
   defer_redraw.reset();
+  if (parent && parent->renderer()) {
+    otoha_ui_set_hover(parent->renderer(), -1);
+  }
   if (mapped && surface) {
     wl_surface_attach(surface, nullptr, 0, 0);
     wl_surface_commit(surface);

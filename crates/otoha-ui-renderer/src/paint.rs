@@ -332,6 +332,7 @@ pub fn render_frame_pixmap(
     layout: &PanelLayout,
     motion: &MotionState,
     cfg: &RenderConfig,
+    hovered_hit: i32,
     now_ms: u64,
 ) {
     pixmap.fill(tiny_skia::Color::TRANSPARENT);
@@ -422,34 +423,41 @@ pub fn render_frame_pixmap(
             );
         }
         if let Some(pbuf) = &pre.preedit {
+            let pre_clip_x0 = ((panel_x + pre.preedit_x).max(panel_x + 2.0) * scale).floor() as i32;
+            let pre_clip_x1 = ((panel_x + pre.preedit_x + pre.preedit_view_w + 2.0)
+                .min(panel_right)
+                * scale)
+                .ceil() as i32;
+            let pre_clip = (pre_clip_x0, text_clip.1, pre_clip_x1, text_clip.3);
             draw_buffer(
                 pixmap,
                 font_system,
                 swash_cache,
                 &pbuf.buffer,
-                panel_x + pre.preedit_x,
+                panel_x + pre.preedit_x - pre.preedit_scroll_x,
                 panel_y + pre.preedit_y,
                 scale,
                 pal.text_secondary.with_alpha_mul(alpha),
-                text_clip,
+                pre_clip,
                 None,
             );
         }
-        if let Some(cx) = pre.caret_x
-            && panel_x + cx + 1.6 <= panel_right
-        {
-            let caret_h = (pre.row_h - 8.0).max(12.0);
-            if let Some(rect) = build_rounded_rect(
-                panel_x + cx,
-                panel_y + pre.preedit_y + 1.5,
-                1.6,
-                caret_h,
-                0.8,
-            ) {
-                let mut cp = Paint::default();
-                cp.set_color(pal.primary.with_alpha_mul(alpha).to_skia());
-                cp.anti_alias = true;
-                pixmap.fill_path(&rect, &cp, FillRule::Winding, transform, None);
+        if motion.caret_visible {
+            let cx = motion.caret_x.value(now_ms);
+            if panel_x + cx >= panel_x + pre.preedit_x - 1.0 && panel_x + cx + 1.6 <= panel_right {
+                let caret_h = (pre.row_h - 8.0).max(12.0);
+                if let Some(rect) = build_rounded_rect(
+                    panel_x + cx,
+                    panel_y + pre.preedit_y + 1.5,
+                    1.6,
+                    caret_h,
+                    0.8,
+                ) {
+                    let mut cp = Paint::default();
+                    cp.set_color(pal.primary.with_alpha_mul(alpha).to_skia());
+                    cp.anti_alias = true;
+                    pixmap.fill_path(&rect, &cp, FillRule::Winding, transform, None);
+                }
             }
         }
         if !layout.candidates.is_empty() && anim_w > 20.0 {
@@ -468,9 +476,33 @@ pub fn render_frame_pixmap(
         }
     }
 
+    let page_dx = motion.page_slide_x.value(now_ms);
+    let cand_alpha = alpha * motion.page_alpha.value(now_ms).clamp(0.0, 1.0);
+    let effective_hover = if motion.is_interactive() { hovered_hit } else { -1 };
+
+    // 4a. 鼠标悬停轻质底纹（仅作用于非当前选中候选）
+    if effective_hover >= 0
+        && layout.cursor_index != Some(effective_hover as usize)
+        && let Some(hc) = layout.candidates.get(effective_hover as usize)
+    {
+        let hx = panel_x + hc.rect.x + page_dx;
+        let hy = panel_y + hc.rect.y;
+        let hw = hc.rect.w.min((panel_right - hx - 2.0).max(0.0));
+        let hh = hc.rect.h.min((panel_bottom - hy - 2.0).max(0.0));
+        if hw > 8.0
+            && hh > 8.0
+            && let Some(hp) = build_rounded_rect(hx, hy, hw, hh, PILL_RADIUS)
+        {
+            let mut hpaint = Paint::default();
+            hpaint.set_color(pal.hover_bg.with_alpha_mul(cand_alpha).to_skia());
+            hpaint.anti_alias = true;
+            pixmap.fill_path(&hp, &hpaint, FillRule::Winding, transform, None);
+        }
+    }
+
     // 4. 物理滑动的高亮候选焦点胶囊 + WinUI 3 左侧 3px 青蓝竖条（受 panel_right/panel_bottom 约束）
     if motion.pill_visible {
-        let px = panel_x + motion.pill_x.value(now_ms);
+        let px = panel_x + motion.pill_x.value(now_ms) + page_dx;
         let py = panel_y + motion.pill_y.value(now_ms);
         let max_pw = (panel_right - px - 2.0).max(0.0);
         let max_ph = (panel_bottom - py - 2.0).max(0.0);
@@ -481,7 +513,7 @@ pub fn render_frame_pixmap(
             && let Some(pill_path) = build_rounded_rect(px, py, pw, ph, PILL_RADIUS)
         {
             let mut pp = Paint::default();
-            pp.set_color(pal.pill_bg.with_alpha_mul(alpha).to_skia());
+            pp.set_color(pal.pill_bg.with_alpha_mul(cand_alpha).to_skia());
             pp.anti_alias = true;
             pixmap.fill_path(&pill_path, &pp, FillRule::Winding, transform, None);
 
@@ -495,7 +527,7 @@ pub fn render_frame_pixmap(
                 pal.pill_border,
                 pal.pill_highlight,
                 pal.pill_border,
-                alpha,
+                cand_alpha,
                 transform,
             );
 
@@ -510,7 +542,7 @@ pub fn render_frame_pixmap(
                 ACCENT_BAR_W * 0.5,
             ) {
                 let mut bp = Paint::default();
-                bp.set_color(pal.primary.with_alpha_mul(alpha).to_skia());
+                bp.set_color(pal.primary.with_alpha_mul(cand_alpha).to_skia());
                 bp.anti_alias = true;
                 pixmap.fill_path(&bar_path, &bp, FillRule::Winding, transform, None);
             }
@@ -522,9 +554,9 @@ pub fn render_frame_pixmap(
 
     for cand in &layout.candidates {
         let is_active = layout.cursor_index == Some(cand.index);
-        let tx = panel_x + cand.text_x;
+        let tx = panel_x + cand.text_x + page_dx;
         let ty = panel_y + cand.text_y;
-        if panel_x + cand.rect.x >= panel_right || panel_y + cand.rect.y >= panel_bottom {
+        if panel_x + cand.rect.x + page_dx >= panel_right || panel_y + cand.rect.y >= panel_bottom {
             continue;
         }
 
@@ -549,7 +581,7 @@ pub fn render_frame_pixmap(
                     )
                 {
                     let mut gp = Paint::default();
-                    gp.set_color(pal.diff_glow.with_alpha_mul(alpha * glow).to_skia());
+                    gp.set_color(pal.diff_glow.with_alpha_mul(cand_alpha * glow).to_skia());
                     gp.anti_alias = true;
                     pixmap.fill_path(&glow_path, &gp, FillRule::Winding, transform, None);
                 }
@@ -575,7 +607,7 @@ pub fn render_frame_pixmap(
                 pb.line_to(ux1, uy);
                 if let Some(upath) = pb.finish() {
                     let mut up = Paint::default();
-                    up.set_color(pal.neural_underline.with_alpha_mul(alpha).to_skia());
+                    up.set_color(pal.neural_underline.with_alpha_mul(cand_alpha).to_skia());
                     up.anti_alias = true;
                     let stroke = Stroke {
                         width: 1.5,
@@ -594,10 +626,10 @@ pub fn render_frame_pixmap(
                 font_system,
                 swash_cache,
                 &lb.buffer,
-                panel_x + cand.label_x,
+                panel_x + cand.label_x + page_dx,
                 panel_y + cand.label_y,
                 scale,
-                (if is_active { pal.label_active } else { pal.label }).with_alpha_mul(alpha),
+                (if is_active { pal.label_active } else { pal.label }).with_alpha_mul(cand_alpha),
                 text_clip,
                 None,
             );
@@ -611,7 +643,7 @@ pub fn render_frame_pixmap(
             tx,
             ty,
             scale,
-            (if is_active { pal.text_active } else { pal.text }).with_alpha_mul(alpha),
+            (if is_active { pal.text_active } else { pal.text }).with_alpha_mul(cand_alpha),
             text_clip,
             diff_glyph_params,
         );
@@ -622,21 +654,30 @@ pub fn render_frame_pixmap(
                 font_system,
                 swash_cache,
                 &cm.buffer,
-                panel_x + cand.comment_x,
+                panel_x + cand.comment_x + page_dx,
                 panel_y + cand.comment_y,
                 scale,
-                pal.text_muted.with_alpha_mul(alpha),
+                pal.text_muted.with_alpha_mul(cand_alpha),
                 text_clip,
                 None,
             );
         }
     }
 
-    // 6. 翻页箭头（展开未到位时贴近右缘且不溢出卡片）
+    // 6. 翻页箭头（支持悬停微高亮；展开未到位时贴近右缘且不溢出卡片）
     if let Some(pb) = layout.prev_btn
         && panel_x + pb.x + pb.w <= panel_right + 1.0
         && panel_y + pb.y + pb.h <= panel_bottom + 1.0
     {
+        if effective_hover == -2
+            && layout.has_prev_page
+            && let Some(hp) = build_rounded_rect(panel_x + pb.x, panel_y + pb.y, pb.w, pb.h, 5.0)
+        {
+            let mut hpaint = Paint::default();
+            hpaint.set_color(pal.hover_bg.with_alpha_mul(alpha).to_skia());
+            hpaint.anti_alias = true;
+            pixmap.fill_path(&hp, &hpaint, FillRule::Winding, transform, None);
+        }
         draw_chevron(
             pixmap,
             panel_x + pb.x + pb.w * 0.5,
@@ -651,6 +692,15 @@ pub fn render_frame_pixmap(
         && panel_x + nb.x + nb.w <= panel_right + 1.0
         && panel_y + nb.y + nb.h <= panel_bottom + 1.0
     {
+        if effective_hover == -3
+            && layout.has_next_page
+            && let Some(hp) = build_rounded_rect(panel_x + nb.x, panel_y + nb.y, nb.w, nb.h, 5.0)
+        {
+            let mut hpaint = Paint::default();
+            hpaint.set_color(pal.hover_bg.with_alpha_mul(alpha).to_skia());
+            hpaint.anti_alias = true;
+            pixmap.fill_path(&hp, &hpaint, FillRule::Winding, transform, None);
+        }
         draw_chevron(
             pixmap,
             panel_x + nb.x + nb.w * 0.5,

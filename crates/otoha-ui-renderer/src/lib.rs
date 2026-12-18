@@ -13,7 +13,9 @@ use tiny_skia::Pixmap;
 use crate::layout::{CandidateInput, PanelLayout, PanelSnapshot, RenderConfig, ResolvedFonts, build_layout};
 use crate::motion::MotionState;
 use crate::paint::{copy_rgba_to_bgra, render_frame_pixmap};
-use crate::tokens::{SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, SHADOW_BOTTOM, ThemeMode};
+use crate::tokens::{
+    DEFAULT_MAX_LOGICAL_W, SHADOW_BOTTOM, SHADOW_LEFT, SHADOW_RIGHT, SHADOW_TOP, ThemeMode,
+};
 
 /// C99 ABI 结构体定义（与 `include/otoha_ui_renderer.h` 逐字段对齐）。
 #[repr(C)]
@@ -23,6 +25,7 @@ pub struct OtohaUiConfig {
     pub reduced_motion: u8,
     pub font_size_px: f32,
     pub scale_factor: f32,
+    pub max_logical_w: u32,
 }
 
 #[repr(C)]
@@ -51,6 +54,7 @@ pub struct OtohaUiSnapshotInput {
     pub candidates: *const OtohaUiCandidateInput,
     pub candidate_count: usize,
     pub cursor_index: i32,
+    pub page_index: i32,
     pub has_prev_page: u8,
     pub has_next_page: u8,
     pub visible: u8,
@@ -79,6 +83,7 @@ pub struct OtohaUiRenderer {
     motion: MotionState,
     pixmap: Option<Pixmap>,
     layout_dirty: bool,
+    hovered_hit: i32,
 }
 
 impl OtohaUiRenderer {
@@ -97,6 +102,7 @@ impl OtohaUiRenderer {
             motion: MotionState::default(),
             pixmap: None,
             layout_dirty: false,
+            hovered_hit: -1,
         }
     }
 
@@ -108,11 +114,36 @@ impl OtohaUiRenderer {
         let changed = self.config.theme != cfg.theme
             || self.config.reduced_motion != cfg.reduced_motion
             || (self.config.font_size_px - cfg.font_size_px).abs() > 0.05
-            || (self.config.scale_factor - cfg.scale_factor).abs() > 0.005;
+            || (self.config.scale_factor - cfg.scale_factor).abs() > 0.005
+            || (self.config.max_logical_w - cfg.max_logical_w).abs() > 1.0;
         self.config = cfg;
         if changed && self.snapshot.visible {
             self.layout_dirty = true;
         }
+    }
+
+    /// 更新当前指针悬停目标（取值同 `hit_test`）；仅在目标变化且窗口可交互时返回 `true` 提示重绘 1 帧。
+    pub fn set_hover(&mut self, hit_index: i32) -> bool {
+        let normalized = if !self.motion.is_interactive() {
+            -1
+        } else if hit_index >= 0 {
+            if (hit_index as usize) < self.layout.candidates.len() {
+                hit_index
+            } else {
+                -1
+            }
+        } else if (hit_index == -2 && self.layout.has_prev_page)
+            || (hit_index == -3 && self.layout.has_next_page)
+        {
+            hit_index
+        } else {
+            -1
+        };
+        if self.hovered_hit == normalized {
+            return false;
+        }
+        self.hovered_hit = normalized;
+        true
     }
 
     /// 立即重置隐藏（跳过 75ms 退场淡出，用于 suspend 切换回 classicui 或 Wayland 上屏防位移）。
@@ -121,6 +152,7 @@ impl OtohaUiRenderer {
         self.layout = PanelLayout::empty();
         self.motion.hide_immediate();
         self.layout_dirty = false;
+        self.hovered_hit = -1;
     }
 
     pub fn update_snapshot(&mut self, snap: PanelSnapshot, now_ms: u64) {
@@ -133,6 +165,7 @@ impl OtohaUiRenderer {
         if !has_content {
             self.snapshot = PanelSnapshot::default();
             self.layout_dirty = false;
+            self.hovered_hit = -1;
             if self.config.reduced_motion || self.layout.panel_w <= 0.0 || self.layout.panel_h <= 0.0 {
                 self.layout = PanelLayout::empty();
                 self.motion.hide_immediate();
@@ -150,13 +183,22 @@ impl OtohaUiRenderer {
     fn rebuild_layout(&mut self, now_ms: u64) {
         self.layout = build_layout(&mut self.font_system, &self.fonts, &self.snapshot, &self.config);
         let top1 = self.snapshot.candidates.first().map(|c| c.text.as_str());
-        let preedit_len = self.snapshot.preedit.chars().count();
+        let target_caret_x = self.layout.preedit_row.as_ref().and_then(|p| p.caret_x);
+        // 布局重建后校验当前悬停下标仍有效，避免候选数缩小后悬停错位
+        if (self.hovered_hit >= 0 && (self.hovered_hit as usize) >= self.layout.candidates.len())
+            || (self.hovered_hit == -2 && !self.layout.has_prev_page)
+            || (self.hovered_hit == -3 && !self.layout.has_next_page)
+        {
+            self.hovered_hit = -1;
+        }
         self.motion.on_layout_updated(
             self.layout.panel_w,
             self.layout.panel_h,
             self.layout.active_pill_rect(),
+            target_caret_x,
             self.layout.cursor_index,
-            preedit_len,
+            self.snapshot.page_index,
+            &self.snapshot.preedit,
             top1,
             now_ms,
             self.config.reduced_motion,
@@ -215,6 +257,7 @@ impl OtohaUiRenderer {
             &self.layout,
             &self.motion,
             &self.config,
+            self.hovered_hit,
             now_ms,
         );
         self.pixmap.as_ref()
@@ -251,6 +294,7 @@ impl OtohaUiRenderer {
                 &self.layout,
                 &self.motion,
                 &self.config,
+                self.hovered_hit,
                 now_ms,
             );
             copy_rgba_to_bgra(pix, dst, width, height, stride_bytes);
@@ -327,6 +371,11 @@ pub unsafe extern "C" fn otoha_ui_set_config(
         } else {
             1.0
         },
+        max_logical_w: if c.max_logical_w > 0 {
+            (c.max_logical_w as f32).clamp(320.0, 2400.0)
+        } else {
+            DEFAULT_MAX_LOGICAL_W
+        },
     });
 }
 
@@ -376,6 +425,11 @@ pub unsafe extern "C" fn otoha_ui_update_snapshot(
             aux_down: c_utf8_lossy(s.aux_down_ptr, s.aux_down_len),
             candidates,
             cursor_index,
+            page_index: if s.page_index >= 0 {
+                Some(s.page_index)
+            } else {
+                None
+            },
             has_prev_page: s.has_prev_page != 0,
             has_next_page: s.has_next_page != 0,
             visible: s.visible != 0,
@@ -442,6 +496,17 @@ pub unsafe extern "C" fn otoha_ui_hit_test(
     }
     // SAFETY: 非空指针。
     unsafe { (&*ui).hit_test(logical_x, logical_y) }
+}
+
+/// # Safety
+/// `ui` 必须有效或为 NULL。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn otoha_ui_set_hover(ui: *mut OtohaUiRenderer, hit_index: i32) -> bool {
+    if ui.is_null() {
+        return false;
+    }
+    // SAFETY: 非空指针。
+    unsafe { (&mut *ui).set_hover(hit_index) }
 }
 
 #[cfg(test)]
@@ -512,6 +577,7 @@ mod tests {
                 },
             ],
             cursor_index: Some(cursor_idx),
+            page_index: Some(0),
             has_prev_page: false,
             has_next_page: true,
             visible: true,
@@ -575,6 +641,7 @@ mod tests {
             reduced_motion: false,
             font_size_px: 17.5,
             scale_factor: 2.0,
+            max_logical_w: DEFAULT_MAX_LOGICAL_W,
         });
 
         // 1. 首次呼出并在 t=200ms 收敛
@@ -626,11 +693,63 @@ mod tests {
             reduced_motion: true,
             font_size_px: 17.5,
             scale_factor: 2.0,
+            max_logical_w: DEFAULT_MAX_LOGICAL_W,
         });
         r.update_snapshot(sample_snapshot("今天天气真不错", "2/3 · 气→汽", 1), 800);
         let m_light = r.measure(800);
         assert_eq!(m_light.needs_next_frame, 0, "reduced_motion must settle immediately");
         let pix_light = r.render_rgba(800).expect("light frame");
         save_pixmap_png(pix_light, "candidate_light_horizontal.png");
+    }
+
+    #[test]
+    fn hover_dedupes_and_long_preedit_scrolls_within_max_width() {
+        let mut r = OtohaUiRenderer::new();
+        r.set_config(RenderConfig {
+            max_logical_w: 360.0,
+            ..RenderConfig::default()
+        });
+        let mut snap = sample_snapshot("测试超长预编辑防溢出自动滚动窗口宽度约束", "", 0);
+        snap.preedit = "ce'shi'chao'chang'yu'bian'ji'fang'yi'chu'zi'dong'gun'dong'chuang'kou'kuan'du'yue'shu"
+            .into();
+        snap.preedit_cursor = Some(snap.preedit.len());
+        r.update_snapshot(snap, 100);
+
+        let pre = r.layout.preedit_row.as_ref().expect("preedit row");
+        assert!(
+            pre.preedit_scroll_x > 0.0,
+            "ultra-long preedit should scroll to keep caret visible"
+        );
+        let caret_x = pre.caret_x.expect("caret_x");
+        assert!(
+            caret_x <= r.layout.panel_w + 2.0,
+            "caret_x={caret_x} should remain inside panel_w={}",
+            r.layout.panel_w
+        );
+
+        // Hover 状态去重：同项不重绘，切项或离开时返回 true
+        assert!(r.set_hover(1));
+        assert!(!r.set_hover(1));
+        assert!(r.set_hover(-3)); // next page button
+        assert!(r.set_hover(-2)); // prev page disabled -> normalized to -1 (changed from -3 -> -1)
+        assert!(!r.set_hover(-1)); // already -1
+    }
+
+    #[test]
+    fn page_turn_triggers_subtle_glide_and_settles_quickly() {
+        let mut r = OtohaUiRenderer::new();
+        let mut s0 = sample_snapshot("今天", "", 0);
+        s0.page_index = Some(0);
+        r.update_snapshot(s0, 0);
+        assert_eq!(r.measure(200).needs_next_frame, 0);
+
+        let mut s1 = sample_snapshot("昨天", "", 0);
+        s1.page_index = Some(1);
+        s1.has_prev_page = true;
+        r.update_snapshot(s1, 300);
+        assert_eq!(r.measure(310).needs_next_frame, 1);
+        assert!(r.motion.page_slide_x.value(310) > 0.0);
+        // 90ms 翻页滑入 + 面板宽度弹簧在合理时间内收敛
+        assert!((r.motion.page_slide_x.value(400)).abs() < 1e-3);
     }
 }

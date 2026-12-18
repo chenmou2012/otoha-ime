@@ -13,9 +13,12 @@
 #include <xcb/xcb_ewmh.h>
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
 namespace otoha::fcitx5_ui {
@@ -47,6 +50,44 @@ xcb_screen_t* screenAt(xcb_connection_t* conn, int screen_num) {
   return nullptr;
 }
 
+/// 读取 X11 根窗口 RESOURCE_MANAGER 中的 Xft.dpi（96 DPI 返回精确 1.0f；高分屏自动缩放）。
+float queryXftScaleFactor(xcb_connection_t* conn, xcb_screen_t* screen) {
+  if (!conn || !screen) return 1.0f;
+  auto cookie = xcb_get_property(conn, 0, screen->root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING,
+                                 0, 16384);
+  auto* reply = xcb_get_property_reply(conn, cookie, nullptr);
+  if (!reply) return 1.0f;
+  const int len = xcb_get_property_value_length(reply);
+  const char* raw = static_cast<const char*>(xcb_get_property_value(reply));
+  float scale = 1.0f;
+  if (raw && len > 0) {
+    std::string text(raw, static_cast<size_t>(len));
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t eol = text.find('\n', pos);
+      if (eol == std::string::npos) eol = text.size();
+      std::string_view line(text.data() + pos, eol - pos);
+      constexpr std::string_view kKey = "Xft.dpi:";
+      if (line.rfind(kKey, 0) == 0) {
+        std::string_view val = line.substr(kKey.size());
+        while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) {
+          val.remove_prefix(1);
+        }
+        std::string num_str(val);
+        char* end = nullptr;
+        const float dpi = std::strtof(num_str.c_str(), &end);
+        if (end != num_str.c_str() && dpi >= 72.0f && dpi <= 384.0f) {
+          scale = std::clamp(dpi / 96.0f, 1.0f, 3.0f);
+        }
+        break;
+      }
+      pos = eol + 1;
+    }
+  }
+  std::free(reply);
+  return scale;
+}
+
 }  // namespace
 
 struct XcbDisplayState {
@@ -54,6 +95,7 @@ struct XcbDisplayState {
   std::string name;
   xcb_connection_t* conn = nullptr;
   xcb_screen_t* screen = nullptr;
+  float scale_factor = 1.0f;
   xcb_visualid_t visual = XCB_NONE;
   xcb_colormap_t colormap = XCB_NONE;
   xcb_window_t window = XCB_NONE;
@@ -104,7 +146,8 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
       XCB_BACKING_STORE_WHEN_MAPPED,
       1u,
       1u,
-      XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_BUTTON_PRESS,
+      XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_POINTER_MOTION |
+          XCB_EVENT_MASK_LEAVE_WINDOW,
       colormap,
   };
   xcb_create_window(conn, 32, window, screen->root, -1000, -1000, 1, 1, 0,
@@ -155,15 +198,38 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
           if (type == XCB_BUTTON_PRESS) {
             auto* bp = reinterpret_cast<xcb_button_press_event_t*>(ev);
             if (bp->event != window) return false;
+            const float inv_s = 1.0f / std::max(scale_factor, 0.75f);
             if (bp->detail == 1 && parent && parent->renderer()) {
               const int32_t hit = otoha_ui_hit_test(parent->renderer(),
-                                                    static_cast<float>(bp->event_x),
-                                                    static_cast<float>(bp->event_y));
+                                                    static_cast<float>(bp->event_x) * inv_s,
+                                                    static_cast<float>(bp->event_y) * inv_s);
               if (hit != -1) parent->handlePointerHit(hit);
             } else if (bp->detail == 4 && parent) {
               parent->handlePointerScroll(false);
             } else if (bp->detail == 5 && parent) {
               parent->handlePointerScroll(true);
+            }
+            return true;
+          }
+          if (type == XCB_MOTION_NOTIFY) {
+            auto* mp = reinterpret_cast<xcb_motion_notify_event_t*>(ev);
+            if (mp->event != window) return false;
+            if (parent && parent->renderer()) {
+              const float inv_s = 1.0f / std::max(scale_factor, 0.75f);
+              const int32_t hit = otoha_ui_hit_test(parent->renderer(),
+                                                    static_cast<float>(mp->event_x) * inv_s,
+                                                    static_cast<float>(mp->event_y) * inv_s);
+              if (otoha_ui_set_hover(parent->renderer(), hit)) {
+                renderFrame(false, false);
+              }
+            }
+            return true;
+          }
+          if (type == XCB_LEAVE_NOTIFY) {
+            auto* lp = reinterpret_cast<xcb_leave_notify_event_t*>(ev);
+            if (lp->event != window) return false;
+            if (parent && parent->renderer() && otoha_ui_set_hover(parent->renderer(), -1)) {
+              renderFrame(false, false);
             }
             return true;
           }
@@ -205,6 +271,9 @@ void XcbDisplayState::blitPixmap() {
 
 void XcbDisplayState::hide() {
   frame_timer.reset();
+  if (parent && parent->renderer()) {
+    otoha_ui_set_hover(parent->renderer(), -1);
+  }
   if (mapped && conn && window != XCB_NONE) {
     xcb_unmap_window(conn, window);
     xcb_flush(conn);
@@ -384,11 +453,13 @@ void XcbBackend::onDisplayAdded(const std::string& name, xcb_connection_t* conn,
   st->name = name;
   st->conn = conn;
   st->screen = scr;
+  st->scale_factor = queryXftScaleFactor(conn, scr);
   auto* xcb_addon = parent_->instance()->addonManager().addon("xcb", false);
   st->initWindow(xcb_addon);
   const bool ok = st->isReady();
   FCITX_INFO() << "otohaui: XCB display '" << name
-               << "' argb32=" << (ok ? "available" : "unavailable");
+               << "' argb32=" << (ok ? "available" : "unavailable")
+               << " xft_scale=" << st->scale_factor;
   if (ok) {
     displays_[name] = std::move(st);
     if (parent_) parent_->notifyAvailabilityChanged();
@@ -418,7 +489,21 @@ bool XcbBackend::supportsDisplay(const std::string& display) const {
   return resolveDisplay(display) != nullptr;
 }
 
-float XcbBackend::scaleFactorForDisplay(const std::string&) const { return 1.0f; }
+float XcbBackend::scaleFactorForDisplay(const std::string& display) const {
+  if (auto* st = resolveDisplay(display)) {
+    return st->scale_factor;
+  }
+  return 1.0f;
+}
+
+uint32_t XcbBackend::maxLogicalWidthForDisplay(const std::string& display) const {
+  if (auto* st = resolveDisplay(display); st && st->screen) {
+    const float logical_scr =
+        static_cast<float>(st->screen->width_in_pixels) / std::max(st->scale_factor, 0.75f);
+    return static_cast<uint32_t>(std::clamp(logical_scr * 0.80f, 480.0f, 1200.0f));
+  }
+  return 920u;
+}
 
 void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bool visible,
                          bool freeze_pos) {

@@ -292,12 +292,21 @@ pub fn run_compose_with_extensions(
         })
         .collect();
 
-    // 3.5 句中中英混输自动直通：仅在标准完整全拼切分未直接命中时尝试（零纯中文路径开销）
-    if (parsed.paths.is_empty() || parsed.partial || parsed.restored)
+    let expand_double_pinyin = is_double_pinyin && cfg.double_pinyin_preedit_mode != "compact";
+
+    // 3.5 句中中英混输：全拼支持自动词表 + 显式引号，双拼仅支持显式单引号 `'...'`（零误抢合法双拼）
+    let try_mixed = if is_double_pinyin {
+        req.raw.contains('\'')
+    } else {
+        parsed.paths.is_empty() || parsed.partial || parsed.restored
+    };
+    if try_mixed
         && mixed::try_compose_mixed_zh_en(
             req,
             cfg,
+            &active_scheme,
             is_double_pinyin,
+            expand_double_pinyin,
             private,
             model,
             lex_query,
@@ -342,7 +351,7 @@ pub fn run_compose_with_extensions(
         let (dp, prev_cut) = format_preedit_display(
             &req.raw,
             req.seg_start,
-            is_double_pinyin,
+            expand_double_pinyin,
             &parsed.paths[0],
             "",
         );
@@ -416,7 +425,7 @@ pub fn run_compose_with_extensions(
         let (dp, prev_cut) = format_preedit_display(
             &req.raw,
             req.seg_start,
-            is_double_pinyin,
+            expand_double_pinyin,
             &parsed.paths[0],
             tail_raw,
         );

@@ -372,10 +372,11 @@ pub(super) fn finalize_composed_outcome(
     } else {
         ""
     };
+    let expand_double_pinyin = is_double_pinyin && cfg.double_pinyin_preedit_mode != "compact";
     let (dp, prev_cut) = format_preedit_display(
         &req.raw,
         req.seg_start,
-        is_double_pinyin,
+        expand_double_pinyin,
         &decode.final_paths[active_display_path_idx],
         tail_slice,
     );

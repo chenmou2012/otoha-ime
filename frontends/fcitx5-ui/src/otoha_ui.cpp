@@ -290,24 +290,27 @@ void OtohaUI::hideAllBackends() {
 #endif
 }
 
-void OtohaUI::applyRendererConfig(float scale_factor) {
+void OtohaUI::applyRendererConfig(float scale_factor, uint32_t max_logical_w) {
   if (!renderer_) return;
   OtohaUiConfig cfg{};
   cfg.theme = settings_.resolvedTheme();
   cfg.reduced_motion = settings_.reduced_motion ? 1 : 0;
   cfg.font_size_px = settings_.font_size_px;
   cfg.scale_factor = std::clamp(scale_factor, 0.75f, 4.0f);
+  cfg.max_logical_w = max_logical_w;
   otoha_ui_set_config(renderer_, &cfg);
 }
 
 bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor,
-                                           bool& out_has_content) {
+                                           uint32_t max_logical_w, bool& out_has_content) {
   out_has_content = false;
   if (!renderer_) return false;
   const uint64_t now_ms = monotonicNowMs();
 
   if (!ic) {
     OtohaUiSnapshotInput empty{};
+    empty.cursor_index = -1;
+    empty.page_index = -1;
     empty.visible = 0;
     otoha_ui_update_snapshot(renderer_, &empty, now_ms);
     return otoha_ui_measure(renderer_, now_ms).visible != 0;
@@ -323,6 +326,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
   bool has_prev = false;
   bool has_next = false;
   int32_t cursor_idx = -1;
+  int32_t page_idx = -1;
 
   struct CandOwned {
     std::string label;
@@ -339,6 +343,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
     if (auto* pageable = clist->toPageable()) {
       has_prev = pageable->hasPrev();
       has_next = pageable->hasNext();
+      page_idx = pageable->currentPage();
     }
     const int n = std::min(clist->size(), 32);
     owned.reserve(static_cast<size_t>(n));
@@ -366,7 +371,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
     }
   }
 
-  applyRendererConfig(scale_factor);
+  applyRendererConfig(scale_factor, max_logical_w);
 
   const bool visible =
       !preedit_str.empty() || !aux_up_str.empty() || !aux_down_str.empty() || !ffi_cands.empty();
@@ -383,6 +388,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
   snap.candidates = ffi_cands.empty() ? nullptr : ffi_cands.data();
   snap.candidate_count = ffi_cands.size();
   snap.cursor_index = cursor_idx;
+  snap.page_index = page_idx;
   snap.has_prev_page = has_prev ? 1 : 0;
   snap.has_next_page = has_next ? 1 : 0;
   snap.visible = visible ? 1 : 0;
@@ -407,7 +413,7 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
   if (!ic) {
     last_ic_.unwatch();
     bool has_content = false;
-    const bool still_drawing = pushSnapshotFromInputContext(nullptr, 1.0f, has_content);
+    const bool still_drawing = pushSnapshotFromInputContext(nullptr, 1.0f, 0, has_content);
     if (!still_drawing) {
       hideAllBackends();
       return;
@@ -442,7 +448,7 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
 #endif
     const float scale = wayland_->scaleFactorForDisplay(display);
     bool has_content = false;
-    bool still_drawing = pushSnapshotFromInputContext(ic, scale, has_content);
+    bool still_drawing = pushSnapshotFromInputContext(ic, scale, 0, has_content);
     if (!has_content && still_drawing) {
       const uint64_t now_ms = monotonicNowMs();
       // 若刚刚发生上屏（<=120ms），KWin 会立刻把 overlay panel 瞬移到新光标处，
@@ -463,8 +469,9 @@ void OtohaUI::update(fcitx::UserInterfaceComponent component, fcitx::InputContex
     if (wayland_) wayland_->hideAll();
 #endif
     const float scale = xcb_->scaleFactorForDisplay(display);
+    const uint32_t max_w = xcb_->maxLogicalWidthForDisplay(display);
     bool has_content = false;
-    const bool still_drawing = pushSnapshotFromInputContext(ic, scale, has_content);
+    const bool still_drawing = pushSnapshotFromInputContext(ic, scale, max_w, has_content);
     // XCB 退场期间冻结窗口坐标，保证上屏后始终在原输入框位置原地淡出
     xcb_->present(display, ic, still_drawing, /*freeze_pos=*/!has_content);
     return;

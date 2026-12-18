@@ -9,12 +9,12 @@
 
 use crate::engine::pinyin::ParsedSyllable;
 
-/// 根据当前未确认段原文、方案类型、解析音节路径与可选未完尾段，
+/// 根据当前未确认段原文、是否展开双拼全拼、解析音节路径与可选未完尾段，
 /// 生成悬浮窗预编辑展示串及 `Ctrl+BackSpace` 按音节退格后的保留字节长度。
 pub(super) fn format_preedit_display(
     raw: &str,
     seg_start: usize,
-    is_double_pinyin: bool,
+    expand_double_pinyin: bool,
     active_path: &[ParsedSyllable],
     tail_raw: &str,
 ) -> (String, usize) {
@@ -41,7 +41,7 @@ pub(super) fn format_preedit_display(
             ""
         };
 
-        if is_double_pinyin {
+        if expand_double_pinyin {
             if !syl.pinyin.is_empty() {
                 parts.push(syl.pinyin.as_str());
             } else if !raw_piece.is_empty() {
@@ -203,6 +203,20 @@ mod tests {
         assert_eq!(
             format_preedit_display("vsgo", 4, true, &sub_path, ""),
             ("zhong'guo".to_owned(), 2)
+        );
+
+        // 双拼紧凑原码模式（expand_double_pinyin = false）：保持 `ve'ui'bu'vg'qt'de` 原码分段
+        let compact_path = vec![
+            syl("zhe", 0, 2),
+            syl("shi", 2, 4),
+            syl("bu", 4, 6),
+            syl("zheng", 6, 8),
+            syl("que", 8, 10),
+            syl("de", 10, 12),
+        ];
+        assert_eq!(
+            format_preedit_display("veuibuvgqtde", 0, false, &compact_path, ""),
+            ("ve'ui'bu'vg'qt'de".to_owned(), 10)
         );
     }
 }

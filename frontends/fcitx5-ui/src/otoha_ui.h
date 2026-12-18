@@ -67,12 +67,12 @@ class OtohaUI final : public fcitx::UserInterface {
   void notifyAvailabilityChanged();
 
   /// 向当前活跃输入上下文推送配置与缩放因子到 Rust 渲染器。
-  void applyRendererConfig(float scale_factor);
+  void applyRendererConfig(float scale_factor, uint32_t max_logical_w = 0);
 
  private:
   bool reloadStudioPrefsIfChanged(bool force = false);
   bool pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_factor,
-                                    bool& out_has_content);
+                                    uint32_t max_logical_w, bool& out_has_content);
   void hideAllBackends();
 
   fcitx::Instance* instance_ = nullptr;

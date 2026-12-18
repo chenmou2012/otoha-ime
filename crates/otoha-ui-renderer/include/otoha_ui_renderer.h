@@ -26,6 +26,7 @@ typedef struct OtohaUiConfig {
   uint8_t reduced_motion;   /**< 1=减弱动态效果（瞬切） */
   float font_size_px;       /**< 逻辑像素字号（默认 17.5，钳制 11.0..=28.0） */
   float scale_factor;       /**< HiDPI 缩放因子（默认 1.0，钳制 0.75..=4.0） */
+  uint32_t max_logical_w;   /**< 预编辑/候选窗最大逻辑宽度（0=默认 920px，防长句溢出屏幕） */
 } OtohaUiConfig;
 
 typedef struct OtohaUiCandidateInput {
@@ -50,6 +51,7 @@ typedef struct OtohaUiSnapshotInput {
   const OtohaUiCandidateInput *candidates;
   size_t candidate_count;
   int32_t cursor_index;     /**< 当前页高亮候选下标；<0 表示无高亮 */
+  int32_t page_index;       /**< 当前候选页下标（0 起）；<0 表示未知 */
   uint8_t has_prev_page;
   uint8_t has_next_page;
   uint8_t visible;          /**< 0=隐藏候选窗（进入 75ms 极短淡出） */
@@ -98,6 +100,9 @@ bool otoha_ui_render_bgra(OtohaUiRenderer *ui,
 /** 命中测试（传入相对于窗口左上角的逻辑像素坐标）：
  *  返回 >= 0 为候选下标，-2 为上一页按钮，-3 为下一页按钮，-1 为未命中。 */
 int32_t otoha_ui_hit_test(const OtohaUiRenderer *ui, float logical_x, float logical_y);
+
+/** 更新鼠标悬停目标（取值同 hit_test）；仅当悬停项变化时返回 true 提示后端重绘 1 帧。 */
+bool otoha_ui_set_hover(OtohaUiRenderer *ui, int32_t hit_index);
 
 #ifdef __cplusplus
 }

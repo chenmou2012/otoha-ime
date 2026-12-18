@@ -193,10 +193,13 @@ fn lookup_builtin_english(key: &str) -> Option<&'static str> {
         .map(|i| BUILTIN_MIXED_ENGLISH[i].1)
 }
 
-/// 切分中英混排片段：要求同时包含至少 1 段合法中文拼音与至少 1 段英文直通词。
+/// 切分中英混排片段：要求同时包含至少 1 段合法中文拼音（支持全拼与双拼）与至少 1 段英文直通词。
+/// 双拼下 `allow_auto_en` 强制为 `false`，仅由显式单引号 `'...'` 触发英文段，绝不误抢合法双拼编码。
 fn split_mixed_segments(
     raw: &str,
     base: usize,
+    scheme: &str,
+    is_double_pinyin: bool,
     allow_auto_en: bool,
     pinyin: &PinyinEngine,
     lex: LexiconQueryEngine<'_>,
@@ -206,7 +209,7 @@ fn split_mixed_segments(
     if !(4..=96).contains(&n)
         || !bytes
             .iter()
-            .all(|&b| b.is_ascii_lowercase() || b == b'\'')
+            .all(|&b| b.is_ascii_lowercase() || b == b'\'' || (is_double_pinyin && b == b';'))
     {
         return None;
     }
@@ -222,15 +225,17 @@ fn split_mixed_segments(
         return None;
     }
 
-    // 尝试完整切分或剥离末尾 1..=5 字节合法拼音未完尾段后再切分
+    // 尝试完整切分或剥离末尾合法拼音未完尾段后再切分（双拼仅允许剥离 1 字节未完声母）
     let mut split_points: Vec<usize> = vec![n];
-    if allow_auto_en {
-        for tail_len in 1..=n.min(5) {
+    let max_tail = if is_double_pinyin { 1 } else { 5 };
+    if allow_auto_en || is_double_pinyin {
+        for tail_len in 1..=n.min(max_tail) {
             let sp = n - tail_len;
             if sp >= 4
                 && raw.is_char_boundary(sp)
+                && !raw[sp..].contains('\'')
                 && !pinyin
-                    .collect_tail_syllable_ids("full_pinyin", &raw[sp..])
+                    .collect_tail_syllable_ids(scheme, &raw[sp..])
                     .is_empty()
             {
                 split_points.push(sp);
@@ -239,9 +244,15 @@ fn split_mixed_segments(
     }
 
     for matched_len in split_points {
-        if let Some(segs) =
-            dp_split_mixed(&raw[..matched_len], base, allow_auto_en, pinyin, lex)
-        {
+        if let Some(segs) = dp_split_mixed(
+            &raw[..matched_len],
+            base,
+            scheme,
+            is_double_pinyin,
+            allow_auto_en,
+            pinyin,
+            lex,
+        ) {
             return Some(MixedPlan {
                 segs,
                 trailing_tail: raw[matched_len..].to_owned(),
@@ -257,6 +268,8 @@ type MixedDpState = (i32, bool, bool, Vec<MixedSeg>);
 fn dp_split_mixed(
     raw: &str,
     base: usize,
+    scheme: &str,
+    is_double_pinyin: bool,
     allow_auto_en: bool,
     pinyin: &PinyinEngine,
     lex: LexiconQueryEngine<'_>,
@@ -275,7 +288,7 @@ fn dp_split_mixed(
 
         // 跳过隔音符作为普通分隔
         if bytes[i] == b'\'' {
-            // 1. 检查显式 `'english'` 或末尾 `'english`（至少 2 字母，且本身不是合法单段全拼或显式成对闭合）
+            // 1. 检查显式 `'english'` 或末尾未闭合 `'english`（至少 2 字母）
             let mut j = i + 1;
             while j < n && bytes[j].is_ascii_lowercase() {
                 j += 1;
@@ -283,9 +296,14 @@ fn dp_split_mixed(
             let word = &raw[i + 1..j];
             let closed = j < n && bytes[j] == b'\'';
             let next_pos = if closed { j + 1 } else { j };
-            if (2..=24).contains(&word.len())
-                && (closed || (next_pos == n && cur_zh && pinyin.parse_paths_with_query("full_pinyin", word, 0, 1, lex).0.is_empty()))
-            {
+            let allow_unclosed = next_pos == n
+                && cur_zh
+                && (is_double_pinyin
+                    || pinyin
+                        .parse_paths_with_query(scheme, word, 0, 1, lex)
+                        .0
+                        .is_empty());
+            if (2..=24).contains(&word.len()) && (closed || allow_unclosed) {
                 let display = lookup_builtin_english(word).unwrap_or(word).to_owned();
                 let mut next_segs = cur_segs.clone();
                 next_segs.push(MixedSeg::En {
@@ -299,7 +317,7 @@ fn dp_split_mixed(
             continue;
         }
 
-        // 2. 自动匹配内置高频英文词（禁止抢占合法全拼词，禁止与上一段英文直接粘连）
+        // 2. 自动匹配内置高频英文词（仅全拼启用，禁止抢占合法全拼词，禁止与上一段英文直接粘连）
         let prev_is_en = matches!(cur_segs.last(), Some(MixedSeg::En { .. }));
         if allow_auto_en && !prev_is_en {
             let max_en_end = (i + 12).min(n);
@@ -309,7 +327,10 @@ fn dp_split_mixed(
                 }
                 let word = &raw[i..end];
                 if let Some(display) = lookup_builtin_english(word)
-                    && pinyin.parse_paths_with_query("full_pinyin", word, 0, 1, lex).0.is_empty()
+                    && pinyin
+                        .parse_paths_with_query(scheme, word, 0, 1, lex)
+                        .0
+                        .is_empty()
                 {
                     let mut next_segs = cur_segs.clone();
                     next_segs.push(MixedSeg::En {
@@ -323,14 +344,14 @@ fn dp_split_mixed(
             }
         }
 
-        // 3. 匹配合法中文全拼连续段（禁止与上一段中文直接拆分粘连）
+        // 3. 匹配合法中文连续段（全拼或当前双拼方案；禁止与上一段中文直接拆分粘连）
         let prev_is_zh = matches!(cur_segs.last(), Some(MixedSeg::Zh(_)));
         if !prev_is_zh {
             let mut zh_limit = i;
             while zh_limit < n && bytes[zh_limit] != b'\'' {
                 zh_limit += 1;
             }
-            // 从 i 到 zh_limit 枚举合法全拼后缀切点（允许切到内置英文词起点或结尾/引号处）
+            // 从 i 到 zh_limit 枚举合法中文后缀切点（允许切到内置英文词起点或结尾/引号处）
             for end in (i + 1..=zh_limit).rev() {
                 if end < zh_limit && !allow_auto_en {
                     continue;
@@ -339,7 +360,9 @@ fn dp_split_mixed(
                     continue;
                 }
                 let chunk = &raw[i..end];
-                let paths = pinyin.parse_paths_with_query("full_pinyin", chunk, base + i, 1, lex).0;
+                let paths = pinyin
+                    .parse_paths_with_query(scheme, chunk, base + i, 1, lex)
+                    .0;
                 if let Some(primary) = paths.into_iter().next()
                     && !primary.is_empty()
                 {
@@ -386,7 +409,9 @@ fn replace_if_better(slot: &mut Option<MixedDpState>, cand: MixedDpState) {
 pub(super) fn try_compose_mixed_zh_en(
     req: &ComposeRequest,
     cfg: &RuntimeConfig,
+    scheme: &str,
     is_double_pinyin: bool,
+    expand_double_pinyin: bool,
     private: bool,
     model: &mut Model,
     lex: LexiconQueryEngine<'_>,
@@ -400,10 +425,16 @@ pub(super) fn try_compose_mixed_zh_en(
     is_cancelled: &impl Fn() -> bool,
     out: &mut ComposeOutcome,
 ) -> bool {
-    if is_double_pinyin {
-        return false;
-    }
-    let Some(plan) = split_mixed_segments(&req.raw, req.seg_start, true, pinyin, lex) else {
+    let allow_auto_en = !is_double_pinyin;
+    let Some(plan) = split_mixed_segments(
+        &req.raw,
+        req.seg_start,
+        scheme,
+        is_double_pinyin,
+        allow_auto_en,
+        pinyin,
+        lex,
+    ) else {
         return false;
     };
 
@@ -431,6 +462,18 @@ pub(super) fn try_compose_mixed_zh_en(
                     last_cut = last_s.start;
                 }
                 for s in syls {
+                    if is_double_pinyin && !expand_double_pinyin {
+                        let rs = s.start.saturating_sub(req.seg_start);
+                        let re = s.end.saturating_sub(req.seg_start);
+                        if rs < re
+                            && re <= req.raw.len()
+                            && req.raw.is_char_boundary(rs)
+                            && req.raw.is_char_boundary(re)
+                        {
+                            preedit_parts.push(req.raw[rs..re].to_owned());
+                            continue;
+                        }
+                    }
                     preedit_parts.push(s.pinyin.clone());
                 }
                 let zh_text = decode_zh_segment(
@@ -832,6 +875,31 @@ mod tests {
             decode_zh_segment_lexicon_fallback(&two_syls, lq, &blocked_rules),
             "握拥"
         );
+
+        // 双拼显式单引号混输测试：小鹤 `woys'rust'xp` -> 中文 `wo yong` + 英文 `Rust` + 尾音节 `xie`
+        let pinyin = PinyinEngine::build(
+            &lex,
+            crate::engine::pinyin::builtin_double_pinyin_defs().remove(0),
+        );
+        let plan_closed = split_mixed_segments("woys'rust'xp", 0, "flypy", true, false, &pinyin, lq)
+            .expect("小鹤显式引号混输应命中");
+        assert_eq!(plan_closed.segs.len(), 3);
+        assert!(matches!(&plan_closed.segs[0], MixedSeg::Zh(v) if v.len() == 2));
+        assert!(matches!(&plan_closed.segs[1], MixedSeg::En { display, .. } if display == "Rust"));
+        assert!(matches!(&plan_closed.segs[2], MixedSeg::Zh(v) if v.len() == 1));
+        assert!(plan_closed.trailing_tail.is_empty());
+
+        // 双拼末尾未闭合引号 `'tokio` 实时预览 + 闭合后跟单声母尾键 `x`
+        let plan_open = split_mixed_segments("woys'tokio", 0, "flypy", true, false, &pinyin, lq)
+            .expect("小鹤未闭合引号应命中");
+        assert!(matches!(&plan_open.segs[1], MixedSeg::En { raw, .. } if raw == "tokio"));
+        let plan_tail = split_mixed_segments("woys'rust'x", 0, "flypy", true, false, &pinyin, lq)
+            .expect("小鹤引号后单声母尾段应命中");
+        assert_eq!(plan_tail.trailing_tail, "x");
+
+        // 双拼无引号纯编码绝不触发自动英文抢占（零误触回退）
+        assert!(split_mixed_segments("woysrustxp", 0, "flypy", true, false, &pinyin, lq).is_none());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
