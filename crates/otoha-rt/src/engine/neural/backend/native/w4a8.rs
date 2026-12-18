@@ -1353,12 +1353,12 @@ unsafe fn w4a8_gemm_aarch64_dotprod(
                         let x0_hi = vreinterpretq_s8_s32(vdupq_n_s32(
                             (xr0.add(k_off + 4) as *const i32).read_unaligned(),
                         ));
-                        for q in 0..4 {
+                        for (q, acc) in a0.iter_mut().enumerate() {
                             let raw = vld1q_u8(sub_w.add(q * 16));
                             let w_lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(raw, mask_0f)), eight_s8);
                             let w_hi =
                                 vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8::<4>(raw)), eight_s8);
-                            a0[q] = vdotq_s32(vdotq_s32(a0[q], w_lo, x0_lo), w_hi, x0_hi);
+                            *acc = vdotq_s32(vdotq_s32(*acc, w_lo, x0_lo), w_hi, x0_hi);
                         }
                     }
 

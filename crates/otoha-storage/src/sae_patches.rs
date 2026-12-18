@@ -25,8 +25,13 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+static SAE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 显式禁用某 OMP 模型的 SAE 补丁（包括忽略模型内嵌 `sae_patch.safetensors`）。
 pub const SAE_PATCH_DISABLED: &str = "__none__";
@@ -220,18 +225,26 @@ pub fn import_sae_patch(
     let model_patch_dir = sae_patches_dir.join(model_id);
     ensure_private_dir(&model_patch_dir)?;
     let dest = external_patch_path(sae_patches_dir, model_id, &patch_id);
-    let tmp = model_patch_dir.join(format!(".{patch_id}.tmp.{}", std::process::id()));
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(&raw_bytes)?;
-        f.sync_all()?;
+    let seq = SAE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = model_patch_dir.join(format!(".{patch_id}.tmp.{}.{seq}", std::process::id()));
+    let write_res: Result<()> = (|| {
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(&raw_bytes)?;
+            f.sync_all()?;
+        }
+        let _ = set_private_file_permissions(&tmp);
+        fs::rename(&tmp, &dest)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    let _ = set_private_file_permissions(&tmp);
-    fs::rename(&tmp, &dest)?;
 
     let installed = InstalledSaePatch {
         patch_id,

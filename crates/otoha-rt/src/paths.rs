@@ -7,7 +7,10 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 返回默认配置文件路径（`~/.config/otoha/config.json`，支持 `OTOHA_CONFIG_PATH`）。
 pub fn default_config_path() -> PathBuf {
@@ -82,25 +85,32 @@ pub fn write_atomic_json_private<T: Serialize>(path: &Path, value: &T) -> Result
         ensure_private_dir(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(value)?;
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    #[cfg(unix)]
-    {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+    let write_res: Result<()> = (|| {
+        #[cfg(unix)]
+        {
+            use std::{io::Write, os::unix::fs::OpenOptionsExt};
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&tmp, &bytes)?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(&tmp, &bytes)?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    write_res
 }
 
 /// 原子更新历史 `~/.local/share/otoha/model` 软链指向目标模型目录。
@@ -116,5 +126,42 @@ pub fn update_model_symlink(link: &Path, target: &Path) {
     #[cfg(not(unix))]
     {
         let _ = (link, target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_json_private_is_safe_under_concurrent_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "otoha-atomic-json-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let target = dir.join("state.json");
+        let mut handles = Vec::new();
+        for tid in 0..8usize {
+            let p = target.clone();
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..16usize {
+                    let payload = serde_json::json!({ "tid": tid, "iter": iter });
+                    write_atomic_json_private(&p, &payload).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let content = fs::read_to_string(&target).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed.get("tid").is_some());
+        let stray_tmp: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(stray_tmp.is_empty(), "不应残留临时文件：{stray_tmp:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

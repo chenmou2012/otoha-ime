@@ -163,19 +163,24 @@ pub struct OlexV2Hit {
     pub tag_mask: u32,
 }
 
-/// 跨平台安全定偏移文件读取（Unix `pread`，Windows `seek_read`）。
+/// 跨平台安全定偏移文件读取（Unix `pread`，Windows `seek_read`，自动重试 `EINTR`）。
 fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut done = 0usize;
     while done < buf.len() {
         #[cfg(unix)]
-        let n = {
+        let res = {
             use std::os::unix::fs::FileExt;
-            file.read_at(&mut buf[done..], offset + done as u64)?
+            file.read_at(&mut buf[done..], offset + done as u64)
         };
         #[cfg(windows)]
-        let n = {
+        let res = {
             use std::os::windows::fs::FileExt;
-            file.seek_read(&mut buf[done..], offset + done as u64)?
+            file.seek_read(&mut buf[done..], offset + done as u64)
+        };
+        let n = match res {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         };
         if n == 0 {
             break;

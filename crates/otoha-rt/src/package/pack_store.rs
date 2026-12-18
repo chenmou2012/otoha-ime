@@ -110,19 +110,58 @@ fn make_staging_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+const MAX_COPY_DIR_DEPTH: usize = 32;
+const MAX_COPY_DIR_ENTRIES: usize = 4096;
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    let src_canon = fs::canonicalize(src)
+        .with_context(|| format!("解析源包目录规范路径失败：{}", src.display()))?;
+    fs::create_dir_all(dst)?;
+    let dst_canon = fs::canonicalize(dst)
+        .with_context(|| format!("解析暂存目录规范路径失败：{}", dst.display()))?;
+    ensure!(
+        !dst_canon.starts_with(&src_canon),
+        "源目录不能包含目标安装目录（{} -> {}）",
+        src.display(),
+        dst.display()
+    );
+    let mut copied_entries = 0usize;
+    copy_dir_recursive_inner(&src_canon, &dst_canon, 0, &mut copied_entries)
+}
+
+fn copy_dir_recursive_inner(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    copied_entries: &mut usize,
+) -> Result<()> {
+    ensure!(
+        depth <= MAX_COPY_DIR_DEPTH,
+        "源包目录层级超过安全上限（{MAX_COPY_DIR_DEPTH}）"
+    );
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let name = entry.file_name();
+        if let Some(s) = name.to_str()
+            && (s.starts_with(".staging-") || s.starts_with(".bak-"))
+        {
+            continue;
+        }
+        *copied_entries += 1;
+        ensure!(
+            *copied_entries <= MAX_COPY_DIR_ENTRIES,
+            "源包目录条目数超过安全上限（{MAX_COPY_DIR_ENTRIES}）"
+        );
         let ft = entry.file_type()?;
         ensure!(
             !ft.is_symlink(),
             "拒绝复制包含符号链接的目录条目：{}",
             entry.path().display()
         );
-        let to = dst.join(entry.file_name());
+        let to = dst.join(&name);
         if ft.is_dir() {
-            copy_dir_recursive(&entry.path(), &to)?;
+            copy_dir_recursive_inner(&entry.path(), &to, depth + 1, copied_entries)?;
         } else if ft.is_file() {
             fs::copy(entry.path(), &to)?;
         }
@@ -633,6 +672,10 @@ mod tests {
         assert!(
             list_installed_rule_packs(&store_dir, &[], &BTreeMap::new(), &[]).is_empty()
         );
+
+        // 源目录包含目标安装目录时必须立即拒绝，禁止自包含无限递归复制
+        assert!(install_orp_into(&store_dir, &store_dir).is_err());
+        assert!(install_olp_into(&base, &store_dir).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

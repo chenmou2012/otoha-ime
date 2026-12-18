@@ -220,7 +220,7 @@ impl PinyinEngine {
                     let groups = query.query_abbr_syllable_groups(&sub[..span], allow_last_expand, 8);
                     for g in groups {
                         let base_lp = query
-                            .top_phrase_log_prob(&g.syl_ids)
+                            .top_phrase_log_prob(&g.syl_ids[..g.syl_len])
                             .unwrap_or_else(|| (g.max_weight.max(1) as f64).ln() - log_z_phrase);
                         let edge_score = base_lp - 2.5 * (g.full_expanded_count as f64);
                         let mut seg_syls = Vec::with_capacity(span);

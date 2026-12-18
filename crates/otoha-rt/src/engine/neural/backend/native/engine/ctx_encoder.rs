@@ -134,7 +134,10 @@ impl NativeContextEncoder {
             for i in 0..spec.ctx_layers {
                 let pfx = format!("ctx_cenc.layers.{i}");
                 let gu_out = st.linear_out_dim(&format!("{pfx}.ffn.gate_up"))?;
-                ensure!(gu_out.is_multiple_of(2), "{pfx}.ffn.gate_up 输出维度必须为偶数");
+                ensure!(
+                    gu_out > 0 && gu_out.is_multiple_of(2),
+                    "{pfx}.ffn.gate_up 输出维度必须为正偶数"
+                );
                 let ffn_dim = gu_out / 2;
                 max_ffn = max_ffn.max(ffn_dim);
 

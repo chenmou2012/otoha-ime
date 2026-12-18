@@ -85,6 +85,29 @@ fn percentile_from_hist(hist: &[u64; 12], q: f64) -> f64 {
 }
 
 
+fn merge_pending_batch(
+    dst: &mut HashMap<PendingKey, PendingPredict>,
+    batch: HashMap<PendingKey, PendingPredict>,
+) {
+    for (k, v) in batch {
+        let entry = dst.entry(k).or_default();
+        entry.predict_calls = entry.predict_calls.saturating_add(v.predict_calls);
+        entry.cache_hits = entry.cache_hits.saturating_add(v.cache_hits);
+        entry.multipath_calls = entry.multipath_calls.saturating_add(v.multipath_calls);
+        entry.latency_sum_ms += v.latency_sum_ms;
+        for (d, s) in entry.hist.iter_mut().zip(v.hist.iter()) {
+            *d = d.saturating_add(*s);
+        }
+        entry.margin_sum += v.margin_sum;
+        entry.margin_samples = entry.margin_samples.saturating_add(v.margin_samples);
+        for (d, s) in entry.margin_hist.iter_mut().zip(v.margin_hist.iter()) {
+            *d = d.saturating_add(*s);
+        }
+        entry.beam_steps_total = entry.beam_steps_total.saturating_add(v.beam_steps_total);
+        entry.beam_steps_pruned = entry.beam_steps_pruned.saturating_add(v.beam_steps_pruned);
+    }
+}
+
 pub(super) fn local_day_hour_offset(days_ago: i64) -> (String, i64) {
     let dt = Local::now() - ChronoDuration::days(days_ago);
     let day = format!("{:04}-{:02}-{:02}", dt.year(), dt.month(), dt.day());
@@ -165,7 +188,7 @@ impl StatsStore {
             scheme
         };
         let key = (day, hour, model.to_owned(), sch.to_owned());
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let entry = pending.entry(key).or_default();
         entry.predict_calls += 1;
         if cache_hit {
@@ -207,22 +230,31 @@ impl StatsStore {
         self.record_predict_ext(model_id, scheme, elapsed_ms, cache_hit, multipath, None, 0, 0);
     }
 
-    /// 将内存中聚合的推理增量批量刷入 SQLite。
+    /// 将内存中聚合的推理增量批量刷入 SQLite（事务失败时将增量并回待刷缓冲区，避免丢失）。
     pub fn flush_pending(&self) {
         let batch = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pending.is_empty() {
                 return;
             }
             std::mem::take(&mut *pending)
         };
-        let mut g = self.state.lock().unwrap();
-        if let Ok(tx) = g
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let committed = match g
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
         {
-            apply_pending_batch(&tx, &batch);
-            let _ = tx.commit();
+            Ok(tx) => {
+                apply_pending_batch(&tx, &batch);
+                tx.commit().is_ok()
+            }
+            Err(_) => false,
+        };
+        if !committed {
+            drop(g);
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            merge_pending_batch(&mut pending, batch);
+            return;
         }
         maybe_checkpoint_wal(&mut g);
     }
@@ -230,7 +262,7 @@ impl StatsStore {
     /// 进程优雅退出前强制刷盘并执行一次完整的 WAL 截断检查点。
     pub fn shutdown_flush(&self) {
         self.flush_pending();
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let _ = g.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         g.flushes_since_ckpt = 0;
     }
@@ -251,7 +283,7 @@ impl StatsStore {
         } else {
             scheme
         };
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let _ = g.conn.execute(
             "INSERT INTO hourly_stats (
                day, hour, model_id, scheme,
@@ -308,10 +340,10 @@ impl StatsStore {
         len_buckets[length_bucket(ev.chars)] = 1;
 
         let batch = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *pending)
         };
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let active_ms = match g.last_commit {
             Some(prev) if now.duration_since(prev).as_millis() <= 5_000 => {
@@ -351,85 +383,94 @@ impl StatsStore {
             )
         };
 
-        if let Ok(tx) = g
+        let committed = match g
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
         {
-            apply_pending_batch(&tx, &batch);
-            let _ = tx.execute(
-                "INSERT INTO hourly_stats (
-                   day, hour, model_id, scheme,
-                   commits_total, chars_total, syllables_total, active_ms,
-                   hits_otoha_top1, hits_otoha_alt, hits_otoha_word, hits_rime_fallback,
-                   hits_user_phrase, hits_utility,
-                   keystrokes_total, backspaces_total, aborts_total, punct_commits_total,
-                   peak_cpm_x10, peak_kpm_x10,
-                   hint_shown_total, tab_cycles_total, tab_rescues_total,
-                   len_b0, len_b1, len_b2, len_b3, len_b4, len_b5
-                 ) VALUES (
-                   ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7,
-                   ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19,
-                   ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
-                 )
-                 ON CONFLICT(day, hour, model_id, scheme) DO UPDATE SET
-                   commits_total = commits_total + 1,
-                   chars_total = chars_total + excluded.chars_total,
-                   syllables_total = syllables_total + excluded.syllables_total,
-                   active_ms = active_ms + excluded.active_ms,
-                   hits_otoha_top1 = hits_otoha_top1 + excluded.hits_otoha_top1,
-                   hits_otoha_alt = hits_otoha_alt + excluded.hits_otoha_alt,
-                   hits_otoha_word = hits_otoha_word + excluded.hits_otoha_word,
-                   hits_rime_fallback = hits_rime_fallback + excluded.hits_rime_fallback,
-                   hits_user_phrase = hits_user_phrase + excluded.hits_user_phrase,
-                   hits_utility = hits_utility + excluded.hits_utility,
-                   keystrokes_total = keystrokes_total + excluded.keystrokes_total,
-                   backspaces_total = backspaces_total + excluded.backspaces_total,
-                   aborts_total = aborts_total + excluded.aborts_total,
-                   punct_commits_total = punct_commits_total + excluded.punct_commits_total,
-                   peak_cpm_x10 = MAX(peak_cpm_x10, excluded.peak_cpm_x10),
-                   peak_kpm_x10 = MAX(peak_kpm_x10, excluded.peak_kpm_x10),
-                   hint_shown_total = hint_shown_total + excluded.hint_shown_total,
-                   tab_cycles_total = tab_cycles_total + excluded.tab_cycles_total,
-                   tab_rescues_total = tab_rescues_total + excluded.tab_rescues_total,
-                   len_b0 = len_b0 + excluded.len_b0,
-                   len_b1 = len_b1 + excluded.len_b1,
-                   len_b2 = len_b2 + excluded.len_b2,
-                   len_b3 = len_b3 + excluded.len_b3,
-                   len_b4 = len_b4 + excluded.len_b4,
-                   len_b5 = len_b5 + excluded.len_b5",
-                params![
-                    day,
-                    hour,
-                    model,
-                    sch,
-                    ev.chars as i64,
-                    ev.syllables as i64,
-                    active_ms,
-                    h_top1,
-                    h_alt,
-                    h_word,
-                    h_fall,
-                    h_user,
-                    h_util,
-                    keystrokes as i64,
-                    ev.backspaces as i64,
-                    ev.aborts as i64,
-                    if ev.punct_auto_commit { 1i64 } else { 0i64 },
-                    peak_cpm_x10,
-                    peak_kpm_x10,
-                    if ev.hint_shown { 1i64 } else { 0i64 },
-                    ev.tab_cycles as i64,
-                    if ev.tab_rescued { 1i64 } else { 0i64 },
-                    len_buckets[0],
-                    len_buckets[1],
-                    len_buckets[2],
-                    len_buckets[3],
-                    len_buckets[4],
-                    len_buckets[5],
-                ],
-            );
-            let _ = tx.commit();
+            Ok(tx) => {
+                apply_pending_batch(&tx, &batch);
+                let _ = tx.execute(
+                    "INSERT INTO hourly_stats (
+                       day, hour, model_id, scheme,
+                       commits_total, chars_total, syllables_total, active_ms,
+                       hits_otoha_top1, hits_otoha_alt, hits_otoha_word, hits_rime_fallback,
+                       hits_user_phrase, hits_utility,
+                       keystrokes_total, backspaces_total, aborts_total, punct_commits_total,
+                       peak_cpm_x10, peak_kpm_x10,
+                       hint_shown_total, tab_cycles_total, tab_rescues_total,
+                       len_b0, len_b1, len_b2, len_b3, len_b4, len_b5
+                     ) VALUES (
+                       ?1, ?2, ?3, ?4, 1, ?5, ?6, ?7,
+                       ?8, ?9, ?10, ?11, ?12, ?13,
+                       ?14, ?15, ?16, ?17, ?18, ?19,
+                       ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
+                     )
+                     ON CONFLICT(day, hour, model_id, scheme) DO UPDATE SET
+                       commits_total = commits_total + 1,
+                       chars_total = chars_total + excluded.chars_total,
+                       syllables_total = syllables_total + excluded.syllables_total,
+                       active_ms = active_ms + excluded.active_ms,
+                       hits_otoha_top1 = hits_otoha_top1 + excluded.hits_otoha_top1,
+                       hits_otoha_alt = hits_otoha_alt + excluded.hits_otoha_alt,
+                       hits_otoha_word = hits_otoha_word + excluded.hits_otoha_word,
+                       hits_rime_fallback = hits_rime_fallback + excluded.hits_rime_fallback,
+                       hits_user_phrase = hits_user_phrase + excluded.hits_user_phrase,
+                       hits_utility = hits_utility + excluded.hits_utility,
+                       keystrokes_total = keystrokes_total + excluded.keystrokes_total,
+                       backspaces_total = backspaces_total + excluded.backspaces_total,
+                       aborts_total = aborts_total + excluded.aborts_total,
+                       punct_commits_total = punct_commits_total + excluded.punct_commits_total,
+                       peak_cpm_x10 = MAX(peak_cpm_x10, excluded.peak_cpm_x10),
+                       peak_kpm_x10 = MAX(peak_kpm_x10, excluded.peak_kpm_x10),
+                       hint_shown_total = hint_shown_total + excluded.hint_shown_total,
+                       tab_cycles_total = tab_cycles_total + excluded.tab_cycles_total,
+                       tab_rescues_total = tab_rescues_total + excluded.tab_rescues_total,
+                       len_b0 = len_b0 + excluded.len_b0,
+                       len_b1 = len_b1 + excluded.len_b1,
+                       len_b2 = len_b2 + excluded.len_b2,
+                       len_b3 = len_b3 + excluded.len_b3,
+                       len_b4 = len_b4 + excluded.len_b4,
+                       len_b5 = len_b5 + excluded.len_b5",
+                    params![
+                        day,
+                        hour,
+                        model,
+                        sch,
+                        ev.chars as i64,
+                        ev.syllables as i64,
+                        active_ms,
+                        h_top1,
+                        h_alt,
+                        h_word,
+                        h_fall,
+                        h_user,
+                        h_util,
+                        keystrokes as i64,
+                        ev.backspaces as i64,
+                        ev.aborts as i64,
+                        if ev.punct_auto_commit { 1i64 } else { 0i64 },
+                        peak_cpm_x10,
+                        peak_kpm_x10,
+                        if ev.hint_shown { 1i64 } else { 0i64 },
+                        ev.tab_cycles as i64,
+                        if ev.tab_rescued { 1i64 } else { 0i64 },
+                        len_buckets[0],
+                        len_buckets[1],
+                        len_buckets[2],
+                        len_buckets[3],
+                        len_buckets[4],
+                        len_buckets[5],
+                    ],
+                );
+                tx.commit().is_ok()
+            }
+            Err(_) => false,
+        };
+        if !committed && !batch.is_empty() {
+            drop(g);
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            merge_pending_batch(&mut pending, batch);
+            return;
         }
         maybe_checkpoint_wal(&mut g);
     }
@@ -466,8 +507,11 @@ impl StatsStore {
     }
 
     pub fn reset_all(&self) -> Result<()> {
-        self.pending.lock().unwrap().clear();
-        let mut g = self.state.lock().unwrap();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         g.last_commit = None;
         g.burst_window.clear();
         g.conn.execute("DELETE FROM hourly_stats", [])?;
@@ -603,6 +647,38 @@ mod tests {
         assert!(rep.overview.avg_margin.is_finite());
         assert!((rep.overview.avg_margin - 1.5).abs() < 1e-6);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negative_sqlite_aggregates_clamp_to_zero_without_wraparound() {
+        let dir = std::env::temp_dir().join(format!(
+            "otoha_stats_neg_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("stats.sqlite3");
+        let store = StatsStore::open(&db).unwrap();
+        {
+            let g = store.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (day, hour) = local_day_hour_offset(0);
+            g.conn
+                .execute(
+                    "INSERT INTO hourly_stats (day, hour, model_id, scheme, commits_total, chars_total, keystrokes_total, aborts_total)
+                     VALUES (?1, ?2, 'm-neg', 'full_pinyin', -5, -10, -20, -1)",
+                    params![day, hour],
+                )
+                .unwrap();
+        }
+        let rep = store.query_report("today").unwrap();
+        assert_eq!(rep.overview.commits_total, 0);
+        assert_eq!(rep.overview.chars_total, 0);
+        assert_eq!(rep.overview.keystrokes_total, 0);
+        assert_eq!(rep.overview.aborts_total, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

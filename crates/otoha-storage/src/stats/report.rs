@@ -116,6 +116,11 @@ pub struct StatsReport {
 }
 
 
+#[inline]
+fn nonneg_u64(v: i64) -> u64 {
+    v.max(0) as u64
+}
+
 impl StatsStore {
     pub fn query_report(&self, range: &str) -> Result<StatsReport> {
         self.flush_pending();
@@ -125,7 +130,7 @@ impl StatsStore {
             "30d" => (local_day_hour_offset(29).0, "30d"),
             _ => ("0000-01-01".to_owned(), "all"),
         };
-        let g = self.state.lock().unwrap();
+        let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
         let (
             commits_total,
@@ -201,44 +206,44 @@ impl StatsStore {
             |r| {
                 let mut lh = [0u64; 12];
                 for (i, slot) in lh.iter_mut().enumerate() {
-                    *slot = r.get::<_, i64>(27 + i)? as u64;
+                    *slot = nonneg_u64(r.get::<_, i64>(27 + i)?);
                 }
                 let mut mh = [0u64; 8];
                 for (i, slot) in mh.iter_mut().enumerate() {
-                    *slot = r.get::<_, i64>(39 + i)? as u64;
+                    *slot = nonneg_u64(r.get::<_, i64>(39 + i)?);
                 }
                 let mut lenh = [0u64; 6];
                 for (i, slot) in lenh.iter_mut().enumerate() {
-                    *slot = r.get::<_, i64>(47 + i)? as u64;
+                    *slot = nonneg_u64(r.get::<_, i64>(47 + i)?);
                 }
                 Ok((
-                    r.get::<_, i64>(0)? as u64,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                    r.get::<_, i64>(3)? as u64,
-                    r.get::<_, i64>(4)? as u64,
-                    r.get::<_, i64>(5)? as u64,
-                    r.get::<_, i64>(6)? as u64,
-                    r.get::<_, i64>(7)? as u64,
-                    r.get::<_, i64>(8)? as u64,
-                    r.get::<_, i64>(9)? as u64,
-                    r.get::<_, i64>(10)? as u64,
-                    r.get::<_, i64>(11)? as u64,
-                    r.get::<_, i64>(12)? as u64,
+                    nonneg_u64(r.get::<_, i64>(0)?),
+                    nonneg_u64(r.get::<_, i64>(1)?),
+                    nonneg_u64(r.get::<_, i64>(2)?),
+                    nonneg_u64(r.get::<_, i64>(3)?),
+                    nonneg_u64(r.get::<_, i64>(4)?),
+                    nonneg_u64(r.get::<_, i64>(5)?),
+                    nonneg_u64(r.get::<_, i64>(6)?),
+                    nonneg_u64(r.get::<_, i64>(7)?),
+                    nonneg_u64(r.get::<_, i64>(8)?),
+                    nonneg_u64(r.get::<_, i64>(9)?),
+                    nonneg_u64(r.get::<_, i64>(10)?),
+                    nonneg_u64(r.get::<_, i64>(11)?),
+                    nonneg_u64(r.get::<_, i64>(12)?),
                     r.get::<_, f64>(13)?,
-                    r.get::<_, i64>(14)? as u64,
-                    r.get::<_, i64>(15)? as u64,
-                    r.get::<_, i64>(16)? as u64,
-                    r.get::<_, i64>(17)? as u64,
-                    r.get::<_, i64>(18)? as u64,
-                    r.get::<_, i64>(19)? as u64,
+                    nonneg_u64(r.get::<_, i64>(14)?),
+                    nonneg_u64(r.get::<_, i64>(15)?),
+                    nonneg_u64(r.get::<_, i64>(16)?),
+                    nonneg_u64(r.get::<_, i64>(17)?),
+                    nonneg_u64(r.get::<_, i64>(18)?),
+                    nonneg_u64(r.get::<_, i64>(19)?),
                     r.get::<_, f64>(20)?,
-                    r.get::<_, i64>(21)? as u64,
-                    r.get::<_, i64>(22)? as u64,
-                    r.get::<_, i64>(23)? as u64,
-                    r.get::<_, i64>(24)? as u64,
-                    r.get::<_, i64>(25)? as u64,
-                    r.get::<_, i64>(26)? as u64,
+                    nonneg_u64(r.get::<_, i64>(21)?),
+                    nonneg_u64(r.get::<_, i64>(22)?),
+                    nonneg_u64(r.get::<_, i64>(23)?),
+                    nonneg_u64(r.get::<_, i64>(24)?),
+                    nonneg_u64(r.get::<_, i64>(25)?),
+                    nonneg_u64(r.get::<_, i64>(26)?),
                     lh,
                     mh,
                     lenh,
@@ -319,10 +324,13 @@ impl StatsStore {
             peak_kpm: (peak_kpm_x10 as f64) / 10.0,
             avg_code_length,
             backspace_rate_pct: pct(backspaces_total, keystrokes_total.max(1)),
-            abort_rate_pct: pct(aborts_total, commits_total + aborts_total),
+            abort_rate_pct: pct(aborts_total, commits_total.saturating_add(aborts_total)),
             punct_commit_rate_pct: pct(punct_commits_total, commits_total),
             top1_hit_rate_pct: pct(h_top1, commits_total),
-            neural_assist_rate_pct: pct(h_top1 + h_alt + h_word, commits_total),
+            neural_assist_rate_pct: pct(
+                h_top1.saturating_add(h_alt).saturating_add(h_word),
+                commits_total,
+            ),
             avg_margin,
             hint_shown_total,
             tab_cycles_total,
@@ -364,12 +372,12 @@ impl StatsStore {
         )?;
         let rows = stmt.query_map(params![min_day], |r| {
             let day: String = r.get(0)?;
-            let chars = r.get::<_, i64>(1)? as u64;
-            let commits = r.get::<_, i64>(2)? as u64;
-            let act_ms = r.get::<_, i64>(3)? as u64;
-            let top1 = r.get::<_, i64>(4)? as u64;
-            let pcalls = r.get::<_, i64>(5)? as u64;
-            let chits = r.get::<_, i64>(6)? as u64;
+            let chars = nonneg_u64(r.get::<_, i64>(1)?);
+            let commits = nonneg_u64(r.get::<_, i64>(2)?);
+            let act_ms = nonneg_u64(r.get::<_, i64>(3)?);
+            let top1 = nonneg_u64(r.get::<_, i64>(4)?);
+            let pcalls = nonneg_u64(r.get::<_, i64>(5)?);
+            let chits = nonneg_u64(r.get::<_, i64>(6)?);
             let lsum = r.get::<_, f64>(7)?;
             let nc = pcalls.saturating_sub(chits);
             let day_cpm = if act_ms > 100 {
@@ -403,8 +411,8 @@ impl StatsStore {
         let hrows = hstmt.query_map(params![min_day], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
+                nonneg_u64(r.get::<_, i64>(1)?),
+                nonneg_u64(r.get::<_, i64>(2)?),
             ))
         })?;
         for row in hrows {
@@ -434,23 +442,26 @@ impl StatsStore {
         )?;
         let mrows = mstmt.query_map(params![min_day], |r| {
             let model_id: String = r.get(0)?;
-            let commits = r.get::<_, i64>(1)? as u64;
-            let chars = r.get::<_, i64>(2)? as u64;
-            let t1 = r.get::<_, i64>(3)? as u64;
-            let alt = r.get::<_, i64>(4)? as u64;
-            let word = r.get::<_, i64>(5)? as u64;
+            let commits = nonneg_u64(r.get::<_, i64>(1)?);
+            let chars = nonneg_u64(r.get::<_, i64>(2)?);
+            let t1 = nonneg_u64(r.get::<_, i64>(3)?);
+            let alt = nonneg_u64(r.get::<_, i64>(4)?);
+            let word = nonneg_u64(r.get::<_, i64>(5)?);
             let msum = r.get::<_, f64>(6)?;
-            let mcnt = r.get::<_, i64>(7)? as u64;
+            let mcnt = nonneg_u64(r.get::<_, i64>(7)?);
             let mut mh = [0u64; 12];
             for (i, slot) in mh.iter_mut().enumerate() {
-                *slot = r.get::<_, i64>(8 + i)? as u64;
+                *slot = nonneg_u64(r.get::<_, i64>(8 + i)?);
             }
             Ok(ModelStatsRow {
                 model_id,
                 commits,
                 chars,
                 top1_hit_rate_pct: pct(t1, commits),
-                neural_assist_rate_pct: pct(t1 + alt + word, commits),
+                neural_assist_rate_pct: pct(
+                    t1.saturating_add(alt).saturating_add(word),
+                    commits,
+                ),
                 avg_margin: if mcnt > 0 && msum.is_finite() {
                     ((msum.max(0.0) / mcnt as f64) * 100.0).round() / 100.0
                 } else {
@@ -474,11 +485,11 @@ impl StatsStore {
         )?;
         let srows = sstmt.query_map(params![min_day], |r| {
             let scheme: String = r.get(0)?;
-            let commits = r.get::<_, i64>(1)? as u64;
-            let chars = r.get::<_, i64>(2)? as u64;
-            let keys = r.get::<_, i64>(3)? as u64;
-            let act_ms = r.get::<_, i64>(4)? as u64;
-            let t1 = r.get::<_, i64>(5)? as u64;
+            let commits = nonneg_u64(r.get::<_, i64>(1)?);
+            let chars = nonneg_u64(r.get::<_, i64>(2)?);
+            let keys = nonneg_u64(r.get::<_, i64>(3)?);
+            let act_ms = nonneg_u64(r.get::<_, i64>(4)?);
+            let t1 = nonneg_u64(r.get::<_, i64>(5)?);
             let act_s = (act_ms as f64) / 1000.0;
             Ok(SchemeStatsRow {
                 scheme,

@@ -4,10 +4,7 @@
 
 use anyhow::Result;
 use serde::Serialize;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// 返回配置目录（`$XDG_CONFIG_HOME/otoha` 或 `~/.config/otoha`）。
 pub fn default_config_dir() -> PathBuf {
@@ -130,7 +127,7 @@ pub fn set_private_file_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
     {

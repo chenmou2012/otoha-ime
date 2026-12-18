@@ -30,7 +30,7 @@ use crate::{
         scheme_display_name, utf8_count, utf8_first_char, utf8_last_char, utf8_prefix_to_utf16_len,
     },
 };
-use std::{ffi::c_char, ptr, slice};
+use std::{borrow::Cow, ffi::c_char, ptr, slice};
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +415,25 @@ pub unsafe extern "C" fn otoha_ctx_store_focus_out(
     unsafe { (*store).inner.on_focus_out(app, ic_scope, t) };
 }
 
+/// 将宿主传入的周围文本按 `has_host_ctx` 解码为可选字符串：
+/// - `has_host_ctx == false` 返回 `None`；
+/// - `host_ctx` 为空或 `host_len == 0` 返回 `Some("")`（真实空输入框）；
+/// - 非空字节流若含截断/非法 UTF-8 字节，使用有损解码保留已提交中文，避免误判为空输入框触发 `HostEmptyArchive`。
+unsafe fn host_ctx_from_raw<'a>(
+    has_host_ctx: bool,
+    host_ctx: *const c_char,
+    host_len: usize,
+) -> Option<Cow<'a, str>> {
+    if !has_host_ctx {
+        return None;
+    }
+    if host_ctx.is_null() || host_len == 0 {
+        return Some(Cow::Borrowed(""));
+    }
+    let bytes = unsafe { slice::from_raw_parts(host_ctx.cast::<u8>(), host_len) };
+    Some(String::from_utf8_lossy(bytes))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn otoha_ctx_store_begin_sentence(
     store: *mut OtohaContextStore,
@@ -432,17 +451,13 @@ pub unsafe extern "C" fn otoha_ctx_store_begin_sentence(
         return 0;
     }
     let app = unsafe { str_from_raw(app_id, app_len) }.unwrap_or("");
-    let host = if has_host_ctx {
-        unsafe { str_from_raw(host_ctx, host_len) }.or(Some(""))
-    } else {
-        None
-    };
+    let host = unsafe { host_ctx_from_raw(has_host_ctx, host_ctx, host_len) };
     let out = unsafe { slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_cap) };
     let t = if now_ms == 0 { sleep_aware_now_ms() } else { now_ms };
     unsafe {
         (*store)
             .inner
-            .begin_sentence_snapshot(app, ic_scope, host, t, out)
+            .begin_sentence_snapshot(app, ic_scope, host.as_deref(), t, out)
     }
 }
 
@@ -498,17 +513,13 @@ pub unsafe extern "C" fn otoha_ctx_store_begin_sentence_traced(
         return 0;
     }
     let app = unsafe { str_from_raw(app_id, app_len) }.unwrap_or("");
-    let host = if has_host_ctx {
-        unsafe { str_from_raw(host_ctx, host_len) }.or(Some(""))
-    } else {
-        None
-    };
+    let host = unsafe { host_ctx_from_raw(has_host_ctx, host_ctx, host_len) };
     let out = unsafe { slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_cap) };
     let t = if now_ms == 0 { sleep_aware_now_ms() } else { now_ms };
     unsafe {
         (*store)
             .inner
-            .begin_sentence_snapshot_ex(app, ic_scope, host, t, true, out)
+            .begin_sentence_snapshot_ex(app, ic_scope, host.as_deref(), t, true, out)
     }
 }
 
@@ -1533,6 +1544,51 @@ mod tests {
 
             otoha_fsm_free(fsm);
             otoha_fsm_free(ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn ffi_begin_sentence_invalid_utf8_host_ctx_does_not_false_archive() {
+        let store = otoha_ctx_store_new();
+        assert!(!store.is_null());
+        unsafe {
+            let app = "firefox";
+            let text = "今天天气真好";
+            otoha_ctx_store_on_commit(
+                store,
+                app.as_ptr().cast(),
+                app.len(),
+                1,
+                text.as_ptr().cast(),
+                text.len(),
+                true,
+                true,
+                1000,
+            );
+            // 构造带尾部截断非法 UTF-8 字节的非空宿主周围文本
+            let mut corrupted_host = "今天天气真好".as_bytes().to_vec();
+            corrupted_host.push(0xE4);
+
+            let mut out = [0 as c_char; 256];
+            let n = otoha_ctx_store_begin_sentence(
+                store,
+                app.as_ptr().cast(),
+                app.len(),
+                1,
+                true,
+                corrupted_host.as_ptr().cast(),
+                corrupted_host.len(),
+                1100,
+                out.as_mut_ptr(),
+                out.len(),
+            );
+            let snap = std::str::from_utf8(slice::from_raw_parts(out.as_ptr().cast::<u8>(), n))
+                .unwrap();
+            assert!(
+                snap.contains("今天天气真好"),
+                "含非法 UTF-8 字节的非空宿主文本不应误判为空框清空草稿，实际={snap:?}"
+            );
+            otoha_ctx_store_free(store);
         }
     }
 }

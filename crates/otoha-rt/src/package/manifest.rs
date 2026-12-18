@@ -866,6 +866,10 @@ fn validate_omp_v2_arch(manifest: &OmpManifest) -> Result<()> {
         );
     }
     ensure!(
+        arch.encoder.ffn_dim > 0 && arch.decoder.ffn_dim > 0,
+        "encoder/decoder ffn_dim 必须大于 0"
+    );
+    ensure!(
         arch.encoder.activation == "swiglu" && arch.decoder.activation == "swiglu",
         "arch activation 当前仅支持 swiglu"
     );

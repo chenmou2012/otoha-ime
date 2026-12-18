@@ -314,7 +314,11 @@ impl<'a> LexiconQueryEngine<'a> {
         };
         groups
             .into_iter()
-            .filter(|g| stack.top_span_log_prob_by_ids(self.base, &g.syl_ids).is_some())
+            .filter(|g| {
+                stack
+                    .top_span_log_prob_by_ids(self.base, &g.syl_ids[..g.syl_len])
+                    .is_some()
+            })
             .collect()
     }
 

@@ -261,8 +261,8 @@ impl SaePatchSet {
         ensure!(
             checkpoint_sha256 == expected_checkpoint_sha256,
             "SAE 补丁与目标模型权重不匹配：补丁绑定 checkpoint_sha256={}，目标模型为 {}",
-            &checkpoint_sha256[..12.min(checkpoint_sha256.len())],
-            &expected_checkpoint_sha256[..12.min(expected_checkpoint_sha256.len())]
+            checkpoint_sha256.chars().take(12).collect::<String>(),
+            expected_checkpoint_sha256.chars().take(12).collect::<String>()
         );
 
         let active_sites = collect_and_validate_site_keys(&st)?;

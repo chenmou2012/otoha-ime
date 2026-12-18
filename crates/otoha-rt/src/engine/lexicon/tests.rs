@@ -373,3 +373,207 @@ fn malformed_and_mutated_olex_v1_and_v2_never_panic() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn abbr_syllable_groups_preserve_2_3_char_spans_with_tombstone_olp() {
+    use super::olex_v2::{BuilderTombstoneEntry, OlexV2Builder};
+    use super::{LexiconQueryEngine, LexiconStack};
+    use crate::engine::pinyin::{PinyinEngine, builtin_double_pinyin_defs};
+    use crate::package::olp::OlpLoadMode;
+    use sha2::{Digest, Sha256};
+
+    // 构造含 2 音节（ni hao -> 你好）与 3 音节（ni hao ma -> 你好吗）词条的合成 OLEX v1 基础词库
+    let mut pool = Vec::<u8>::new();
+    let mut add_str = |s: &str| -> (u32, u16) {
+        let off = pool.len() as u32;
+        pool.extend_from_slice(s.as_bytes());
+        (off, s.len() as u16)
+    };
+    let syls = ["ni", "hao", "ma", "wo", "men"];
+    let mut syl_spans = Vec::new();
+    for s in syls {
+        syl_spans.push(add_str(s));
+    }
+    let s_ni = add_str("你");
+    let s_hao = add_str("好");
+    let s_ma = add_str("吗");
+    let s_wo = add_str("我");
+    let s_men = add_str("们");
+    let p_nh = add_str("你好");
+    let p_nhm = add_str("你好吗");
+    let p_wm = add_str("我们");
+
+    let mut body = vec![0u8; 7 * DIR_ENTRY_SIZE];
+    let push_sec = |buf: &mut Vec<u8>, bytes: &[u8]| -> (u64, u64) {
+        while !buf.len().is_multiple_of(8) {
+            buf.push(0);
+        }
+        let off = (HEADER_SIZE + buf.len()) as u64;
+        buf.extend_from_slice(bytes);
+        (off, bytes.len() as u64)
+    };
+    let (pool_off, pool_len) = push_sec(&mut body, &pool);
+
+    // 段 1: 音节表（索引 0 为占位，1..=5 对应 ni/hao/ma/wo/men）
+    let mut sec1 = Vec::new();
+    sec1.extend_from_slice(&0u32.to_le_bytes());
+    sec1.extend_from_slice(&0u32.to_le_bytes());
+    for &(off, len) in &syl_spans {
+        sec1.extend_from_slice(&off.to_le_bytes());
+        sec1.extend_from_slice(&(len as u32).to_le_bytes());
+    }
+    let (s1_off, s1_len) = push_sec(&mut body, &sec1);
+
+    // 段 2/3: 每音节 1 条单字
+    let mut sec2 = Vec::new();
+    sec2.extend_from_slice(&0u32.to_le_bytes());
+    sec2.extend_from_slice(&0u32.to_le_bytes());
+    let singles = [s_ni, s_hao, s_ma, s_wo, s_men];
+    let mut sec3 = Vec::new();
+    for (idx, &(off, len)) in singles.iter().enumerate() {
+        sec2.extend_from_slice(&(idx as u32).to_le_bytes());
+        sec2.extend_from_slice(&1u32.to_le_bytes());
+        sec3.extend_from_slice(&off.to_le_bytes());
+        sec3.extend_from_slice(&len.to_le_bytes());
+        sec3.extend_from_slice(&0u16.to_le_bytes());
+        sec3.extend_from_slice(&1000u32.to_le_bytes());
+    }
+    let (s2_off, s2_len) = push_sec(&mut body, &sec2);
+    let (s3_off, s3_len) = push_sec(&mut body, &sec3);
+
+    // 段 4: 2-4 字词（按 packed key 升序排列）
+    let mut phrases = vec![
+        (pack_phrase_key(&[1, 2]).unwrap(), p_nh, 5000u32),
+        (pack_phrase_key(&[4, 5]).unwrap(), p_wm, 4000u32),
+        (pack_phrase_key(&[1, 2, 3]).unwrap(), p_nhm, 3000u32),
+    ];
+    phrases.sort_by_key(|p| p.0);
+    let mut sec4 = Vec::new();
+    for (key, (off, len), weight) in &phrases {
+        sec4.extend_from_slice(&key.to_le_bytes());
+        sec4.extend_from_slice(&off.to_le_bytes());
+        sec4.extend_from_slice(&len.to_le_bytes());
+        sec4.extend_from_slice(&0u16.to_le_bytes());
+        sec4.extend_from_slice(&weight.to_le_bytes());
+    }
+    let (s4_off, s4_len) = push_sec(&mut body, &sec4);
+    let (s5_off, s5_len) = push_sec(&mut body, &[]);
+    let (s8_off, s8_len) = push_sec(&mut body, &[]);
+
+    let entries: [(u32, u64, u64, u32); 7] = [
+        (SEC_SYLLABLE_STRINGS, s1_off, s1_len, (syls.len() + 1) as u32),
+        (SEC_SINGLE_CHAR_INDEX, s2_off, s2_len, (syls.len() + 1) as u32),
+        (SEC_SINGLE_CHARS, s3_off, s3_len, singles.len() as u32),
+        (SEC_PHRASES_2_4, s4_off, s4_len, phrases.len() as u32),
+        (SEC_S2T_MAP, s5_off, s5_len, 0),
+        (SEC_STRING_POOL, pool_off, pool_len, pool.len() as u32),
+        (SEC_PHRASE_ABBR_INDEX, s8_off, s8_len, 0),
+    ];
+    for (i, (k, off, len, cnt)) in entries.into_iter().enumerate() {
+        let b = i * DIR_ENTRY_SIZE;
+        body[b..b + 4].copy_from_slice(&k.to_le_bytes());
+        body[b + 4..b + 12].copy_from_slice(&off.to_le_bytes());
+        body[b + 12..b + 20].copy_from_slice(&len.to_le_bytes());
+        body[b + 20..b + 24].copy_from_slice(&cnt.to_le_bytes());
+    }
+    let digest = Sha256::digest(&body);
+    let mut raw = Vec::with_capacity(HEADER_SIZE + body.len());
+    raw.extend_from_slice(MAGIC);
+    raw.extend_from_slice(&VERSION.to_le_bytes());
+    raw.extend_from_slice(&0u32.to_le_bytes());
+    raw.extend_from_slice(&(syls.len() as u32).to_le_bytes());
+    raw.extend_from_slice(&7u32.to_le_bytes());
+    raw.extend_from_slice(&[0u8; 12]);
+    raw.extend_from_slice(digest.as_slice());
+    raw.extend_from_slice(&body);
+    let base = std::sync::Arc::new(
+        Lexicon::open_from_bytes(PathBuf::from("abbr-tombstone-base.olex"), raw).unwrap(),
+    );
+
+    // 挂载一个仅墓碑屏蔽「我们」(wo men) 的 OLP 覆盖层：2 字组「你好」与 3 字组「你好吗」不得被误杀
+    let tmp = std::env::temp_dir().join(format!("otoha-abbr-tombstone-{}", uuid::Uuid::new_v4()));
+    let olp_dir = tmp.join("tombstone-pack");
+    std::fs::create_dir_all(&olp_dir).unwrap();
+    let mut builder = OlexV2Builder::new();
+    builder.page_align = 8;
+    builder.tombstones.push(BuilderTombstoneEntry {
+        syllables: Some(vec!["wo".into(), "men".into()]),
+        text: "我们".into(),
+    });
+    let olex_bytes = builder.build_bytes().unwrap();
+    std::fs::write(olp_dir.join("lexicon.olex"), &olex_bytes).unwrap();
+    let olex_sha = format!("{:x}", Sha256::digest(&olex_bytes));
+    let manifest = serde_json::json!({
+        "spec_version": "olp/1.0",
+        "lexicon_id": "tombstone-pack",
+        "version": "1.0.0",
+        "role": "patch",
+        "required_capabilities": ["olex_v2", "tombstones"],
+        "compatibility": {
+            "min_runtime_version": "0.4.2-rc.1",
+            "syllable_normalization": "otoha_pinyin_v1"
+        },
+        "storage": {
+            "file": "lexicon.olex",
+            "olex_version": 2,
+            "size_bytes": olex_bytes.len(),
+            "sha256": olex_sha,
+            "page_align": 4096,
+            "recommended_load_mode": "resident",
+            "present_sections": [1, 7, 13]
+        },
+        "weight_scale": {
+            "norm_mode": "relative_boost",
+            "default_priority": 300,
+            "log_bias": 0.0,
+            "max_boost": 2.0,
+            "domain_tags": ["test"]
+        },
+        "policy": null,
+        "metadata": {
+            "name": "墓碑测试层",
+            "license": "GPL-3.0-or-later"
+        }
+    });
+    let m_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    std::fs::write(olp_dir.join("manifest.json"), &m_bytes).unwrap();
+    let m_sha = format!("{:x}", Sha256::digest(&m_bytes));
+    std::fs::write(
+        olp_dir.join("COMPLETE"),
+        format!("spec=olp/1.0\nmanifest_sha256={m_sha}\n"),
+    )
+    .unwrap();
+
+    let mut stack = LexiconStack::from_embedded_v1(base.clone());
+    stack
+        .mount_olp_dir(&olp_dir, Some(OlpLoadMode::Resident), None, 0.0, true, false)
+        .unwrap();
+    let q = LexiconQueryEngine::new(&base, Some(&stack));
+
+    // 2 字与 3 字简拼音节组均须完整保留（此前误传零填充 &[u16; 4] 会导致全部被误删）
+    let g2 = q.query_abbr_syllable_groups(&[("n", false), ("h", false)], true, 8);
+    assert_eq!(g2.len(), 1);
+    assert_eq!(&g2[0].syl_ids[..g2[0].syl_len], &[1, 2]);
+
+    let g3 = q.query_abbr_syllable_groups(&[("n", false), ("h", false), ("m", false)], true, 8);
+    assert_eq!(g3.len(), 1);
+    assert_eq!(&g3[0].syl_ids[..g3[0].syl_len], &[1, 2, 3]);
+
+    // 真正被墓碑屏蔽的「我们」对应分组应被过滤掉
+    let g_wm = q.query_abbr_syllable_groups(&[("w", false), ("m", false)], true, 8);
+    assert!(g_wm.is_empty());
+
+    // 端到端简拼词图还音（lattice.rs）亦应正确还原 `nh` -> `ni hao`
+    let pe = PinyinEngine::build(&base, builtin_double_pinyin_defs().remove(0));
+    let parsed = pe.parse_with_tail_with_query("full_pinyin", "nh", 0, 2, 1, true, q);
+    assert!(parsed.restored);
+    assert_eq!(
+        parsed.paths[0]
+            .iter()
+            .map(|s| s.pinyin.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ni", "hao"]
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
