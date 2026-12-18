@@ -297,7 +297,7 @@ pub unsafe extern "C" fn otoha_ui_set_config(
         font_size_px: if c.font_size_px.is_finite() && c.font_size_px > 0.0 {
             c.font_size_px.clamp(11.0, 28.0)
         } else {
-            15.0
+            19.0
         },
         scale_factor: if c.scale_factor.is_finite() && c.scale_factor > 0.0 {
             c.scale_factor.clamp(0.75, 4.0)

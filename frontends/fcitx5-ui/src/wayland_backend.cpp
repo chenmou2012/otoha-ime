@@ -1,5 +1,7 @@
 // Wayland zwp_input_panel_v1 + wp_fractional_scale_v1 + wp_viewporter + wl_shm 双缓冲渲染后端。
-// 许可证：GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Wayland input panel surface hide/destroy 生命周期与 wl_buffer.release 延迟重绘模式参考自
+// Fcitx5 classicui (Copyright (C) 2017 CSSlayer <wengxt@gmail.com>, LGPL-2.1-or-later)。
 #include "wayland_backend.h"
 #include "otoha_ui.h"
 
@@ -8,6 +10,7 @@
 #include "viewporter-client-protocol.h"
 
 #include <wayland_public.h>
+#include <fcitx-utils/eventloopinterface.h>
 #include <fcitx-utils/log.h>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -34,6 +37,7 @@ int createAnonymousShmFd(size_t size) {
 }
 
 struct ShmBufferSlot {
+  otoha::fcitx5_ui::WaylandDisplayState* owner = nullptr;
   wl_buffer* buffer = nullptr;
   uint8_t* data = nullptr;
   size_t size_bytes = 0;
@@ -61,13 +65,6 @@ struct ShmBufferSlot {
   ~ShmBufferSlot() { destroy(); }
 };
 
-static const wl_buffer_listener kBufferListener = {
-    .release = [](void* data, wl_buffer*) {
-      auto* slot = static_cast<ShmBufferSlot*>(data);
-      slot->busy = false;
-    },
-};
-
 }  // namespace
 
 struct WaylandDisplayState {
@@ -88,10 +85,12 @@ struct WaylandDisplayState {
   wp_viewport* viewport = nullptr;
   wp_fractional_scale_v1* fractional_scale = nullptr;
   wl_callback* frame_cb = nullptr;
+  std::unique_ptr<fcitx::EventSource> defer_redraw;
 
   ShmBufferSlot slots[2];
   float scale_factor = 1.0f;
   bool mapped = false;
+  bool pending_redraw = false;
   bool pointer_inside = false;
   double pointer_x = 0.0;
   double pointer_y = 0.0;
@@ -102,6 +101,7 @@ struct WaylandDisplayState {
 
   void ensureSurface();
   void cancelFrameCallback();
+  void scheduleDeferRedraw();
   void hide();
   void renderAndCommit();
   void scheduleNextFrame();
@@ -111,6 +111,16 @@ struct WaylandDisplayState {
 };
 
 namespace {
+
+static const wl_buffer_listener kBufferListener = {
+    .release = [](void* data, wl_buffer*) {
+      auto* slot = static_cast<ShmBufferSlot*>(data);
+      slot->busy = false;
+      if (slot->owner && slot->owner->pending_redraw && slot->owner->mapped) {
+        slot->owner->scheduleDeferRedraw();
+      }
+    },
+};
 
 static const wp_fractional_scale_v1_listener kFractionalScaleListener = {
     .preferred_scale = [](void* data, wp_fractional_scale_v1*, uint32_t scale120) {
@@ -264,14 +274,30 @@ void WaylandDisplayState::cancelFrameCallback() {
   }
 }
 
+void WaylandDisplayState::scheduleDeferRedraw() {
+  if (defer_redraw || !parent || !parent->instance()) return;
+  defer_redraw = parent->instance()->eventLoop().addDeferEvent([this](fcitx::EventSource*) {
+    defer_redraw.reset();
+    if (pending_redraw && mapped) {
+      pending_redraw = false;
+      renderAndCommit();
+    }
+    return true;
+  });
+}
+
 void WaylandDisplayState::hide() {
   cancelFrameCallback();
+  pending_redraw = false;
+  defer_redraw.reset();
   if (mapped && surface) {
     wl_surface_attach(surface, nullptr, 0, 0);
     wl_surface_commit(surface);
-    if (display) wl_display_flush(display);
   }
-  mapped = false;
+  // 与上游 Fcitx5 classicui 一致：隐藏与挂起时彻底销毁 panel_surface 与 wl_surface，
+  // 避免 KWin InputMethod::setPanel() 切换 UI 后残留已被合成器销毁的旧 InputPanelV1Window。
+  destroySurface();
+  if (display) wl_display_flush(display);
   pointer_inside = false;
 }
 
@@ -304,12 +330,15 @@ void WaylandDisplayState::renderAndCommit() {
     }
   }
   if (!chosen) {
-    // 合成器尚未释放任一缓冲，挂 frame 回调等待下一次 vsync
+    // 合成器尚未释放任一缓冲，记录挂起标记并等待 buffer.release 延迟重绘或下一次 vsync
+    pending_redraw = true;
     scheduleNextFrame();
     wl_surface_commit(surface);
     if (display) wl_display_flush(display);
     return;
   }
+  pending_redraw = false;
+  chosen->owner = this;
 
   const uint32_t stride = m.buffer_w * 4u;
   const size_t need_bytes = static_cast<size_t>(stride) * m.buffer_h;
@@ -372,7 +401,12 @@ void WaylandDisplayState::renderAndCommit() {
 
 void WaylandDisplayState::destroySurface() {
   cancelFrameCallback();
-  for (auto& s : slots) s.destroy();
+  pending_redraw = false;
+  defer_redraw.reset();
+  for (auto& s : slots) {
+    s.destroy();
+    s.owner = nullptr;
+  }
   if (fractional_scale) {
     wp_fractional_scale_v1_destroy(fractional_scale);
     fractional_scale = nullptr;

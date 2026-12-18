@@ -173,7 +173,7 @@ const minimizeToTray = ref(false);
 const autostartTray = ref(false);
 const fluentUiEnabled = ref(true);
 const fluentUiTheme = ref<"auto" | "dark" | "light">("auto");
-const fluentUiFontSize = ref(15);
+const fluentUiFontSize = ref(19);
 const fluentUiReducedMotion = ref(false);
 const initialized = ref(false);
 
@@ -265,7 +265,7 @@ export function useDashboardLayout() {
           typeof prefs.fcitx5_fluent_ui_font_size === "number" &&
           Number.isFinite(prefs.fcitx5_fluent_ui_font_size)
         ) {
-          fluentUiFontSize.value = Math.min(22, Math.max(12, Math.round(prefs.fcitx5_fluent_ui_font_size)));
+          fluentUiFontSize.value = Math.min(26, Math.max(12, Math.round(prefs.fcitx5_fluent_ui_font_size)));
         }
         if (typeof prefs.fcitx5_fluent_ui_reduced_motion === "boolean") {
           fluentUiReducedMotion.value = prefs.fcitx5_fluent_ui_reduced_motion;

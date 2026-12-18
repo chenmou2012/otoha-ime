@@ -26,7 +26,7 @@ typedef struct OtohaUiConfig {
   uint8_t layout_vertical;  /**< 0=横排, 1=竖排 */
   uint8_t reduced_motion;   /**< 1=减弱动态效果（瞬切） */
   uint8_t show_preedit;     /**< 1=在候选窗内顶部绘制预编辑区 */
-  float font_size_px;       /**< 逻辑像素字号（默认 15.0，钳制 11.0..=28.0） */
+  float font_size_px;       /**< 逻辑像素字号（默认 19.0，与 classicui 14pt 视觉对齐，钳制 11.0..=28.0） */
   float scale_factor;       /**< HiDPI 缩放因子（默认 1.0，钳制 0.75..=4.0） */
 } OtohaUiConfig;
 

@@ -61,7 +61,7 @@ impl Default for RenderConfig {
             layout_vertical: false,
             reduced_motion: false,
             show_preedit: true,
-            font_size_px: 15.0,
+            font_size_px: 19.0,
             scale_factor: 1.0,
         }
     }
@@ -248,11 +248,11 @@ pub fn build_layout(
 ) -> PanelLayout {
     let base_fs = cfg.font_size_px.clamp(11.0, 28.0);
     let base_lh = (base_fs * 1.38).round();
-    let label_fs = (base_fs * 0.80).round().max(10.0);
+    let label_fs = (base_fs * 0.82).round().max(11.0);
     let label_lh = (label_fs * 1.35).round();
-    let comment_fs = (base_fs * 0.78).round().max(10.0);
+    let comment_fs = (base_fs * 0.72).round().max(10.0);
     let comment_lh = (comment_fs * 1.35).round();
-    let preedit_fs = (base_fs * 0.90).round().max(11.0);
+    let preedit_fs = (base_fs * 0.90).round().max(12.0);
     let preedit_lh = (preedit_fs * 1.36).round();
 
     let show_preedit_str = cfg.show_preedit && !snap.preedit.is_empty();

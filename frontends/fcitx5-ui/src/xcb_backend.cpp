@@ -1,15 +1,19 @@
 // XCB 32-bit ARGB 透明浮窗渲染后端（覆盖 X11 会话与 XWayland 应用）。
-// 许可证：GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
+// XCB 浮窗属性（_NET_WM_WINDOW_TYPE_COMBO、_XEMBED_INFO、XCB_STACK_MODE_ABOVE 与位重力）参考自
+// Fcitx5 classicui (Copyright (C) 2016-2017 CSSlayer <wengxt@gmail.com>, LGPL-2.1-or-later)。
 #include "xcb_backend.h"
 #include "otoha_ui.h"
 
 #include <xcb_public.h>
 #include <fcitx-utils/eventloopinterface.h>
 #include <fcitx-utils/log.h>
+#include <unistd.h>
 #include <xcb/xcb.h>
 #include <xcb/xcb_ewmh.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <ctime>
 #include <vector>
@@ -54,7 +58,12 @@ struct XcbDisplayState {
   xcb_colormap_t colormap = XCB_NONE;
   xcb_window_t window = XCB_NONE;
   xcb_gcontext_t gc = XCB_NONE;
+  xcb_pixmap_t pixmap = XCB_NONE;
+  uint32_t pix_w = 0;
+  uint32_t pix_h = 0;
   bool mapped = false;
+  int32_t last_win_x = INT_MIN;
+  int32_t last_win_y = INT_MIN;
   uint32_t win_w = 0;
   uint32_t win_h = 0;
   int32_t last_cursor_x = 120;
@@ -67,8 +76,10 @@ struct XcbDisplayState {
   bool isReady() const { return conn != nullptr && screen != nullptr && window != XCB_NONE; }
 
   void initWindow(fcitx::AddonInstance* xcb_addon);
+  void ensurePixmap(uint32_t w, uint32_t h);
+  void blitPixmap();
   void hide();
-  void renderFrame();
+  void renderFrame(bool force_raise);
   void scheduleFrame();
   void destroy();
   ~XcbDisplayState() { destroy(); }
@@ -82,11 +93,16 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
   xcb_create_colormap(conn, XCB_COLORMAP_ALLOC_NONE, colormap, screen->root, visual);
 
   window = xcb_generate_id(conn);
-  const uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_OVERRIDE_REDIRECT |
+  // 按 XCB_CW_* 枚举位递增顺序排列：BACK_PIXMAP=NONE 避免 XWayland 缩放/重绘前清屏闪烁
+  const uint32_t mask = XCB_CW_BACK_PIXMAP | XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY |
+                        XCB_CW_BACKING_STORE | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_SAVE_UNDER |
                         XCB_CW_EVENT_MASK | XCB_CW_COLORMAP;
-  const uint32_t values[5] = {
+  const uint32_t values[8] = {
+      XCB_BACK_PIXMAP_NONE,
       0u,
-      0u,
+      XCB_GRAVITY_NORTH_WEST,
+      XCB_BACKING_STORE_WHEN_MAPPED,
+      1u,
       1u,
       XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_BUTTON_PRESS,
       colormap,
@@ -97,16 +113,37 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
   gc = xcb_generate_id(conn);
   xcb_create_gc(conn, gc, window, 0, nullptr);
 
+  // 设置 WM_NAME 与 WM_CLASS，使 KWin XWayland 按 Fcitx 候选浮窗规则处理堆叠
+  constexpr char kWmName[] = "Otoha Fluent Input Window";
+  xcb_change_property(conn, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8,
+                      sizeof(kWmName) - 1, kWmName);
+  constexpr char kWmClass[] = "fcitx\0fcitx";
+  xcb_change_property(conn, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8,
+                      sizeof(kWmClass) - 1, kWmClass);
+
   if (xcb_addon) {
     if (auto* ewmh = xcb_addon->call<fcitx::IXCBModule::ewmh>(name)) {
-      xcb_atom_t wtype = ewmh->_NET_WM_WINDOW_TYPE_POPUP_MENU;
-      xcb_ewmh_set_wm_window_type(ewmh, window, 1, &wtype);
+      // 与 Fcitx5 XCBInputWindow 对齐：使用 _NET_WM_WINDOW_TYPE_COMBO + PID
+      if (ewmh->_NET_WM_WINDOW_TYPE_COMBO && ewmh->_NET_WM_WINDOW_TYPE) {
+        xcb_ewmh_set_wm_window_type(ewmh, window, 1, &ewmh->_NET_WM_WINDOW_TYPE_COMBO);
+      }
+      if (ewmh->_NET_WM_PID) {
+        xcb_ewmh_set_wm_pid(ewmh, window, static_cast<uint32_t>(::getpid()));
+      }
       xcb_atom_t states[3] = {
           ewmh->_NET_WM_STATE_ABOVE,
           ewmh->_NET_WM_STATE_SKIP_TASKBAR,
           ewmh->_NET_WM_STATE_SKIP_PAGER,
       };
       xcb_ewmh_set_wm_state(ewmh, window, 3, states);
+    }
+
+    const xcb_atom_t xembed_info =
+        xcb_addon->call<fcitx::IXCBModule::atom>(name, "_XEMBED_INFO", false);
+    if (xembed_info != XCB_NONE) {
+      const uint32_t xembed_data[2] = {0u, 1u};
+      xcb_change_property(conn, XCB_PROP_MODE_REPLACE, window, xembed_info, xembed_info, 32, 2,
+                          xembed_data);
     }
 
     event_filter = xcb_addon->call<fcitx::IXCBModule::addEventFilter>(
@@ -131,7 +168,12 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
           if (type == XCB_EXPOSE) {
             auto* ex = reinterpret_cast<xcb_expose_event_t*>(ev);
             if (ex->window == window) {
-              renderFrame();
+              if (pixmap != XCB_NONE && pix_w > 0 && pix_h > 0) {
+                blitPixmap();
+                xcb_flush(conn);
+              } else {
+                renderFrame(false);
+              }
               return true;
             }
           }
@@ -139,6 +181,24 @@ void XcbDisplayState::initWindow(fcitx::AddonInstance* xcb_addon) {
         });
   }
   xcb_flush(conn);
+}
+
+void XcbDisplayState::ensurePixmap(uint32_t w, uint32_t h) {
+  if (pixmap != XCB_NONE && pix_w == w && pix_h == h) return;
+  if (pixmap != XCB_NONE) {
+    xcb_free_pixmap(conn, pixmap);
+    pixmap = XCB_NONE;
+  }
+  pixmap = xcb_generate_id(conn);
+  xcb_create_pixmap(conn, 32, pixmap, window, static_cast<uint16_t>(w), static_cast<uint16_t>(h));
+  pix_w = w;
+  pix_h = h;
+}
+
+void XcbDisplayState::blitPixmap() {
+  if (pixmap == XCB_NONE || pix_w == 0 || pix_h == 0) return;
+  xcb_copy_area(conn, pixmap, window, gc, 0, 0, 0, 0, static_cast<uint16_t>(pix_w),
+                static_cast<uint16_t>(pix_h));
 }
 
 void XcbDisplayState::hide() {
@@ -156,12 +216,12 @@ void XcbDisplayState::scheduleFrame() {
       CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 8333ULL, 2000ULL,
       [this](fcitx::EventSourceTime*, uint64_t) {
         frame_timer.reset();
-        if (mapped) renderFrame();
+        if (mapped) renderFrame(false);
         return true;
       });
 }
 
-void XcbDisplayState::renderFrame() {
+void XcbDisplayState::renderFrame(bool force_raise) {
   if (!isReady() || !parent || !parent->renderer()) return;
   const uint64_t now_ms = monotonicNowMs();
   const OtohaUiFrameMetrics m = otoha_ui_measure(parent->renderer(), now_ms);
@@ -185,39 +245,53 @@ void XcbDisplayState::renderFrame() {
     y = std::max(0, last_cursor_y - static_cast<int32_t>(h) + m.anchor_offset_y - 4);
   }
 
-  const uint32_t cfg_vals[4] = {
-      static_cast<uint32_t>(x),
-      static_cast<uint32_t>(y),
-      w,
-      h,
-  };
-  xcb_configure_window(
-      conn, window,
-      XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT,
-      cfg_vals);
-  win_w = w;
-  win_h = h;
-
-  if (!mapped) {
-    xcb_map_window(conn, window);
-    const uint32_t stack_above = XCB_STACK_MODE_ABOVE;
-    xcb_configure_window(conn, window, XCB_CONFIG_WINDOW_STACK_MODE, &stack_above);
-    mapped = true;
-  }
-
+  // 先在离屏 32-bit pixmap 上完成全部条带上传，再原子 copy_area 到窗口，彻底消除闪烁
   const uint32_t stride = w * 4u;
   pixel_buf.resize(static_cast<size_t>(stride) * h);
   const bool needs_more =
       otoha_ui_render_bgra(parent->renderer(), now_ms, pixel_buf.data(), w, h, stride);
 
-  // 分条带上传避免单次大包超过 X11 maximum_request_length
+  ensurePixmap(w, h);
   const uint32_t max_rows = std::max(1u, 65536u / std::max(stride, 1u));
   for (uint32_t row = 0; row < h; row += max_rows) {
     const uint32_t chunk_h = std::min(max_rows, h - row);
-    xcb_put_image(conn, XCB_IMAGE_FORMAT_Z_PIXMAP, window, gc, static_cast<uint16_t>(w),
+    xcb_put_image(conn, XCB_IMAGE_FORMAT_Z_PIXMAP, pixmap, gc, static_cast<uint16_t>(w),
                   static_cast<uint16_t>(chunk_h), 0, static_cast<int16_t>(row), 0, 32,
                   chunk_h * stride, pixel_buf.data() + static_cast<size_t>(row) * stride);
   }
+
+  // 仅在几何变更或显式置顶请求时发送 configure_window，避免动画帧反复触发 XWayland 重分配
+  uint16_t cfg_mask = 0;
+  uint32_t cfg_vals[5];
+  size_t cfg_n = 0;
+  if (!mapped || x != last_win_x || y != last_win_y) {
+    cfg_mask |= XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y;
+    cfg_vals[cfg_n++] = static_cast<uint32_t>(x);
+    cfg_vals[cfg_n++] = static_cast<uint32_t>(y);
+    last_win_x = x;
+    last_win_y = y;
+  }
+  if (!mapped || w != win_w || h != win_h) {
+    cfg_mask |= XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT;
+    cfg_vals[cfg_n++] = w;
+    cfg_vals[cfg_n++] = h;
+    win_w = w;
+    win_h = h;
+  }
+  if (!mapped || force_raise) {
+    cfg_mask |= XCB_CONFIG_WINDOW_STACK_MODE;
+    cfg_vals[cfg_n++] = XCB_STACK_MODE_ABOVE;
+  }
+  if (cfg_mask != 0) {
+    xcb_configure_window(conn, window, cfg_mask, cfg_vals);
+  }
+
+  if (!mapped) {
+    xcb_map_window(conn, window);
+    mapped = true;
+  }
+
+  blitPixmap();
   xcb_flush(conn);
 
   if (needs_more) {
@@ -229,6 +303,12 @@ void XcbDisplayState::destroy() {
   frame_timer.reset();
   event_filter.reset();
   if (conn) {
+    if (pixmap != XCB_NONE) {
+      xcb_free_pixmap(conn, pixmap);
+      pixmap = XCB_NONE;
+      pix_w = 0;
+      pix_h = 0;
+    }
     if (gc != XCB_NONE) {
       xcb_free_gc(conn, gc);
       gc = XCB_NONE;
@@ -244,6 +324,10 @@ void XcbDisplayState::destroy() {
     xcb_flush(conn);
   }
   mapped = false;
+  last_win_x = INT_MIN;
+  last_win_y = INT_MIN;
+  win_w = 0;
+  win_h = 0;
 }
 
 XcbBackend::XcbBackend(OtohaUI* parent) : parent_(parent) {
@@ -324,7 +408,7 @@ void XcbBackend::present(const std::string& display, fcitx::InputContext* ic, bo
       st->last_cursor_h = rect.height();
     }
   }
-  st->renderFrame();
+  st->renderFrame(/*force_raise=*/true);
 }
 
 void XcbBackend::hideAll() {

@@ -33,7 +33,7 @@
 
 - **`Weasel`（小狼毫，rime/weasel）**（Rime Project）：`GPL-3.0`。Windows 发行版 **「Otoha 音羽输入法 (over Rime + Weasel)」** 基于上游 `rime/weasel 0.17.4` 源码通过声明式补丁 `packaging/windows/weasel-otoha.patch` 隔离 CLSID/GUID、管道、注册表与用户目录，以实现与官方小狼毫 100% 零冲突共存，并在系统输入法名称与安装程序界面中完整保留 `Rime + Weasel` 署名致谢。
 - **`librime`**（Rime Input Method Engine）：`BSD-3-Clause`。Windows 独立方案 `otoha.schema.yaml` 仅引用 `librime` 内置处理器（`ascii_composer`、`punctuator`、`key_binder` 等）与静态编入的 `otoha` 模块。
-- **`Fcitx 5`**（Fcitx Project / CSSLayer）：`LGPL-2.1-or-later`。Linux 原生插件 `fcitx5-otoha` 仅动态链接 Fcitx 5 公开稳定的 `Fcitx5Core` API。
+- **`Fcitx 5`**（Fcitx Project / CSSlayer）：`LGPL-2.1-or-later`。Linux 原生插件 `fcitx5-otoha` 与 `fcitx5-otoha-ui` 仅动态链接 Fcitx 5 公开稳定的 `Fcitx5Core` / 模块公开 API；其中 `frontends/fcitx5-ui/src/{wayland_backend,xcb_backend}.cpp` 中的 Wayland `zwp_input_panel_surface_v1` 隐藏销毁周期、`wl_buffer.release` 延迟重绘以及 XCB `_NET_WM_WINDOW_TYPE_COMBO` / `_XEMBED_INFO` / `XCB_STACK_MODE_ABOVE` 浮窗属性模式参考自 Fcitx 5 `classicui`（Copyright © 2016–2017 CSSlayer，`LGPL-2.1-or-later`，依 LGPLv2.1 §3 兼容并入 `GPL-3.0-or-later`）。
 - **`rime-ice`（雾凇拼音）**（iDvel）：`GPL-3.0`。仅在**离线构建阶段**由 `tools/build_lexicon.py` 读取其 `cn_dicts/` 单字/词组频次与 `opencc/emoji.txt` 编译 `lexicon.olex` 并由 `tools/pack_omp.py` 封装进官方 `.omp` 模型包；**Otoha 运行时已完全剥离 `rime-ice` 源文件与 Lua 依赖**。
 - **`OpenCC`**（BYVoid）：`Apache-2.0`。离线读取 `STCharacters.txt` 与 `STPhrases.txt` 打包至 `OLEX v1` 繁简转换段。
 - **`ONNX Runtime`**（Microsoft）：`MIT`。

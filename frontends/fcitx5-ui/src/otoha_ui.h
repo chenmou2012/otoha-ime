@@ -32,7 +32,7 @@ struct UiSettings {
   bool enabled = true;
   UiThemePref theme_pref = UiThemePref::Auto;
   bool studio_theme_light = false;
-  float font_size_px = 15.0f;
+  float font_size_px = 19.0f;
   bool reduced_motion = false;
 
   uint8_t resolvedTheme() const {

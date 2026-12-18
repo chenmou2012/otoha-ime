@@ -256,7 +256,10 @@ void OtohaUI::resume() {
 
 void OtohaUI::suspend() {
   suspended_ = true;
+  last_ic_.unwatch();
+  pushSnapshotFromInputContext(nullptr, 1.0f);
   hideAllBackends();
+  FCITX_INFO() << "otohaui: Fluent 2 animated candidate UI suspended";
 #ifdef OTOHA_UI_ENABLE_NOTIFICATIONITEM
   if (auto* ni = instance_->addonManager().addon("notificationitem", false)) {
     ni->call<fcitx::INotificationItem::disable>();
