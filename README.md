@@ -15,6 +15,53 @@
 
 </div>
 
+> [!NOTE]
+> **macOS 社区维护发行版（`chenmou2012/otoha-mac`）**
+>
+> 本仓库基于上游 [sakura-madoromi/otoha-ime](https://github.com/sakura-madoromi/otoha-ime) 持续同步核心引擎与 OMP v2.0 神经网络模型，专注维护 **macOS（Apple Silicon `arm64`，macOS 13+）** 原生 `InputMethodKit` 输入法、`launchd` 后台服务、`Otoha Studio.app` 双应用归档与 Homebrew Tap 分发。
+
+## 快速开始（macOS · Apple Silicon）
+
+### 方式一：Homebrew Cask（推荐）
+
+```bash
+# 1. 添加并信任社区 Homebrew Tap（新版 Homebrew 首次需 trust）
+brew tap chenmou2012/otoha
+brew trust chenmou2012/otoha
+
+# 2. 一键安装 Otoha.app（输入法）+ Otoha Studio.app（控制面板）
+# 当前版本使用 ad-hoc 签名，首次安装建议附加 --no-quarantine
+brew install --cask --no-quarantine chenmou2012/otoha/otoha
+```
+
+升级与卸载：
+
+```bash
+# 升级至最新版
+brew upgrade --cask chenmou2012/otoha/otoha
+
+# 卸载（保留用户模型与学习记录；彻底清理数据请附加 --zap）
+brew uninstall --cask chenmou2012/otoha/otoha
+```
+
+### 方式二：手动下载发行归档
+
+从 [Releases](https://github.com/chenmou2012/otoha-mac/releases) 下载 `Otoha-<version>-macos-arm64.tar.gz`，解压后在目录内运行：
+
+```bash
+bash install-macos.sh
+```
+
+### 安装后启用输入法
+
+1. 打开「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑…」
+2. 点击左下角「+」，在「简体中文」下添加「**Otoha 音羽输入法**」
+3. 若列表未立即刷新，注销并重新登录当前 macOS 用户即可生效
+
+详细架构与源码构建说明见 [frontends/macos/README.md](frontends/macos/README.md)。
+
+---
+
 Otoha 在本机 CPU 上通过纯 Rust Native SIMD 引擎直接运行上下文感知神经拼音转汉字整句模型，**零 ONNX Runtime 等重型推理库依赖**。Linux 端提供原生 Fcitx5 5.1+ 插件、单一常驻守护进程 `otoha-runtime`、薄命令行工具 `otohactl`，以及直连控制套接字的图形控制面板 Otoha Studio。完整使用手册与交互式基准评测见 [otoha.madoromi.dev](https://otoha.madoromi.dev)。
 
 <p align="center">
