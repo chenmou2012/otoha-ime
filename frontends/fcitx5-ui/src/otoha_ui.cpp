@@ -18,6 +18,7 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/userinterfacemanager.h>
 
+#include <dlfcn.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -38,6 +39,22 @@ uint64_t monotonicNowMs() {
 }
 
 namespace {
+
+/// 跨 Fcitx5 5.1.7+ ABI 读取候选词注释：编译期若含 `CandidateWord::comment()`（5.1.9+）直接调用，
+/// 否则运行时通过 `dlsym` 动态探测 `libFcitx5Core`（确保 Ubuntu 24.04 产物在 5.1.9+ 仍完整渲染注释）。
+template <typename WordT>
+std::string readCandidateComment(const WordT& word) {
+  if constexpr (requires(const WordT& w) { w.comment(); }) {
+    return word.comment().toString();
+  } else {
+    using CommentFn = const fcitx::Text& (*)(const fcitx::CandidateWord*);
+    static const CommentFn fn = []() -> CommentFn {
+      void* sym = ::dlsym(RTLD_DEFAULT, "_ZNK5fcitx13CandidateWord7commentEv");
+      return reinterpret_cast<CommentFn>(sym);
+    }();
+    return fn ? fn(&word).toString() : std::string{};
+  }
+}
 
 std::string resolveStudioUiPrefsPath() {
   if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
@@ -354,7 +371,7 @@ bool OtohaUI::pushSnapshotFromInputContext(fcitx::InputContext* ic, float scale_
       CandOwned item;
       item.label = clist->label(i).toString();
       flattenTextWithUnderline(word.text(), item.text, item.ul_start, item.ul_end);
-      item.comment = word.comment().toString();
+      item.comment = readCandidateComment(word);
       owned.push_back(std::move(item));
     }
     for (const auto& item : owned) {

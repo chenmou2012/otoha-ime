@@ -118,7 +118,7 @@ set_target_properties(otohaui PROPERTIES
 )
 target_include_directories(otohaui PRIVATE ${_otoha_ui_includes})
 target_compile_definitions(otohaui PRIVATE ${_otoha_ui_defs})
-target_link_libraries(otohaui PRIVATE ${_otoha_ui_libs})
+target_link_libraries(otohaui PRIVATE ${_otoha_ui_libs} ${CMAKE_DL_LIBS})
 
 if(NOT APPLE AND NOT WIN32)
     target_link_options(otohaui PRIVATE
