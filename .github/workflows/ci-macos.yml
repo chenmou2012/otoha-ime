@@ -1,0 +1,84 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [macos]
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  pull_request:
+    branches: [macos, main]
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+
+jobs:
+  macos-build-and-test:
+    name: macOS Rust, Studio & Swift IMK CI (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-arm64-ci
+      - name: Build Otoha Studio Vue 3 frontend
+        working-directory: apps/studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Run 6-crate zero-network dependency audit
+        run: ./tools/check-release-consistency.sh --check-zero-net
+      - name: Run full Rust workspace tests & clippy on macOS
+        run: |
+          cargo test --locked --workspace --lib --bins --tests
+          cargo clippy --locked --all-targets --workspace -- -D warnings
+      - name: Build otoha-runtime & otoha-session for Swift IMK checks
+        run: cargo build --locked -p otoha-runtime -p otoha-session
+      - name: Compile Swift InputMethodKit frontend
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          SWIFT_ARCH="$(uname -m)"
+          swiftc \
+            -swift-version 5 \
+            -target "${SWIFT_ARCH}-apple-macos13.0" \
+            -sdk "$SDK_PATH" \
+            -import-objc-header crates/otoha-session/include/otoha_session.h \
+            -framework Cocoa \
+            -framework InputMethodKit \
+            -framework Carbon \
+            frontends/macos/Sources/OtohaTypes.swift \
+            frontends/macos/Sources/OtohaIPC.swift \
+            frontends/macos/Sources/CandidatePanel.swift \
+            frontends/macos/Sources/OtohaSharedEngine.swift \
+            frontends/macos/Sources/OtohaInputController.swift \
+            frontends/macos/Sources/OtohaKeyHandler.swift \
+            frontends/macos/Sources/OtohaPanelAndTelemetry.swift \
+            frontends/macos/Sources/main.swift \
+            target/debug/libotoha_session.a \
+            -o "$RUNNER_TEMP/Otoha-macOS-CI"
+      - name: Compile & run macOS Swift IPC smoke test
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          SWIFT_ARCH="$(uname -m)"
+          swiftc \
+            -swift-version 5 \
+            -target "${SWIFT_ARCH}-apple-macos13.0" \
+            -sdk "$SDK_PATH" \
+            -import-objc-header crates/otoha-session/include/otoha_session.h \
+            frontends/macos/Sources/OtohaTypes.swift \
+            frontends/macos/Sources/OtohaIPC.swift \
+            frontends/macos/Tests/ipc_smoke_test.swift \
+            target/debug/libotoha_session.a \
+            -o "$RUNNER_TEMP/Otoha-macOS-Smoke"
+          "$RUNNER_TEMP/Otoha-macOS-Smoke" --runtime target/debug/otoha-runtime

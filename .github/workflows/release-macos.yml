@@ -1,0 +1,132 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*-macos.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发版标签（如 v0.5.0-rc.1-macos.1）'
+        required: true
+        default: 'v0.5.0-rc.1-macos.1'
+      publish_release:
+        description: '是否创建 GitHub Release（仅测试云编译请保持 false）'
+        type: boolean
+        required: false
+        default: false
+      update_homebrew_tap:
+        description: '发布后是否自动同步 chenmou2012/homebrew-otoha（需配置 HOMEBREW_TAP_TOKEN）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-macos:
+    name: Build & Publish macOS Dual-App Bundle (arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/studio/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-arm64-release
+      - name: Run zero-network audit
+        run: ./tools/check-release-consistency.sh --check-zero-net
+      - name: Build dual-app macOS bundle (Otoha.app + Otoha Studio.app)
+        env:
+          OTOHA_UPDATE_BASE_URL: ${{ vars.OTOHA_UPDATE_BASE_URL }}
+          OTOHA_UPDATE_PGP_KEYS_JSON: ${{ vars.OTOHA_UPDATE_PGP_KEYS_JSON }}
+          OTOHA_UPDATE_PUBKEYS_JSON: ${{ vars.OTOHA_UPDATE_PUBKEYS_JSON }}
+        run: |
+          set -euo pipefail
+          bash frontends/macos/package-bundle.sh --version "${{ steps.ver.outputs.version }}"
+          ARCHIVE="Otoha-${{ steps.ver.outputs.version }}-macos-arm64.tar.gz"
+          SHA256="$(awk '{print $1; exit}' packaging/dist/SHA256SUMS.txt)"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+        id: pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-bundle
+          path: |
+            packaging/dist/Otoha-*-macos-arm64.tar.gz
+            packaging/dist/SHA256SUMS.txt
+          retention-days: 7
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Otoha macOS ${{ steps.ver.outputs.tag }}
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Otoha 音羽输入法 macOS 社区维护发行版（Apple Silicon `arm64`，包含 `Otoha.app` + `Otoha Studio.app` 与内嵌 OMP v2.0 基础模型）。
+
+            ### 推荐安装 / 升级方式（Homebrew Cask）
+
+            ```bash
+            # 首次安装（当前为 ad-hoc 签名，建议附加 --no-quarantine）
+            brew install --cask --no-quarantine chenmou2012/otoha/otoha
+
+            # 升级至最新版
+            brew upgrade --cask chenmou2012/otoha/otoha
+            ```
+
+            ### 手动归档安装
+
+            下载下方 `Otoha-${{ steps.ver.outputs.version }}-macos-arm64.tar.gz`，解压后在目录内执行：
+
+            ```bash
+            bash install-macos.sh
+            ```
+          files: |
+            packaging/dist/Otoha-*-macos-arm64.tar.gz
+            packaging/dist/SHA256SUMS.txt
+      - name: Sync Homebrew Tap (chenmou2012/homebrew-otoha)
+        if: (github.event_name == 'push' || inputs.update_homebrew_tap == true) && env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_SHA256: ${{ steps.pkg.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          TAP_DIR="$RUNNER_TEMP/homebrew-otoha"
+          rm -rf "$TAP_DIR"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/chenmou2012/homebrew-otoha.git" "$TAP_DIR"
+          mkdir -p "$TAP_DIR/Casks"
+          python3 - "$GITHUB_WORKSPACE/packaging/homebrew/otoha.rb" "$TAP_DIR/Casks/otoha.rb" "$RELEASE_VERSION" "$RELEASE_SHA256" <<'PY'
+          import re, sys
+          src, dst, ver, sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          text = open(src, encoding="utf-8").read()
+          text = re.sub(r'^(\s*version\s+)"[^"]*"', rf'\1"{ver}"', text, count=1, flags=re.M)
+          text = re.sub(r'^(\s*sha256\s+)"[^"]*"', rf'\1"{sha}"', text, count=1, flags=re.M)
+          open(dst, "w", encoding="utf-8").write(text)
+          PY
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/otoha.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew Cask 已是最新，无需提交。"
+          else
+            git commit -m "chore(cask): bump otoha to ${RELEASE_VERSION}"
+            git push origin HEAD
+          fi

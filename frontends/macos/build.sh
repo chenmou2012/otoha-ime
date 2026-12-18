@@ -20,6 +20,8 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 # 对齐 Info.plist 中声明的 LSMinimumSystemVersion（macOS 13.0 Ventura），防止高版本宿主机产出无法在 macOS 13/14 启动的二进制
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+# 规避 macOS 上 Rust 1.97+ 默认 strip=debuginfo 与 lto="thin" 组合导致 proc-macro 动态库加载失败的问题
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
 
 BUNDLE_MODEL=1
 for arg in "$@"; do
