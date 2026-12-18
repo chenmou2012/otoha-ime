@@ -81,7 +81,7 @@ fn format_int_cn(n: u64, upper: bool) -> Option<String> {
 
 /// 将金额数值转为标准财务人民币大写（精确到分，支持 `0.00 .. 999_999_999_999.99`）。
 pub fn format_rmb_uppercase(val: f64) -> Option<String> {
-    if !val.is_finite() || val < 0.0 || val >= 1e12 {
+    if !val.is_finite() || !(0.0..1e12).contains(&val) {
         return None;
     }
     let cents = (val * 100.0).round() as u64;
@@ -126,7 +126,7 @@ pub fn format_rmb_uppercase(val: f64) -> Option<String> {
 
 /// 将金额格式化为带千分位逗号的 `¥1,234.56` 字符串。
 pub fn format_rmb_currency(val: f64) -> Option<String> {
-    if !val.is_finite() || val < 0.0 || val >= 1e12 {
+    if !val.is_finite() || !(0.0..1e12).contains(&val) {
         return None;
     }
     let cents = (val * 100.0).round() as u64;
