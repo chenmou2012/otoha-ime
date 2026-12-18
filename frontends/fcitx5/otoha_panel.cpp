@@ -24,7 +24,8 @@ namespace otoha::fcitx5_addon {
 namespace {
 
 /// 运行时动态探测 libFcitx5Core 是否导出 CandidateWord::setComment（Fcitx5 5.1.8+）。
-bool trySetCandidateCommentRuntime(fcitx::CandidateWord* word, const std::string& comment) {
+[[maybe_unused]] bool trySetCandidateCommentRuntime(fcitx::CandidateWord* word,
+                                                    const std::string& comment) {
   if (!word || comment.empty()) return false;
   using SetCommentFn = void (*)(fcitx::CandidateWord*, fcitx::Text);
   static const SetCommentFn fn = []() -> SetCommentFn {
@@ -114,7 +115,7 @@ void OtohaEngine::scheduleHintTimer(fcitx::InputContext* ic, OtohaState* st) {
       CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + delay_us, 10000,
       [this, ic_ref, target_gen](fcitx::EventSourceTime*, uint64_t) {
         auto* target_ic = ic_ref.get();
-        if (!target_ic) return true;
+        if (!target_ic || instance_->inputMethod(target_ic) != "otoha") return true;
         auto* target_st = target_ic->propertyFor(&factory_);
         if (!target_st || !target_st->fsm_ || target_st->hint_generation_ != target_gen) {
           return true;

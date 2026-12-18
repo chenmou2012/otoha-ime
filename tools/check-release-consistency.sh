@@ -22,7 +22,8 @@ strict_catalog=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --expected-version)
-      expected_version="${2:-}"
+      [[ $# -ge 2 ]] || { echo "错误：--expected-version 需要指定版本号" >&2; exit 2; }
+      expected_version="$2"
       shift 2
       ;;
     --check-zero-net)

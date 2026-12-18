@@ -418,6 +418,8 @@ install_linux() {
 
   family="$(detect_distro_family)"
   log_info "检测到平台：Linux ($arch，发行版家族：$family)"
+  need_cmd tar
+  need_cmd mktemp
 
   if [ -x /usr/bin/otoha-runtime ]; then
     log_warn "检测到 /usr/bin/otoha-runtime（可能由旧版系统包安装）。建议先通过包管理器卸载旧版 otoha，以免与 $OTOHA_BIN_DIR 产生路径冲突。"
@@ -502,7 +504,8 @@ install_linux() {
     fi
   done
   if [ -f "$rel_dir/share/applications/otoha-studio.desktop" ]; then
-    sed "s|^Exec=.*|Exec=$OTOHA_BIN_DIR/otoha-studio|" \
+    escaped_exec="$(printf '%s' "$OTOHA_BIN_DIR/otoha-studio" | sed 's/[\\&|]/\\&/g')"
+    sed "s|^Exec=.*|Exec=$escaped_exec|" \
       "$rel_dir/share/applications/otoha-studio.desktop" > "$xdg_data/applications/otoha-studio.desktop"
   fi
   if [ -f "$rel_dir/share/icons/hicolor/scalable/apps/otoha-studio.svg" ]; then
@@ -556,22 +559,23 @@ install_linux() {
   # 预解包自包含基础模型（已有 OMP v2.0 模型时跳过重下）
   ensure_linux_base_model "$OTOHA_HOME/current/bin/otoha-runtime" "$work_dir"
 
-  # 配置后台自动追新模型授权（仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
+  log_info "正在注册并启动后台推理守护进程（otoha-worker.service）..."
+  "$OTOHA_HOME/current/bin/otohactl" service install || log_warn "后台服务自动注册未完成，可稍后手动运行 otohactl service install"
+  "$OTOHA_HOME/current/bin/otohactl" service ensure --quiet >/dev/null 2>&1 || true
+
+  # 配置后台自动追新模型授权（需在守护进程就绪后执行，且仅在尚未做过决定时写入，不覆盖旧版本用户的既有偏好）
   if [ "$OFFLINE_MODE" -eq 1 ]; then
     "$OTOHA_HOME/current/bin/otohactl" update deny --if-undecided >/dev/null 2>&1 || true
   else
     "$OTOHA_HOME/current/bin/otohactl" update consent --if-undecided --allow-check --auto-model=true >/dev/null 2>&1 || true
   fi
 
-  log_info "正在注册并启动后台推理守护进程（otoha-worker.service）..."
-  "$OTOHA_HOME/current/bin/otohactl" service install || log_warn "后台服务自动注册未完成，可稍后手动运行 otohactl service install"
-
   # 首次装机拉取并启用官方默认 OLP 词库组合（百万分页大底包 + 中华文史扩展包）
   ensure_linux_default_lexicons "$OTOHA_HOME/current/bin/otohactl" "$work_dir"
 
   if [ "$OFFLINE_MODE" -eq 0 ]; then
     log_info "已在后台触发一次签名更新检查（当前基础模型已可立即打字）..."
-    "$OTOHA_HOME/current/bin/otohactl" update tick >/dev/null 2>&1 &
+    "$OTOHA_HOME/current/bin/otohactl" update run </dev/null >/dev/null 2>&1 &
   fi
 
   if [ "$install_mode" = "system_addon" ]; then
@@ -607,12 +611,17 @@ while [ $# -gt 0 ]; do
     --version)
       [ $# -ge 2 ] || die "--version 需要指定版本号"
       VERSION="${2#v}"
+      case "$VERSION" in
+        ""|*/*|*..*) die "非法版本号：$2" ;;
+      esac
       shift 2
       ;;
     --offline) OFFLINE_MODE=1; shift ;;
     --offline-dir)
       [ $# -ge 2 ] || die "--offline-dir 需要指定目录路径"
+      [ -d "$2" ] || die "--offline-dir 指定的目录不存在：$2"
       OFFLINE_DIR="$2"
+      OFFLINE_MODE=1
       shift 2
       ;;
     --no-sudo) NO_SUDO=1; shift ;;
@@ -623,7 +632,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-need_cmd tar
 need_cmd uname
 
 os_name="$(uname -s)"

@@ -121,6 +121,7 @@ class MockRuntimeServer {
     config_version_.fetch_add(1);
   }
   void setComposeDelayMs(int ms) { compose_delay_ms_.store(ms); }
+  void setCorruptNextCompose(bool corrupt) { corrupt_next_compose_.store(corrupt); }
   int commitStatsCount() const { return commit_stats_count_.load(); }
   int commitLearnCount() const { return commit_learn_count_.load(); }
   int forgetLearnedCount() const { return forget_learned_count_.load(); }
@@ -227,6 +228,10 @@ class MockRuntimeServer {
           const int delay_ms = compose_delay_ms_.load();
           if (delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+          }
+          if (corrupt_next_compose_.exchange(false)) {
+            sendLine(fd, "{not-valid-json");
+            continue;
           }
           const std::string raw = req.value("raw", "");
           const size_t cycle = req.value("cycle_index", size_t(0));
@@ -412,6 +417,7 @@ class MockRuntimeServer {
   std::atomic<bool> running_{false};
   std::atomic<bool> standby_{false};
   std::atomic<int> compose_delay_ms_{0};
+  std::atomic<bool> corrupt_next_compose_{false};
   std::atomic<bool> smart_number_punct_{true};
   std::atomic<int> brace_punct_mode_{0};
   std::atomic<bool> vertical_nav_{false};
@@ -793,6 +799,15 @@ int main(int argc, char** cli_argv) {
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(
         uuid, fcitx::Key(FcitxKey_Shift_L, fcitx::KeyState::Shift), true);
 
+    // 组句中失焦（focusOut -> deactivate）上报 focus_out，不留悬挂诊断回合
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    ic->focusOut();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    OTOHA_CHECK(server.traceCommitCount() == tcommit_base + 5);
+    OTOHA_CHECK(server.lastTraceCommit().value("event", J::object()).value("commit_kind", "") ==
+                "focus_out");
+    ic->focusIn();
+
     // 排除统计应用（testapp）时即使 trace_capture_active=true 也绝不上报 trace_context 或 trace_commit
     server.setStatsExcludeEmptyProgram(true);
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
@@ -1109,6 +1124,18 @@ int main(int argc, char** cli_argv) {
     // 后端恢复速度后，无任何睡眠直接敲下一键即可立刻恢复正常组句（证明无 1 秒冷却雪崩）
     server.setComposeDelayMs(0);
     ::unsetenv("OTOHA_SYNC_TIMEOUT_MS");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我是中国人");
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+
+    // 5.6 服务端返回损坏 JSON 时主动断开错位连接并显示离线提示，冷却后自动重连恢复正常组句
+    server.setCorruptNextCompose(true);
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
+    clist = ic->inputPanel().candidateList();
+    OTOHA_CHECK(clist && clist->candidate(0).text().toString().starts_with("OtohaRuntime 离线"));
+    testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_Escape), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     testfrontend->call<fcitx::ITestFrontend::keyEvent>(uuid, fcitx::Key(FcitxKey_w), false);
     clist = ic->inputPanel().candidateList();
     OTOHA_CHECK(clist && clist->candidate(0).text().toString() == "我是中国人");

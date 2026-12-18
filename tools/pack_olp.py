@@ -53,23 +53,33 @@ def sha256_file(path: Path) -> str:
 
 
 def validate_manifest_against_schema(manifest: dict, schema_path: Path) -> None:
-    """内置结构校验 + 可选 jsonschema 完整校验。"""
-    assert manifest.get("spec_version") == "olp/1.0", "spec_version 必须为 olp/1.0"
+    """内置结构校验 + 可选 jsonschema 完整校验（不依赖 assert，避免 python -O 跳过校验）。"""
+    if manifest.get("spec_version") != "olp/1.0":
+        raise ValueError("spec_version 必须为 olp/1.0")
     lex_id = manifest.get("lexicon_id", "")
-    assert isinstance(lex_id, str) and ID_RE.match(lex_id), f"非法 lexicon_id: {lex_id}"
-    assert manifest.get("role") in ("base", "domain", "patch", "mapping"), "非法 role"
+    if not (isinstance(lex_id, str) and ID_RE.match(lex_id)):
+        raise ValueError(f"非法 lexicon_id: {lex_id}")
+    if manifest.get("role") not in ("base", "domain", "patch", "mapping"):
+        raise ValueError("非法 role")
     caps = manifest.get("required_capabilities", [])
-    assert isinstance(caps, list) and len(caps) >= 1, "required_capabilities 不能为空"
+    if not (isinstance(caps, list) and len(caps) >= 1):
+        raise ValueError("required_capabilities 不能为空")
     unknown = set(caps) - ALLOWED_CAPABILITIES
-    assert not unknown, f"未知能力声明: {unknown}"
+    if unknown:
+        raise ValueError(f"未知能力声明: {unknown}")
     compat = manifest.get("compatibility", {})
-    assert compat.get("syllable_normalization") == "otoha_pinyin_v1"
+    if not isinstance(compat, dict) or compat.get("syllable_normalization") != "otoha_pinyin_v1":
+        raise ValueError("compatibility.syllable_normalization 必须为 otoha_pinyin_v1")
     storage = manifest.get("storage", {})
-    assert storage.get("olex_version") in (1, 2)
-    assert SHA_RE.match(storage.get("sha256", "")), "storage.sha256 格式非法"
+    if not isinstance(storage, dict) or storage.get("olex_version") not in (1, 2):
+        raise ValueError("storage.olex_version 必须为 1 或 2")
+    if not SHA_RE.match(str(storage.get("sha256", ""))):
+        raise ValueError("storage.sha256 格式非法")
     ws = manifest.get("weight_scale", {})
-    assert ws.get("norm_mode") in ("log_prob", "relative_boost")
-    assert isinstance(ws.get("max_boost"), (int, float)) and ws["max_boost"] >= 0
+    if not isinstance(ws, dict) or ws.get("norm_mode") not in ("log_prob", "relative_boost"):
+        raise ValueError("weight_scale.norm_mode 非法")
+    if not (isinstance(ws.get("max_boost"), (int, float)) and ws["max_boost"] >= 0):
+        raise ValueError("weight_scale.max_boost 必须为非负数")
 
     try:
         import jsonschema  # type: ignore

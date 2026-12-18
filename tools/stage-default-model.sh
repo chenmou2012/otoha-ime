@@ -25,10 +25,12 @@ CACHE_DIR="${OTOHA_MODEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/otoha/model-
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --runtime-bin)
+      [[ $# -ge 2 ]] || { echo "错误：--runtime-bin 需要指定路径" >&2; exit 2; }
       RUNTIME_BIN="$2"
       shift 2
       ;;
     --cache-dir)
+      [[ $# -ge 2 ]] || { echo "错误：--cache-dir 需要指定路径" >&2; exit 2; }
       CACHE_DIR="$2"
       shift 2
       ;;
@@ -60,7 +62,7 @@ read_json_field() {
 MODEL_ID="$(read_json_field model_id)"
 OMP_FILENAME="$(read_json_field omp_filename)"
 DOWNLOAD_URL="$(read_json_field download_url)"
-EXPECTED_SHA256="$(read_json_field sha256)"
+EXPECTED_SHA256="$(read_json_field sha256 | tr 'A-Z' 'a-z')"
 
 if [[ -z "$MODEL_ID" || -z "$OMP_FILENAME" || -z "$DOWNLOAD_URL" || ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "错误：默认模型清单字段不完整或 SHA-256 非法：$MANIFEST_PATH" >&2
@@ -98,7 +100,7 @@ else
   fi
 fi
 
-ACTUAL_SHA256="$(calc_sha256 "$OMP_PATH")"
+ACTUAL_SHA256="$(calc_sha256 "$OMP_PATH" | tr 'A-Z' 'a-z')"
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
   echo "错误：默认模型包 SHA-256 校验失败（预期 $EXPECTED_SHA256，实际 $ACTUAL_SHA256）：$OMP_PATH" >&2
   exit 1
@@ -117,8 +119,9 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
 
   if command -v zstd >/dev/null 2>&1; then
-    # 拒绝路径穿越与符号链接条目后再解包
-    if zstd -dc "$OMP_PATH" | tar -tvf - | grep -Eq '(^[lh]|(^|[[:space:]])\.\.(/|$)|[[:space:]]/)'; then
+    # 先完整读取归档列表再检查，避免 set -o pipefail 下 grep -Eq 提前退出触发 SIGPIPE 误判放行
+    tar_listing="$(zstd -dc "$OMP_PATH" | tar -tvf -)"
+    if printf '%s\n' "$tar_listing" | grep -Eq '(^[lh]|(^|[[:space:]])\.\.(/|$)|[[:space:]]/)'; then
       echo "错误：OMP 归档包含非法路径或符号链接条目，已拒绝解包" >&2
       exit 1
     fi

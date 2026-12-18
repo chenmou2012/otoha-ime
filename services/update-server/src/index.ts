@@ -124,7 +124,7 @@ function getEdgeCache(): Cache | null {
   return null;
 }
 
-async function handleGetCatalog(request: Request, env: Env): Promise<Response> {
+async function handleGetCatalog(request: Request, env: Env, headOnly = false): Promise<Response> {
   const url = new URL(request.url);
   const cacheKey = new Request(`${url.origin}/v1/catalog`, { method: "GET" });
   const cache = getEdgeCache();
@@ -133,8 +133,14 @@ async function handleGetCatalog(request: Request, env: Env): Promise<Response> {
     const cached = await cache.match(cacheKey);
     if (cached) {
       const etag = cached.headers.get("ETag");
+      const cacheControl = cached.headers.get("Cache-Control");
       if (etag && ifNoneMatchMatches(request.headers.get("If-None-Match"), etag)) {
-        return new Response(null, { status: 304, headers: { ETag: etag, ...SECURITY_HEADERS } });
+        const headers: Record<string, string> = { ETag: etag, ...SECURITY_HEADERS };
+        if (cacheControl) headers["Cache-Control"] = cacheControl;
+        return new Response(null, { status: 304, headers });
+      }
+      if (headOnly) {
+        return new Response(null, { status: cached.status, headers: cached.headers });
       }
       return cached;
     }
@@ -157,19 +163,27 @@ async function handleGetCatalog(request: Request, env: Env): Promise<Response> {
     payload: row.payload,
   };
   const maxAge = Math.max(30, Number.parseInt(env.CATALOG_CACHE_MAX_AGE ?? "300", 10) || 300);
+  const cacheControl = `public, max-age=${maxAge}, stale-while-revalidate=${maxAge * 2}`;
   const etag = await computeWeakEtag(Number(row.seq), row.signature);
 
-  if (ifNoneMatchMatches(request.headers.get("If-None-Match"), etag)) {
-    return new Response(null, { status: 304, headers: { ETag: etag, ...SECURITY_HEADERS } });
-  }
-
   const response = jsonResponse(envelope, 200, {
-    "Cache-Control": `public, max-age=${maxAge}, stale-while-revalidate=${maxAge * 2}`,
+    "Cache-Control": cacheControl,
     ETag: etag,
   });
 
   if (cache) {
     await cache.put(cacheKey, response.clone());
+  }
+
+  if (ifNoneMatchMatches(request.headers.get("If-None-Match"), etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { ETag: etag, "Cache-Control": cacheControl, ...SECURITY_HEADERS },
+    });
+  }
+
+  if (headOnly) {
+    return new Response(null, { status: 200, headers: response.headers });
   }
   return response;
 }
@@ -325,8 +339,8 @@ export async function handleFetch(request: Request, env: Env, now: Date = new Da
       "Cache-Control": "no-store",
     });
   }
-  if (method === "GET" && pathname === "/v1/catalog") {
-    return handleGetCatalog(request, env);
+  if ((method === "GET" || method === "HEAD") && pathname === "/v1/catalog") {
+    return handleGetCatalog(request, env, method === "HEAD");
   }
   if (method === "POST" && pathname === "/v1/telemetry/heartbeat") {
     return handleTelemetryHeartbeat(request, env, now);

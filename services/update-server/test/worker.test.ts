@@ -177,6 +177,17 @@ describe("otoha-update-server", () => {
       env,
     );
     expect(notMod.status).toBe(304);
+    expect(notMod.headers.get("Cache-Control")).toContain("max-age=");
+    expect(notMod.headers.get("ETag")).toBe(etag);
+
+    // HEAD /v1/catalog 返回相同 ETag 与空正文
+    const headRes = await handleFetch(
+      new Request("https://update.otoha.test/v1/catalog", { method: "HEAD" }),
+      env,
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("ETag")).toBe(etag);
+    expect(await headRes.text()).toBe("");
   });
 
   it("支持 feature_flags.short_lexicon_only 开关校验与原样签名透传，并拒绝非法阈值与未知开关", async () => {
@@ -474,6 +485,39 @@ describe("otoha-update-server", () => {
     const dupLex = structuredClone(EXAMPLE_CATALOG);
     dupLex.lexicons.releases.push(structuredClone(dupLex.lexicons.releases[0]));
     expect(validateCatalogPayload(JSON.stringify(dupLex)).ok).toBe(false);
+
+    // 3.5 拦截非法/自引用 superseded_by、非布尔 deprecated/yanked 与非法公告过滤字段
+    const badModelSup = structuredClone(EXAMPLE_CATALOG);
+    badModelSup.models.releases[1].superseded_by = "../escape";
+    expect(validateCatalogPayload(JSON.stringify(badModelSup)).ok).toBe(false);
+
+    const selfModelSup = structuredClone(EXAMPLE_CATALOG);
+    selfModelSup.models.releases[1].superseded_by = selfModelSup.models.releases[1].model_id;
+    expect(validateCatalogPayload(JSON.stringify(selfModelSup)).ok).toBe(false);
+
+    const selfLexSup = structuredClone(EXAMPLE_CATALOG);
+    selfLexSup.lexicons.releases[0].superseded_by = selfLexSup.lexicons.releases[0].lexicon_id;
+    expect(validateCatalogPayload(JSON.stringify(selfLexSup)).ok).toBe(false);
+
+    const selfRuleSup = structuredClone(EXAMPLE_CATALOG);
+    selfRuleSup.rules.releases[0].superseded_by = selfRuleSup.rules.releases[0].rule_id;
+    expect(validateCatalogPayload(JSON.stringify(selfRuleSup)).ok).toBe(false);
+
+    const badDepType = structuredClone(EXAMPLE_CATALOG);
+    badDepType.models.releases[1].deprecated = "false";
+    expect(validateCatalogPayload(JSON.stringify(badDepType)).ok).toBe(false);
+
+    const badYankedType = structuredClone(EXAMPLE_CATALOG);
+    badYankedType.apps.releases[0].yanked = "false";
+    expect(validateCatalogPayload(JSON.stringify(badYankedType)).ok).toBe(false);
+
+    const badAnnOs = structuredClone(EXAMPLE_CATALOG);
+    badAnnOs.announcements[0].target_os = ["freebsd"];
+    expect(validateCatalogPayload(JSON.stringify(badAnnOs)).ok).toBe(false);
+
+    const badAnnVer = structuredClone(EXAMPLE_CATALOG);
+    badAnnVer.announcements[0].min_app_version = "not-semver";
+    expect(validateCatalogPayload(JSON.stringify(badAnnVer)).ok).toBe(false);
 
     // 4. 完整发布流程返回 lexicons_count 与 rules_count
     const { db } = createSqliteD1();

@@ -1078,36 +1078,43 @@ def pack_deterministic_omp(stage_dir: Path, omp_out: Path, zstd_level: int) -> N
     tar_bytes = tar_buf.getvalue()
 
     omp_out.parent.mkdir(parents=True, exist_ok=True)
-    zstd_bin = shutil.which("zstd")
-    if zstd_bin:
-        proc = subprocess.run(
-            [zstd_bin, "-T0", f"-{zstd_level}", "-q", "-f", "-o", str(omp_out)],
-            input=tar_bytes,
-            check=False,
-            capture_output=True,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"zstd 压缩失败：{proc.stderr.decode('utf-8', 'replace')}")
-        return
-
+    tmp_omp = omp_out.with_name(f".{omp_out.name}.tmp.{id(tar_bytes)}")
     try:
-        from compression import zstd as py_zstd  # type: ignore
+        zstd_bin = shutil.which("zstd")
+        if zstd_bin:
+            proc = subprocess.run(
+                [zstd_bin, "-T0", f"-{zstd_level}", "-q", "-f", "-o", str(tmp_omp)],
+                input=tar_bytes,
+                check=False,
+                capture_output=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"zstd 压缩失败：{proc.stderr.decode('utf-8', 'replace')}")
+            tmp_omp.replace(omp_out)
+            return
 
-        omp_out.write_bytes(py_zstd.compress(tar_bytes, level=zstd_level))
-        return
-    except ModuleNotFoundError:
-        pass
+        try:
+            from compression import zstd as py_zstd  # type: ignore
 
-    try:
-        import zstandard  # type: ignore
+            tmp_omp.write_bytes(py_zstd.compress(tar_bytes, level=zstd_level))
+            tmp_omp.replace(omp_out)
+            return
+        except ModuleNotFoundError:
+            pass
 
-        cctx = zstandard.ZstdCompressor(level=zstd_level)
-        omp_out.write_bytes(cctx.compress(tar_bytes))
-        return
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "当前环境既无 zstd 命令，也不支持 Python compression.zstd / zstandard 模块"
-        ) from exc
+        try:
+            import zstandard  # type: ignore
+
+            cctx = zstandard.ZstdCompressor(level=zstd_level)
+            tmp_omp.write_bytes(cctx.compress(tar_bytes))
+            tmp_omp.replace(omp_out)
+            return
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "当前环境既无 zstd 命令，也不支持 Python compression.zstd / zstandard 模块"
+            ) from exc
+    finally:
+        tmp_omp.unlink(missing_ok=True)
 
 
 def resolve_lexicon(

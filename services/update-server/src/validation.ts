@@ -228,6 +228,17 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     if (!isIsoDate(r.published_at)) {
       return { ok: false, error: `${ctx}.published_at 非法` };
     }
+    if (r.yanked !== undefined && typeof r.yanked !== "boolean") {
+      return { ok: false, error: `${ctx}.yanked 必须为布尔值` };
+    }
+    if (r.security_fix !== undefined && typeof r.security_fix !== "boolean") {
+      return { ok: false, error: `${ctx}.security_fix 必须为布尔值` };
+    }
+    if (r.min_upgrade_from !== undefined && r.min_upgrade_from !== null) {
+      if (typeof r.min_upgrade_from !== "string" || !SEMVER_RE.test(r.min_upgrade_from)) {
+        return { ok: false, error: `${ctx}.min_upgrade_from 不是合法 SemVer` };
+      }
+    }
     if (typeof r.notes_md !== "string" || r.notes_md.length > 8192) {
       return { ok: false, error: `${ctx}.notes_md 非法` };
     }
@@ -324,6 +335,20 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     if (m.max_runtime_version !== undefined && m.max_runtime_version !== null) {
       if (typeof m.max_runtime_version !== "string" || !SEMVER_RE.test(m.max_runtime_version)) {
         return { ok: false, error: `${ctx}.max_runtime_version 不是合法 SemVer` };
+      }
+    }
+    if (m.recommended_for_track !== undefined && typeof m.recommended_for_track !== "boolean") {
+      return { ok: false, error: `${ctx}.recommended_for_track 必须为布尔值` };
+    }
+    if (m.deprecated !== undefined && typeof m.deprecated !== "boolean") {
+      return { ok: false, error: `${ctx}.deprecated 必须为布尔值` };
+    }
+    if (m.superseded_by !== undefined && m.superseded_by !== null) {
+      if (!isSafeModelId(m.superseded_by)) {
+        return { ok: false, error: `${ctx}.superseded_by 非法` };
+      }
+      if (m.superseded_by === m.model_id) {
+        return { ok: false, error: `${ctx}.superseded_by 不能指向自身` };
       }
     }
     if (typeof m.license !== "string" || m.license.trim().length === 0) {
@@ -427,8 +452,16 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
           return { ok: false, error: `${ctx}.entry_count 必须为非负整数` };
         }
       }
-      if (l.superseded_by !== undefined && l.superseded_by !== null && !isSafePackId(l.superseded_by)) {
-        return { ok: false, error: `${ctx}.superseded_by 非法` };
+      if (l.deprecated !== undefined && typeof l.deprecated !== "boolean") {
+        return { ok: false, error: `${ctx}.deprecated 必须为布尔值` };
+      }
+      if (l.superseded_by !== undefined && l.superseded_by !== null) {
+        if (!isSafePackId(l.superseded_by)) {
+          return { ok: false, error: `${ctx}.superseded_by 非法` };
+        }
+        if (l.superseded_by === l.lexicon_id) {
+          return { ok: false, error: `${ctx}.superseded_by 不能指向自身` };
+        }
       }
       if (typeof l.license !== "string" || l.license.trim().length === 0 || l.license.length > 128) {
         return { ok: false, error: `${ctx}.license 不能为空` };
@@ -513,8 +546,16 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
           }
         }
       }
-      if (r.superseded_by !== undefined && r.superseded_by !== null && !isSafePackId(r.superseded_by)) {
-        return { ok: false, error: `${ctx}.superseded_by 非法` };
+      if (r.deprecated !== undefined && typeof r.deprecated !== "boolean") {
+        return { ok: false, error: `${ctx}.deprecated 必须为布尔值` };
+      }
+      if (r.superseded_by !== undefined && r.superseded_by !== null) {
+        if (!isSafePackId(r.superseded_by)) {
+          return { ok: false, error: `${ctx}.superseded_by 非法` };
+        }
+        if (r.superseded_by === r.rule_id) {
+          return { ok: false, error: `${ctx}.superseded_by 不能指向自身` };
+        }
       }
       if (typeof r.license !== "string" || r.license.trim().length === 0 || r.license.length > 128) {
         return { ok: false, error: `${ctx}.license 不能为空` };
@@ -571,6 +612,26 @@ export function validateCatalogPayload(payloadStr: string): { ok: true; catalog:
     if (a.action_url !== undefined && a.action_url !== null) {
       if (!isValidHttpsUrl(a.action_url, 512)) {
         return { ok: false, error: `${ctx}.action_url 必须为合法 https:// 地址` };
+      }
+    }
+    if (a.target_os !== undefined && a.target_os !== null) {
+      if (!Array.isArray(a.target_os)) {
+        return { ok: false, error: `${ctx}.target_os 必须为数组` };
+      }
+      for (const osName of a.target_os) {
+        if (osName !== "windows" && osName !== "linux" && osName !== "macos") {
+          return { ok: false, error: `${ctx}.target_os 包含未知平台：${String(osName)}` };
+        }
+      }
+    }
+    if (a.min_app_version !== undefined && a.min_app_version !== null) {
+      if (typeof a.min_app_version !== "string" || !SEMVER_RE.test(a.min_app_version)) {
+        return { ok: false, error: `${ctx}.min_app_version 不是合法 SemVer` };
+      }
+    }
+    if (a.max_app_version !== undefined && a.max_app_version !== null) {
+      if (typeof a.max_app_version !== "string" || !SEMVER_RE.test(a.max_app_version)) {
+        return { ok: false, error: `${ctx}.max_app_version 不是合法 SemVer` };
       }
     }
     if (!isIsoDate(a.starts_at)) {

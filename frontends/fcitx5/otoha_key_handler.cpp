@@ -211,6 +211,10 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
   if (sens || excl) {
     syncPrivacy(*st, sens, excl);
     if (ctx_store_) {
+      if (!st->active_app_.empty() && st->active_app_ != ic->program()) {
+        otoha_ctx_store_focus_out(ctx_store_, st->active_app_.data(), st->active_app_.size(),
+                                  st->wire_id_, 0);
+      }
       const std::string app = ic->program();
       otoha_ctx_store_clear_session(ctx_store_, app.data(), app.size(), st->wire_id_);
     }
@@ -256,7 +260,8 @@ void OtohaEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& even
     }
     if (st->shift_pressed_alone_ && st->shift_sym_ == sym) {
       st->shift_pressed_alone_ = false;
-      if (otoha::monotonic_us() - st->shift_press_us_ <= 500000ULL) {
+      const uint64_t now = otoha::monotonic_us();
+      if (now >= st->shift_press_us_ && (now - st->shift_press_us_) <= 500000ULL) {
         switchAsciiMode(ic, st, !otoha_fsm_ascii_mode(st->fsm_), true);
         event.filterAndAccept();
       }
