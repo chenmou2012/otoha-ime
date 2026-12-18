@@ -88,8 +88,10 @@ if [[ "$SKIP_STUDIO_BUILD" -eq 0 ]]; then
   (
     cd "$ROOT/apps/studio"
     pnpm install --frozen-lockfile
+    # 上游 Linux 构建直接调用 cargo build，Cargo.lock 与 pnpm-lock.yaml 的 tauri 次版本偶尔存在偏差；
+    # 通过 --ignore-version-mismatches 避免在下游强改锁文件引入 rebase 冲突
     env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-      pnpm tauri build --bundles app
+      pnpm tauri build --bundles app --ignore-version-mismatches
   )
 fi
 
