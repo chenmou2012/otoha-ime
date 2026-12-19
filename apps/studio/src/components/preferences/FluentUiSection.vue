@@ -37,12 +37,12 @@ const THEME_OPTIONS: { value: FluentUiThemeMode; label: string }[] = [
 
 <template>
   <SettingsGroup
-    title="流畅动效候选框（Linux Fcitx5）"
-    description="原生支持 KDE Plasma Wayland 与 X11/XWayland；其余 Wayland 合成器自动回退经典无动效 UI，不影响打字"
+    title="流畅动效候选框（Fluent 2）"
+    description="由纯 Rust 动效渲染器（otoha-ui-renderer）驱动，支持 macOS 与 Linux（KDE Wayland / X11）；关闭后即时回退经典静态 UI"
   >
     <SettingsCard
       title="启用 Fluent 2 流畅候选框"
-      description="关闭后立即切回 Fcitx5 经典静态 UI（classicui / kimpanel），无需重启输入法"
+      description="关闭后立即切回经典静态候选窗，无需重启输入法"
       :icon="Sparkles"
     >
       <template #action>

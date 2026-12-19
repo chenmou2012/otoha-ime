@@ -20,6 +20,8 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 # 对齐 Info.plist 中声明的 LSMinimumSystemVersion（macOS 13.0 Ventura），防止高版本宿主机产出无法在 macOS 13/14 启动的二进制
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+# 规避 macOS 上 Rust 1.97+ 默认 strip=debuginfo 与 lto="thin" 组合导致 proc-macro 动态库加载失败的问题
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
 
 BUNDLE_MODEL=1
 for arg in "$@"; do
@@ -28,7 +30,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "[1/5] 编译 otoha-runtime、otoha-session 与控制面 otohactl（release）..."
+echo "[1/5] 编译 otoha-runtime、otoha-session、otoha-ui-renderer 与控制面 otohactl（release）..."
 KEYS_JSON="$ROOT/packaging/otoha-release-keys.json"
 RT_UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://api.otoha.madoromi.dev}"
 RT_PGP_KEYS="${OTOHA_UPDATE_PGP_KEYS_JSON:-}"
@@ -40,7 +42,7 @@ OTOHA_UPDATE_PGP_KEYS_JSON="$RT_PGP_KEYS" \
 OTOHA_UPDATE_PUBKEYS_JSON="${OTOHA_UPDATE_PUBKEYS_JSON:-}" \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-runtime
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
-  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-session
+  cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-session -p otoha-ui-renderer
 env -u OTOHA_UPDATE_BASE_URL -u OTOHA_UPDATE_PUBKEYS_JSON -u OTOHA_UPDATE_PGP_KEYS_JSON \
   cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" -p otoha-ctl --bin otohactl
 
@@ -102,8 +104,9 @@ swiftc \
   -swift-version 5 \
   -target "${SWIFT_ARCH}-apple-macos${MACOSX_DEPLOYMENT_TARGET}" \
   -sdk "$SDK_PATH" \
-  -import-objc-header "$ROOT/crates/otoha-session/include/otoha_session.h" \
+  -import-objc-header "$MACOS_DIR/Sources/OtohaBridge.h" \
   -framework Cocoa \
+  -framework QuartzCore \
   -framework InputMethodKit \
   -framework Carbon \
   "$MACOS_DIR/Sources/OtohaTypes.swift" \
@@ -115,6 +118,7 @@ swiftc \
   "$MACOS_DIR/Sources/OtohaPanelAndTelemetry.swift" \
   "$MACOS_DIR/Sources/main.swift" \
   "$ROOT/target/release/libotoha_session.a" \
+  "$ROOT/target/release/libotoha_ui_renderer.a" \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"
 

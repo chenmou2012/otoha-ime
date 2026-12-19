@@ -136,11 +136,29 @@ fn locate_runtime_bin() -> PathBuf {
         if let Ok(home) = std::env::var("HOME")
             && !home.is_empty()
         {
+            #[cfg(target_os = "macos")]
+            {
+                let user_im = PathBuf::from(&home)
+                    .join("Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime");
+                if user_im.is_file() {
+                    return user_im;
+                }
+            }
             for rel in [".otoha/current/bin/otoha-runtime", ".local/bin/otoha-runtime"] {
                 let p = PathBuf::from(&home).join(rel);
                 if p.is_file() {
                     return p;
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for mac_sys in [
+            "/Library/Input Methods/Otoha.app/Contents/MacOS/otoha-runtime",
+            "/opt/homebrew/bin/otoha-runtime",
+        ] {
+            let p = PathBuf::from(mac_sys);
+            if p.is_file() {
+                return p;
             }
         }
         for sys in [
@@ -203,6 +221,42 @@ fn spawn_runtime_detached(bin: &std::path::Path, ep: &str) -> std::io::Result<st
     cmd.spawn()
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_RUNTIME_LABEL: &str = "space.xyber-nova.otoha.runtime";
+
+#[cfg(target_os = "macos")]
+fn macos_gui_domain() -> String {
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "501".to_owned());
+    format!("gui/{uid}")
+}
+
+#[cfg(target_os = "macos")]
+fn macos_runtime_plist() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(format!("Library/LaunchAgents/{MACOS_RUNTIME_LABEL}.plist")))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_agent_loaded() -> bool {
+    let target = format!("{}/{MACOS_RUNTIME_LABEL}", macos_gui_domain());
+    Command::new("launchctl")
+        .args(["print", &target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// 构造离线状态下的本地服务状态快照。
 pub fn offline_service_status() -> ServiceStatus {
     #[cfg(target_os = "linux")]
@@ -214,7 +268,13 @@ pub fn offline_service_status() -> ServiceStatus {
             is_unit_enabled(WORKER_UNIT),
         )
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let (manager, installed, enabled) = (
+        "launchd",
+        macos_runtime_plist().is_some_and(|p| p.is_file()),
+        macos_agent_loaded(),
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (manager, installed, enabled) = ("direct", false, false);
 
     ServiceStatus {
@@ -265,6 +325,30 @@ pub async fn ensure_runtime_online() -> Result<()> {
                 return Ok(());
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(plist) = macos_runtime_plist()
+            && plist.is_file()
+        {
+            let domain = macos_gui_domain();
+            let target = format!("{domain}/{MACOS_RUNTIME_LABEL}");
+            if !macos_agent_loaded() {
+                let _ = Command::new("launchctl")
+                    .args(["bootstrap", &domain, &plist.to_string_lossy()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = Command::new("launchctl")
+                .args(["kickstart", "-k", &target])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if wait_for_online(&ep, Duration::from_secs(4)) {
+                return Ok(());
+            }
+        }
         let bin = locate_runtime_bin();
         let _ = spawn_runtime_detached(&bin, &ep);
         if wait_for_online(&ep, Duration::from_secs(4)) {
@@ -291,6 +375,30 @@ pub async fn restart_runtime_service() -> Result<String> {
                 .status();
             if status.is_ok_and(|s| s.success()) && wait_for_online(&ep, Duration::from_secs(5)) {
                 return Ok(format!("已通过 systemd --user 重启 {WORKER_UNIT}"));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(plist) = macos_runtime_plist()
+            && plist.is_file()
+        {
+            let domain = macos_gui_domain();
+            let target = format!("{domain}/{MACOS_RUNTIME_LABEL}");
+            if !macos_agent_loaded() {
+                let _ = Command::new("launchctl")
+                    .args(["bootstrap", &domain, &plist.to_string_lossy()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let status = Command::new("launchctl")
+                .args(["kickstart", "-k", &target])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_ok_and(|s| s.success()) && wait_for_online(&ep, Duration::from_secs(5)) {
+                return Ok(format!("已通过 launchd 重启 {MACOS_RUNTIME_LABEL}"));
             }
         }
         let _ = client_roundtrip(&ep, &json!({"type": "shutdown"}), Duration::from_secs(2));

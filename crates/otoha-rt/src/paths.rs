@@ -49,6 +49,7 @@ pub fn system_models_dirs() -> Vec<PathBuf> {
         && let Some(exe_dir) = exe.parent()
     {
         dirs.push(exe_dir.join("../models"));
+        dirs.push(exe_dir.join("../Resources/models"));
         dirs.push(exe_dir.join("../../../models"));
         dirs.push(exe_dir.join("../share/otoha/models"));
     }
