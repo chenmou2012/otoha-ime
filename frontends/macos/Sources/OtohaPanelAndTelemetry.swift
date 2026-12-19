@@ -27,6 +27,7 @@ extension OtohaInputController {
         let excluded = isExcludedApp(appId)
         syncPrivacy(sensitive: sensitive, excluded: excluded)
         if sensitive || excluded {
+            shared.modeToast.hide()
             clearSession(client: client, sendClear: true)
             return
         }

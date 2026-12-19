@@ -35,7 +35,7 @@ private struct FluentUiSettings {
     var fontSizePx: Float = 17.5
     var reducedMotion: Bool = false
 
-    func resolvedTheme() -> UInt8 {
+    func resolvedTheme(appearance: NSAppearance? = nil, preferAppearance: Bool = false) -> UInt8 {
         switch themePref {
         case .dark:
             return UInt8(OTOHA_UI_THEME_DARK.rawValue)
@@ -45,7 +45,18 @@ private struct FluentUiSettings {
             if let light = studioThemeLight {
                 return light ? UInt8(OTOHA_UI_THEME_LIGHT.rawValue) : UInt8(OTOHA_UI_THEME_DARK.rawValue)
             }
-            let isDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            // `.prohibited` 后台进程中 `NSApp?.effectiveAppearance` 可能滞后于系统深浅色切换；
+            // 默认优先结合面板外观与 `AppleInterfaceStyle`（浅色时该键会被移除，深色时为 "Dark"），
+            // 在外观变更回调中则信任刚更新的 `panel.effectiveAppearance`。
+            let effective = appearance ?? NSApp?.effectiveAppearance
+            let match = effective?.bestMatch(from: [.darkAqua, .aqua])
+            let defaultsDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+            let isDark: Bool
+            if preferAppearance, let match = match {
+                isDark = (match == .darkAqua)
+            } else {
+                isDark = defaultsDark
+            }
             return isDark ? UInt8(OTOHA_UI_THEME_DARK.rawValue) : UInt8(OTOHA_UI_THEME_LIGHT.rawValue)
         }
     }
@@ -137,11 +148,69 @@ private final class FluentUiPrefsWatcher {
     }
 }
 
+/// 托管 BGRA8888 像素缓冲，供 `CGDataProvider` 零拷贝引用并在图像释放后自动回收到缓冲池。
+private final class FluentPixelBuffer {
+    let pointer: UnsafeMutablePointer<UInt8>
+    let capacity: Int
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+        self.pointer = .allocate(capacity: self.capacity)
+        self.pointer.initialize(repeating: 0, count: self.capacity)
+    }
+
+    deinit {
+        pointer.deallocate()
+    }
+}
+
+/// 线程安全的 BGRA 像素缓冲复用池（`CGDataProvider` 释放回调可能在后台线程触发）。
+private final class FluentPixelBufferPool {
+    private let lock = NSLock()
+    private var available: [FluentPixelBuffer] = []
+    private let maxCached: Int = 3
+
+    func acquire(minBytes: Int) -> FluentPixelBuffer {
+        let aligned = ((max(1, minBytes) + 65535) / 65536) * 65536
+        lock.lock()
+        if let idx = available.firstIndex(where: { $0.capacity >= minBytes }) {
+            let buf = available.remove(at: idx)
+            lock.unlock()
+            return buf
+        }
+        // 若已有空闲缓冲均小于当前帧需求，淘汰最小的一块再按对齐容量分配
+        if let minIdx = available.indices.min(by: { available[$0].capacity < available[$1].capacity }) {
+            available.remove(at: minIdx)
+        }
+        lock.unlock()
+        return FluentPixelBuffer(capacity: aligned)
+    }
+
+    func recycle(_ buffer: FluentPixelBuffer) {
+        lock.lock()
+        if available.count < maxCached {
+            available.append(buffer)
+        }
+        lock.unlock()
+    }
+}
+
+private final class FluentPixelLease {
+    let buffer: FluentPixelBuffer
+    let pool: FluentPixelBufferPool
+
+    init(buffer: FluentPixelBuffer, pool: FluentPixelBufferPool) {
+        self.buffer = buffer
+        self.pool = pool
+    }
+}
+
 /// 纯 Rust Fluent 2 光栅化帧呈现视图：通过 `CALayer.contents` 直接绘制预乘 BGRA8888 图像，并转发点击与悬停命中测试。
 private final class FluentCandidateView: NSView {
     var onHitTest: ((Float, Float) -> Void)?
     var onHover: ((Float, Float) -> Void)?
     var onMouseExit: (() -> Void)?
+    var onAppearanceChanged: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -156,6 +225,11 @@ private final class FluentCandidateView: NSView {
     }
 
     override var isOpaque: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChanged?()
+    }
 
     func present(image: CGImage, scaleFactor: CGFloat) {
         CATransaction.begin()
@@ -209,12 +283,18 @@ final class CandidatePanelController {
     private var fluentRenderer: OpaquePointer?
     private var usingFluentView: Bool = false
     private var frameTimer: DispatchSourceTimer?
-    private var bgraBuffer: [UInt8] = []
+    private let pixelPool = FluentPixelBufferPool()
     private var lastAnchorRect: NSRect = .zero
     private var lastScaleFactor: CGFloat = 2.0
     private var lastPageStart: Int = 0
     private var lastReadonlyNotice: Bool = false
     private var fadingOut: Bool = false
+
+    private static let releasePixelLease: CGDataProviderReleaseDataCallback = { info, _, _ in
+        guard let info = info else { return }
+        let lease = Unmanaged<FluentPixelLease>.fromOpaque(info).takeRetainedValue()
+        lease.pool.recycle(lease.buffer)
+    }
 
     /// macOS AppKit 为 72 DPI 逻辑点，而渲染器按 96 DPI 逻辑像素设计；
     /// 乘以 0.82 光学比例使默认 17.5 落在 ~14.35 pt，并直接以物理分辨率光栅化保持 Retina 1:1 锐利。
@@ -264,6 +344,9 @@ final class CandidatePanelController {
         }
         fluent.onMouseExit = { [weak self] in
             self?.handleFluentHoverClear()
+        }
+        fluent.onAppearanceChanged = { [weak self] in
+            self?.handleFluentAppearanceChange()
         }
 
         // 后台预热系统字体扫描与渲染器实例，完成后移交主线程独占持有
@@ -321,6 +404,7 @@ final class CandidatePanelController {
         }
 
         switchViewMode(fluent: false)
+        classicView.applyUiSettings(prefsWatcher.settings)
         let size = classicView.update(snapshot: snapshot)
         let origin = computeOrigin(panelSize: size, anchorRect: anchorRect, anchorOffsetX: 0, anchorOffsetY: 0, shadowBottom: 0)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -375,7 +459,7 @@ final class CandidatePanelController {
         let maxLogicalW = UInt32(max(480, min(920, Int((visibleW - 32.0) / Self.macOpticalScale))))
         let renderScale = Float(max(0.75, min(4.0, backingScale * Self.macOpticalScale)))
         var cfg = OtohaUiConfig(
-            theme: prefsWatcher.settings.resolvedTheme(),
+            theme: prefsWatcher.settings.resolvedTheme(appearance: panel.effectiveAppearance),
             reduced_motion: prefsWatcher.settings.reducedMotion ? 1 : 0,
             font_size_px: prefsWatcher.settings.fontSizePx,
             scale_factor: renderScale,
@@ -496,24 +580,28 @@ final class CandidatePanelController {
         let bufH = Int(metrics.buffer_h)
         let stride = bufW * 4
         let byteCount = stride * bufH
-        if bgraBuffer.count < byteCount {
-            bgraBuffer = [UInt8](repeating: 0, count: byteCount)
-        }
+        let buffer = pixelPool.acquire(minBytes: byteCount)
+        let needsNext = otoha_ui_render_bgra(
+            renderer,
+            nowMs,
+            buffer.pointer,
+            metrics.buffer_w,
+            metrics.buffer_h,
+            UInt32(stride)
+        )
 
-        var needsNext = false
-        let image: CGImage? = bgraBuffer.withUnsafeMutableBufferPointer { ptr in
-            guard let base = ptr.baseAddress else { return nil }
-            needsNext = otoha_ui_render_bgra(
-                renderer,
-                nowMs,
-                base,
-                metrics.buffer_w,
-                metrics.buffer_h,
-                UInt32(stride)
-            )
-            let data = Data(bytes: base, count: byteCount) as CFData
-            guard let provider = CGDataProvider(data: data) else { return nil }
-            return CGImage(
+        // 通过自定义释放回调将缓冲直接交给 CGDataProvider，避免每帧整图堆分配与拷贝；
+        // 像素缓冲在对应 CGImage 释放后才归还复用池，避免被后续帧覆写。
+        let lease = FluentPixelLease(buffer: buffer, pool: pixelPool)
+        let leasePtr = Unmanaged.passRetained(lease).toOpaque()
+        let image: CGImage?
+        if let provider = CGDataProvider(
+            dataInfo: leasePtr,
+            data: buffer.pointer,
+            size: byteCount,
+            releaseData: Self.releasePixelLease
+        ) {
+            image = CGImage(
                 width: bufW,
                 height: bufH,
                 bitsPerComponent: 8,
@@ -526,6 +614,11 @@ final class CandidatePanelController {
                 shouldInterpolate: true,
                 intent: .defaultIntent
             )
+        } else {
+            // 创建失败时 CoreGraphics 不会调用释放回调，需主动释放并归还缓冲
+            let failed = Unmanaged<FluentPixelLease>.fromOpaque(leasePtr).takeRetainedValue()
+            pixelPool.recycle(failed.buffer)
+            image = nil
         }
 
         if let cgImg = image {
@@ -611,7 +704,27 @@ final class CandidatePanelController {
         }
     }
 
-    /// 选择最匹配目标光标矩形的屏幕（优先相交屏幕，其次按中心点距离取最近屏幕，兼容多显示器边缘与负坐标）。
+    private func handleFluentAppearanceChange() {
+        guard usingFluentView, panel.isVisible, let renderer = fluentRenderer else { return }
+        prefsWatcher.reloadIfChanged(force: false)
+        let targetScreen = Self.bestScreen(for: lastAnchorRect)
+        let backingScale = max(1.0, min(4.0, targetScreen?.backingScaleFactor ?? lastScaleFactor))
+        lastScaleFactor = backingScale
+        let visibleW = targetScreen?.visibleFrame.width ?? 1440
+        let maxLogicalW = UInt32(max(480, min(920, Int((visibleW - 32.0) / Self.macOpticalScale))))
+        let renderScale = Float(max(0.75, min(4.0, backingScale * Self.macOpticalScale)))
+        var cfg = OtohaUiConfig(
+            theme: prefsWatcher.settings.resolvedTheme(appearance: panel.effectiveAppearance, preferAppearance: true),
+            reduced_motion: prefsWatcher.settings.reducedMotion ? 1 : 0,
+            font_size_px: prefsWatcher.settings.fontSizePx,
+            scale_factor: renderScale,
+            max_logical_w: maxLogicalW
+        )
+        otoha_ui_set_config(renderer, &cfg)
+        renderFluentFrame(renderer: renderer, nowMs: Self.monotonicNowMs(), freezePosition: fadingOut)
+    }
+
+    /// 选择最匹配目标光标矩形的屏幕（优先相交屏幕，其次按中心点距离取最近屏幕，零锚点时优先鼠标所在屏幕）。
     private static func bestScreen(for anchorRect: NSRect) -> NSScreen? {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return NSScreen.main }
@@ -639,7 +752,9 @@ final class CandidatePanelController {
                 return da < db
             })
         }
-        return NSScreen.main ?? screens.first
+        return screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? NSScreen.main
+            ?? screens.first
     }
 
     /// 根据宿主光标矩形、阴影外边距与所在屏幕边界计算候选窗最佳位置，避免卡片主体溢出屏幕边缘。
@@ -659,8 +774,20 @@ final class CandidatePanelController {
         var x: CGFloat
         var y: CGFloat
         if anchorRect == .zero {
-            x = visible.midX - panelSize.width / 2
-            y = visible.midY - panelSize.height / 2
+            // 部分宿主（如 Electron / 终端窗口）会返回零锚点，优先贴近当前鼠标位置，仅在鼠标不在可见屏内时退化到屏幕中央。
+            let mouse = NSEvent.mouseLocation
+            if visible.contains(mouse) {
+                x = mouse.x + 12 - anchorOffsetX
+                let belowY = mouse.y - 14 - (panelSize.height - anchorOffsetY)
+                if belowY + shadowBottom >= visible.minY + margin {
+                    y = belowY
+                } else {
+                    y = mouse.y + 14 - shadowBottom
+                }
+            } else {
+                x = visible.midX - panelSize.width / 2
+                y = visible.midY - panelSize.height / 2
+            }
         } else {
             x = anchorRect.minX - anchorOffsetX
             // 默认置于光标下方（卡片主体顶边对齐光标底边 - gap）；若下方空间不足则翻转至光标上方。
@@ -720,19 +847,43 @@ private final class CandidateContentView: NSView {
     private let padY: CGFloat = 9
     private let cornerRadius: CGFloat = 11
 
+    private var uiSettings = FluentUiSettings()
+    private var preferNotificationAppearance: Bool = false
+    private var cachedFontScale: CGFloat = 1.0
+
     override var isFlipped: Bool { true }
 
     private var isDarkMode: Bool {
-        let match = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-        return match == .darkAqua
+        let effective = window?.effectiveAppearance ?? effectiveAppearance
+        return uiSettings.resolvedTheme(
+            appearance: effective,
+            preferAppearance: preferNotificationAppearance
+        ) == UInt8(OTOHA_UI_THEME_DARK.rawValue)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        preferNotificationAppearance = true
         if let snap = snapshot {
             _ = update(snapshot: snap)
         } else {
             needsDisplay = true
+        }
+    }
+
+    func applyUiSettings(_ settings: FluentUiSettings) {
+        preferNotificationAppearance = false
+        let sizeChanged = abs(settings.fontSizePx - uiSettings.fontSizePx) > 0.01
+        uiSettings = settings
+        if sizeChanged {
+            let scale = min(1.45, max(0.78, CGFloat(settings.fontSizePx / 17.5)))
+            cachedFontScale = scale
+            let roundHalf: (CGFloat) -> CGFloat = { ($0 * 2.0).rounded() / 2.0 }
+            preeditFont = NSFont.systemFont(ofSize: max(10.0, roundHalf(13.5 * scale)), weight: .medium)
+            labelFont = NSFont.monospacedDigitSystemFont(ofSize: max(9.5, roundHalf(12.0 * scale)), weight: .semibold)
+            candFont = NSFont.systemFont(ofSize: max(11.5, roundHalf(15.0 * scale)), weight: .regular)
+            candHighlightFont = NSFont.systemFont(ofSize: max(11.5, roundHalf(15.0 * scale)), weight: .medium)
+            commentFont = NSFont.systemFont(ofSize: max(9.0, roundHalf(10.5 * scale)), weight: .regular)
         }
     }
 
@@ -788,11 +939,11 @@ private final class CandidateContentView: NSView {
         secondaryTextColor.withAlphaComponent(0.55)
     }
 
-    private let preeditFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
-    private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold)
-    private let candFont = NSFont.systemFont(ofSize: 15.0, weight: .regular)
-    private let candHighlightFont = NSFont.systemFont(ofSize: 15.0, weight: .medium)
-    private let commentFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+    private var preeditFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+    private var labelFont = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold)
+    private var candFont = NSFont.systemFont(ofSize: 15.0, weight: .regular)
+    private var candHighlightFont = NSFont.systemFont(ofSize: 15.0, weight: .medium)
+    private var commentFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
 
     func update(snapshot: CandidatePanelSnapshot) -> NSSize {
         self.snapshot = snapshot
@@ -885,7 +1036,7 @@ private final class CandidateContentView: NSView {
                 if offset == 0 && badgeSize.width > 0 {
                     rowW += ceil(badgeSize.width) + 12
                 }
-                let rowH = ceil(max(textSize.height, 19)) + itemPadY * 2
+                let rowH = ceil(max(textSize.height, 19 * cachedFontScale)) + itemPadY * 2
                 rowWidths.append(rowW)
                 pending.append((gIdx, label, attr, cand.comment, hi, rowW, rowH))
             }
@@ -908,7 +1059,7 @@ private final class CandidateContentView: NSView {
             }
         } else {
             var x: CGFloat = padX
-            var rowH: CGFloat = 28
+            var rowH: CGFloat = ceil(28 * min(1.0, cachedFontScale))
             for (offset, cand) in slice.enumerated() {
                 let gIdx = snapshot.pageStart + offset
                 let hi = (gIdx == snapshot.highlightedIndex) && !snapshot.readonlyNotice
@@ -920,7 +1071,7 @@ private final class CandidateContentView: NSView {
                     ? 0
                     : ceil((cand.comment as NSString).size(withAttributes: [.font: commentFont]).width) + 7
                 let itemW = itemPadX * 2 + labelW + ceil(textSize.width) + commentW
-                let itemH = ceil(max(textSize.height, 19)) + itemPadY * 2
+                let itemH = ceil(max(textSize.height, 19 * cachedFontScale)) + itemPadY * 2
                 rowH = max(rowH, itemH)
                 let rect = NSRect(x: x, y: cursorY, width: itemW, height: itemH)
                 items.append(ItemLayout(

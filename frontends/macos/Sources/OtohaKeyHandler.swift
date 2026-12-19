@@ -17,6 +17,7 @@ extension OtohaInputController {
         let excluded = isExcludedApp(appId)
         if sensitive || excluded {
             syncPrivacy(sensitive: sensitive, excluded: excluded)
+            shared.modeToast.hide()
             if let store = shared.ctxStore {
                 appId.withCString { aPtr in
                     otoha_ctx_store_clear_session(store, aPtr, appId.utf8.count, wireId)
@@ -145,6 +146,7 @@ extension OtohaInputController {
                 lastKeyWasDigit = false
                 recentAsciiTail.removeAll()
                 syncPrivacy(sensitive: false, excluded: true)
+                shared.modeToast.hide()
                 return false
             }
 
