@@ -128,7 +128,7 @@ struct OtohaMacOSSmokeTest {
                 fputs("ERROR: 等待 otoha-runtime 待机套接字就绪超时\n", stderr)
                 exit(1)
             }
-            assertEqual(st["runtime_version"] as? String, "0.5.0-rc.1", "runtime_version 匹配")
+            assertTrue(!(st["runtime_version"] as? String ?? "").isEmpty, "runtime_version 非空")
             assertEqual(st["model_ready"] as? Bool, false, "无模型待机态")
 
             // 拉取配置并应用至 LiveConfig

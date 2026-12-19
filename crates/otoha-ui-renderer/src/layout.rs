@@ -72,6 +72,7 @@ const SC_FONT_PRIORITY: &[&str] = &[
     "MiSans",
     "HarmonyOS Sans SC",
     "PingFang SC",
+    "Hiragino Sans GB",
     "Microsoft YaHei UI",
     "Microsoft YaHei",
     "WenQuanYi Micro Hei",
@@ -95,6 +96,8 @@ const LABEL_MONO_PRIORITY: &[&str] = &[
     "JetBrains Mono NL",
     "Noto Sans Mono",
     "Cascadia Mono",
+    "SF Mono",
+    "Menlo",
     "DejaVu Sans Mono",
     "Liberation Mono",
 ];

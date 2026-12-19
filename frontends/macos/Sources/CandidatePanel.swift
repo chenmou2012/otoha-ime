@@ -137,9 +137,11 @@ private final class FluentUiPrefsWatcher {
     }
 }
 
-/// 纯 Rust Fluent 2 光栅化帧呈现视图：通过 `CALayer.contents` 直接绘制预乘 BGRA8888 图像，并转发命中测试。
+/// 纯 Rust Fluent 2 光栅化帧呈现视图：通过 `CALayer.contents` 直接绘制预乘 BGRA8888 图像，并转发点击与悬停命中测试。
 private final class FluentCandidateView: NSView {
     var onHitTest: ((Float, Float) -> Void)?
+    var onHover: ((Float, Float) -> Void)?
+    var onMouseExit: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -163,12 +165,37 @@ private final class FluentCandidateView: NSView {
         CATransaction.commit()
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         // CoreGraphics/AppKit 视图默认左下角为原点，转换为渲染器使用的左上角逻辑坐标
         let lx = Float(pt.x)
         let ly = Float(bounds.height - pt.y)
         onHitTest?(lx, ly)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let lx = Float(pt.x)
+        let ly = Float(bounds.height - pt.y)
+        onHover?(lx, ly)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onMouseExit?()
     }
 }
 
@@ -231,6 +258,12 @@ final class CandidatePanelController {
 
         fluent.onHitTest = { [weak self] lx, ly in
             self?.handleFluentClick(logicalX: lx, logicalY: ly)
+        }
+        fluent.onHover = { [weak self] lx, ly in
+            self?.handleFluentHover(logicalX: lx, logicalY: ly)
+        }
+        fluent.onMouseExit = { [weak self] in
+            self?.handleFluentHoverClear()
         }
 
         // 后台预热系统字体扫描与渲染器实例，完成后移交主线程独占持有
@@ -313,7 +346,9 @@ final class CandidatePanelController {
             var empty = OtohaUiSnapshotInput()
             empty.preedit_cursor = -1
             empty.cursor_index = -1
+            empty.page_index = -1
             empty.visible = 0
+            _ = otoha_ui_set_hover(renderer, -1)
             otoha_ui_update_snapshot(renderer, &empty, nowMs)
             renderFluentFrame(renderer: renderer, nowMs: nowMs, freezePosition: true)
             return
@@ -336,12 +371,15 @@ final class CandidatePanelController {
         let backingScale = max(1.0, min(4.0, targetScreen?.backingScaleFactor ?? 2.0))
         lastScaleFactor = backingScale
 
+        let visibleW = targetScreen?.visibleFrame.width ?? 1440
+        let maxLogicalW = UInt32(max(480, min(920, Int((visibleW - 32.0) / Self.macOpticalScale))))
         let renderScale = Float(max(0.75, min(4.0, backingScale * Self.macOpticalScale)))
         var cfg = OtohaUiConfig(
             theme: prefsWatcher.settings.resolvedTheme(),
             reduced_motion: prefsWatcher.settings.reducedMotion ? 1 : 0,
             font_size_px: prefsWatcher.settings.fontSizePx,
-            scale_factor: renderScale
+            scale_factor: renderScale,
+            max_logical_w: maxLogicalW
         )
         otoha_ui_set_config(renderer, &cfg)
 
@@ -396,6 +434,9 @@ final class CandidatePanelController {
             let rel = snapshot.highlightedIndex - snapshot.pageStart
             relCursor = (rel >= 0 && rel < slice.count) ? Int32(rel) : -1
         }
+        let pageIndex: Int32 = snapshot.readonlyNotice
+            ? -1
+            : Int32(snapshot.pageStart / max(1, snapshot.pageSize))
         let hasPrev: UInt8 = (!snapshot.readonlyNotice && snapshot.pageStart > 0) ? 1 : 0
         let hasNext: UInt8 = (!snapshot.readonlyNotice && snapshot.pageStart + snapshot.pageSize < snapshot.totalCount) ? 1 : 0
         let hasContent = !preeditText.isEmpty || !slice.isEmpty
@@ -428,6 +469,7 @@ final class CandidatePanelController {
                     candidates: candsBuf.isEmpty ? nil : candsBuf.baseAddress,
                     candidate_count: candsBuf.count,
                     cursor_index: relCursor,
+                    page_index: pageIndex,
                     has_prev_page: hasPrev,
                     has_next_page: hasNext,
                     visible: hasContent ? 1 : 0
@@ -550,6 +592,22 @@ final class CandidatePanelController {
             onPageTurn?(-1)
         } else if hit == -3 {
             onPageTurn?(1)
+        }
+    }
+
+    private func handleFluentHover(logicalX: Float, logicalY: Float) {
+        guard usingFluentView, !fadingOut, !lastReadonlyNotice, let renderer = fluentRenderer else { return }
+        let invScale = Float(1.0 / Self.macOpticalScale)
+        let hit = otoha_ui_hit_test(renderer, logicalX * invScale, logicalY * invScale)
+        if otoha_ui_set_hover(renderer, hit) {
+            renderFluentFrame(renderer: renderer, nowMs: Self.monotonicNowMs(), freezePosition: true)
+        }
+    }
+
+    private func handleFluentHoverClear() {
+        guard usingFluentView, !fadingOut, let renderer = fluentRenderer else { return }
+        if otoha_ui_set_hover(renderer, -1) {
+            renderFluentFrame(renderer: renderer, nowMs: Self.monotonicNowMs(), freezePosition: true)
         }
     }
 
