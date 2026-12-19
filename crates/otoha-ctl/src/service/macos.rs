@@ -69,13 +69,10 @@ fn launch_agents_dir() -> Result<PathBuf> {
 }
 
 fn gui_domain() -> String {
-    let uid = Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "501".to_owned());
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let uid = unsafe { geteuid() };
     format!("gui/{uid}")
 }
 
@@ -306,11 +303,12 @@ pub fn install_services() -> Result<String> {
     let runtime_bin = locate_runtime_bin()?;
     let runtime_abs = ensure_absolute_exec(&runtime_bin, "otoha-runtime")?;
     let runtime_plist = runtime_plist_path()?;
-    fs::write(&runtime_plist, render_runtime_plist(&runtime_abs))?;
 
     let domain = gui_domain();
+    // 先清理旧版更新器并卸载已有运行时代理，再写入新 plist 并重新注册，避免覆写竞态
     cleanup_legacy_updater_agent(&domain);
     let _ = run_launchctl(&["bootout", &format!("{domain}/{RUNTIME_AGENT_LABEL}")]);
+    fs::write(&runtime_plist, render_runtime_plist(&runtime_abs))?;
     bootstrap_agent(&domain, &runtime_plist.to_string_lossy())?;
 
     Ok("已注册 macOS launchd 后台推理服务".to_owned())

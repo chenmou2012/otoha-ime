@@ -175,14 +175,40 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        use std::io::Write;
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        const STUDIO_AGENT_LABEL: &str = "space.xyber-nova.otoha.studio";
+
         let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-        let dir = PathBuf::from(home).join("Library/LaunchAgents");
-        let plist = dir.join("space.xyber-nova.otoha.studio.plist");
+        let dir = PathBuf::from(&home).join("Library/LaunchAgents");
+        let plist = dir.join(format!("{STUDIO_AGENT_LABEL}.plist"));
+        let uid = unsafe { geteuid() };
+        let target = format!("gui/{uid}/{STUDIO_AGENT_LABEL}");
+
         if enabled {
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let exe = std::env::current_exe()
+            let current_exe = std::env::current_exe().ok();
+            let current_canon = current_exe.as_ref().and_then(|p| fs::canonicalize(p).ok());
+            // 优先使用标准安装路径中的 .app 可执行文件，否则回退到规范化后的当前可执行文件路径
+            let candidates = [
+                PathBuf::from("/Applications/Otoha Studio.app/Contents/MacOS/otoha-studio"),
+                PathBuf::from(&home)
+                    .join("Applications/Otoha Studio.app/Contents/MacOS/otoha-studio"),
+            ];
+            let exe = candidates
+                .iter()
+                .find(|cand| {
+                    cand.is_file()
+                        && (current_canon.is_none()
+                            || fs::canonicalize(cand).ok() == current_canon)
+                })
+                .or_else(|| candidates.iter().find(|cand| cand.is_file()))
                 .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| "otoha-studio".to_owned());
+                .or_else(|| current_canon.map(|p| p.to_string_lossy().to_string()))
+                .or_else(|| current_exe.map(|p| p.to_string_lossy().to_string()))
+                .unwrap_or_else(|| "otoha-studio".to_owned());
             let escaped_exe = exe
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -190,20 +216,35 @@ pub fn sync_studio_autostart(enabled: bool) -> Result<(), String> {
                 .replace('"', "&quot;")
                 .replace('\'', "&apos;");
             let content = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>space.xyber-nova.otoha.studio</string>\n  <key>ProgramArguments</key><array><string>{escaped_exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{STUDIO_AGENT_LABEL}</string>\n  <key>ProgramArguments</key><array><string>{escaped_exe}</string><string>--minimized</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
             );
-            fs::write(&plist, content).map_err(|e| e.to_string())?;
-        } else if plist.is_file() {
-            // 先通知 launchd 卸载旧服务项，再删除 plist 文件
-            unsafe extern "C" {
-                fn geteuid() -> u32;
+            // 通过临时文件写入并 sync_all 后原子替换 plist，避免覆写中途留下残缺配置
+            let tmp = dir.join(format!("{STUDIO_AGENT_LABEL}.{}.tmp", std::process::id()));
+            let write_res = (|| -> Result<(), String> {
+                let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+                f.sync_all().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(err) = write_res {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
             }
-            let uid = unsafe { geteuid() };
-            let target = format!("gui/{uid}/space.xyber-nova.otoha.studio");
+            if let Err(err) = fs::rename(&tmp, &plist) {
+                let _ = fs::remove_file(&tmp);
+                return Err(err.to_string());
+            }
+        } else {
+            // 关闭时始终尝试通知 launchd 卸载服务项，再清理可能残留的 plist 文件
             let _ = std::process::Command::new("/bin/launchctl")
                 .args(["bootout", &target])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .status();
-            let _ = fs::remove_file(&plist);
+            if plist.is_file() || plist.is_symlink() {
+                let _ = fs::remove_file(&plist);
+            }
         }
         Ok(())
     }

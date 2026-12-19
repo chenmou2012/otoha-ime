@@ -226,13 +226,10 @@ const MACOS_RUNTIME_LABEL: &str = "space.xyber-nova.otoha.runtime";
 
 #[cfg(target_os = "macos")]
 fn macos_gui_domain() -> String {
-    let uid = Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "501".to_owned());
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let uid = unsafe { geteuid() };
     format!("gui/{uid}")
 }
 

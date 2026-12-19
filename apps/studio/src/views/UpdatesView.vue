@@ -265,23 +265,37 @@ function saveCustomEndpoint() {
           </button>
         </div>
 
-        <!-- 非自托管安装模式提示 -->
+        <!-- 非自托管安装模式提示（macOS 社区版与 Linux 非自托管分开引导） -->
         <div
           v-if="!state.can_auto_update_app && state.app_update_available"
           class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg-sunken/70 px-3.5 py-2.5 text-xs text-text-secondary"
         >
-          <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
-          <div class="inline-flex items-center gap-2 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
-            <span>curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh</span>
+          <template v-if="state.os === 'macos'">
+            <span>当前为 macOS 社区版，请通过对应的发行包或 Homebrew 升级程序（模型仍支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）。</span>
             <button
+              v-if="preferredApp?.release_page_url"
               type="button"
-              class="text-text-muted hover:text-primary"
-              @click="copyText('install_sh_hint', 'curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh')"
+              class="otoha-btn-secondary shrink-0 px-3 py-1 text-xs"
+              @click="emit('open-url', preferredApp.release_page_url)"
             >
-              <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
-              <Copy v-else class="h-3.5 w-3.5" />
+              查看发布页
+              <ExternalLink class="h-3.5 w-3.5" />
             </button>
-          </div>
+          </template>
+          <template v-else>
+            <span>当前为非自托管安装，可运行官方安装脚本升级（模型支持在「{{ INFERENCE_CENTER_TITLE }}」直接热更新）：</span>
+            <div class="inline-flex items-center gap-2 rounded-[6px] border border-border bg-bg-panel px-2.5 py-1 font-mono text-primary">
+              <span>curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh</span>
+              <button
+                type="button"
+                class="text-text-muted hover:text-primary"
+                @click="copyText('install_sh_hint', 'curl -fsSL https://dl.otoha.madoromi.dev/install.sh | sh')"
+              >
+                <Check v-if="copiedCmd === 'install_sh_hint'" class="h-3.5 w-3.5 text-signal" />
+                <Copy v-else class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </template>
         </div>
 
         <!-- 下载进度条 -->
