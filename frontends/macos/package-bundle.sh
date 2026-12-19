@@ -55,8 +55,34 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+PLIST_BUDDY="/usr/libexec/PlistBuddy"
+INFO_PLIST="$MACOS_DIR/Info.plist"
+PLIST_VERSION=""
+if [[ -x "$PLIST_BUDDY" && -f "$INFO_PLIST" ]]; then
+  PLIST_VERSION="$("$PLIST_BUDDY" -c 'Print :CFBundleShortVersionString' "$INFO_PLIST" 2>/dev/null || true)"
+fi
+
+STUDIO_CONF="$ROOT/apps/studio/src-tauri/tauri.conf.json"
+STUDIO_VERSION=""
+if [[ -f "$STUDIO_CONF" ]]; then
+  if command -v plutil >/dev/null 2>&1; then
+    STUDIO_VERSION="$(plutil -extract version raw -o - "$STUDIO_CONF" 2>/dev/null || true)"
+  fi
+  if [[ -z "$STUDIO_VERSION" ]]; then
+    STUDIO_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STUDIO_CONF" | head -n 1)"
+  fi
+fi
+
+if [[ -n "$PLIST_VERSION" && -n "$STUDIO_VERSION" && "$PLIST_VERSION" != "$STUDIO_VERSION" ]]; then
+  echo "警告：检测到版本号不一致！frontends/macos/Info.plist ($PLIST_VERSION) 与 apps/studio/src-tauri/tauri.conf.json ($STUDIO_VERSION) 不同，请在正式发版前确认是否需要统一。" >&2
+fi
+
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(python3 -c 'import plistlib; print(plistlib.load(open("frontends/macos/Info.plist","rb"))["CFBundleShortVersionString"])' 2>/dev/null || echo "0.5.0-rc.1")"
+  VERSION="$PLIST_VERSION"
+  if [[ -z "$VERSION" ]]; then
+    echo "错误：无法通过 PlistBuddy 从 $INFO_PLIST 读取 CFBundleShortVersionString，请使用 --version 显式指定。" >&2
+    exit 1
+  fi
 fi
 
 ARCH_RAW="$(uname -m)"
@@ -100,8 +126,24 @@ if [[ ! -d "$STUDIO_APP" ]]; then
   exit 1
 fi
 
-echo "==> 对 Otoha Studio.app 执行本地 ad-hoc 签名..."
-codesign --force --deep --sign - "$STUDIO_APP"
+echo "==> 对 Otoha Studio.app 执行由内向外的本地 ad-hoc 签名..."
+# 按由内向外顺序逐个签名，避免使用已弃用的 codesign --deep
+sign_bundle_inside_out() {
+  local bundle="$1"
+  if [[ -d "$bundle/Contents/Frameworks" ]]; then
+    while IFS= read -r -d '' item; do
+      codesign --force --sign - "$item"
+    done < <(find "$bundle/Contents/Frameworks" -depth \( -name "*.dylib" -o -name "*.so" -o -name "*.framework" -o -name "*.app" \) -print0)
+  fi
+  if [[ -d "$bundle/Contents/MacOS" ]]; then
+    while IFS= read -r -d '' bin; do
+      codesign --force --sign - "$bin"
+    done < <(find "$bundle/Contents/MacOS" -type f -perm -u+x -print0)
+  fi
+  codesign --force --sign - "$bundle"
+}
+sign_bundle_inside_out "$STUDIO_APP"
+codesign --verify --deep --strict "$STUDIO_APP"
 
 echo "==> [3/4] 审计二进制零网络隔离边界..."
 UPDATE_URL="${OTOHA_UPDATE_BASE_URL:-https://api.otoha.madoromi.dev}"

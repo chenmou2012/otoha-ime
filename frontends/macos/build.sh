@@ -122,7 +122,17 @@ swiftc \
   -o "$MACOS_BIN_DIR/Otoha"
 chmod 755 "$MACOS_BIN_DIR/Otoha"
 
-echo "[5/5] 对 Otoha.app 执行本地 ad-hoc 签名..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+echo "[5/5] 对 Otoha.app 执行由内向外的本地 ad-hoc 签名..."
+# 按 Apple 推荐的由内向外顺序逐个签名，避免使用已弃用的 codesign --deep
+if [[ -d "$FRAMEWORKS_DIR" ]]; then
+  while IFS= read -r -d '' item; do
+    codesign --force --sign - "$item"
+  done < <(find "$FRAMEWORKS_DIR" -depth \( -name "*.dylib" -o -name "*.so" -o -name "*.framework" -o -name "*.app" \) -print0)
+fi
+codesign --force --sign - "$MACOS_BIN_DIR/otoha-runtime"
+codesign --force --sign - "$MACOS_BIN_DIR/otohactl"
+codesign --force --sign - "$MACOS_BIN_DIR/Otoha"
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "构建完成：$APP_BUNDLE"
